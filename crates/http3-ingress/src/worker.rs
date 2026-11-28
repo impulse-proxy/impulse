@@ -132,7 +132,6 @@ where
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
-    maybe_pin_worker(runtime.worker_idx, runtime.pin_workers);
     let dispatcher_slot = runtime.worker_idx.saturating_mul(config.shard_count);
     runtime.observer.bind_worker_slot(dispatcher_slot);
     let local_addr = runtime
@@ -154,7 +153,7 @@ where
         let factory = Arc::clone(&runtime.factory);
         let observer = Arc::clone(&runtime.observer);
         let shutdown = runtime.shutdown.clone();
-        let shard_thread_idx = runtime
+        let worker_slot = runtime
             .worker_idx
             .saturating_mul(config.shard_count)
             .saturating_add(shard_idx);
@@ -168,8 +167,8 @@ where
         let handle = thread::Builder::new()
             .name(format!("impulse-data-plane-{worker_idx}-shard-{shard_idx}"))
             .spawn(move || -> Result<(), String> {
-                maybe_pin_worker(shard_thread_idx, pin_workers);
-                observer.bind_worker_slot(shard_thread_idx);
+                maybe_pin_worker(worker_slot, pin_workers);
+                observer.bind_worker_slot(worker_slot);
                 let mut worker = factory(shard_socket).map_err(|error| {
                     format!("worker {worker_idx} shard {shard_idx} init failed: {error}")
                 })?;
@@ -294,8 +293,9 @@ where
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
-    maybe_pin_worker(runtime.worker_idx, runtime.pin_workers);
-    runtime.observer.bind_worker_slot(runtime.worker_idx);
+    let worker_slot = runtime.worker_idx;
+    maybe_pin_worker(worker_slot, runtime.pin_workers);
+    runtime.observer.bind_worker_slot(worker_slot);
     let mut worker = (runtime.factory)(runtime.socket)?;
     while !runtime.shutdown.load(Ordering::Relaxed) {
         worker.poll();
@@ -378,22 +378,25 @@ fn stable_hash64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn maybe_pin_worker(worker_idx: usize, pin_workers: bool) {
+fn maybe_pin_worker(worker_slot: usize, pin_workers: bool) {
     if !pin_workers {
         return;
     }
-    let Some(core_id) = selected_worker_core(worker_idx) else {
+    let Some(core_id) = selected_worker_core(worker_slot) else {
         warn!("Worker pinning requested but no core is available");
         return;
     };
     if !core_affinity::set_for_current(core_id) {
-        warn!("Failed to pin worker {} to core {}", worker_idx, core_id.id);
+        warn!(
+            "Failed to pin worker slot {} to core {}",
+            worker_slot, core_id.id
+        );
     }
 }
 
-fn selected_worker_core(worker_idx: usize) -> Option<core_affinity::CoreId> {
+fn selected_worker_core(worker_slot: usize) -> Option<core_affinity::CoreId> {
     let core_ids = WORKER_CORE_IDS
         .get_or_init(core_affinity::get_core_ids)
         .as_ref()?;
-    (!core_ids.is_empty()).then(|| core_ids[worker_idx % core_ids.len()])
+    (!core_ids.is_empty()).then(|| core_ids[worker_slot % core_ids.len()])
 }
