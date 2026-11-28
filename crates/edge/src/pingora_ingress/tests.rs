@@ -180,7 +180,6 @@ fn test_connection_filter(
                 .shared_services()
                 .metrics
                 .control_worker_slot(),
-            false,
         )),
     }
 }

@@ -14,8 +14,7 @@ use impulse_bridge::response::{
     normalize_response_trailers,
 };
 use impulse_config::{
-    backend_endpoint::BackendEndpoint,
-    config::{available_data_plane_file_descriptors, pin_data_plane_thread},
+    backend_endpoint::BackendEndpoint, config::available_data_plane_file_descriptors,
     runtime::ListenerRuntimeConfig,
 };
 use impulse_contracts::{
@@ -470,18 +469,16 @@ struct PingoraWorkerSlots {
     base: usize,
     count: usize,
     control_slot: usize,
-    pin_workers: bool,
     next: std::sync::atomic::AtomicUsize,
     by_thread: RwLock<HashMap<ThreadId, usize>>,
 }
 
 impl PingoraWorkerSlots {
-    fn new(base: usize, count: usize, control_slot: usize, pin_workers: bool) -> Self {
+    fn new(base: usize, count: usize, control_slot: usize) -> Self {
         Self {
             base,
             count,
             control_slot,
-            pin_workers,
             next: std::sync::atomic::AtomicUsize::new(0),
             by_thread: RwLock::new(HashMap::new()),
         }
@@ -495,14 +492,12 @@ impl PingoraWorkerSlots {
             .unwrap_or_else(|error| error.into_inner())
             .get(&thread_id)
             .copied();
-        let mut first_entry = false;
         let slot = bound.unwrap_or_else(|| {
             let mut by_thread = self
                 .by_thread
                 .write()
                 .unwrap_or_else(|error| error.into_inner());
             *by_thread.entry(thread_id).or_insert_with(|| {
-                first_entry = true;
                 let offset = self.next.fetch_add(1, Ordering::Relaxed);
                 if offset < self.count {
                     self.base + offset
@@ -511,9 +506,6 @@ impl PingoraWorkerSlots {
                 }
             })
         });
-        if first_entry && self.pin_workers {
-            pin_data_plane_thread(slot);
-        }
         metrics.bind_worker_slot(slot);
         slot
     }
@@ -735,7 +727,6 @@ fn pingora_ingress_service_for_listener(
             .shared_services()
             .metrics
             .control_worker_slot(),
-        listener.performance.pin_workers,
     ));
     let connection_admission = Arc::new(PingoraRuntimeConnectionAdmission {
         runtime: runtime.clone(),
