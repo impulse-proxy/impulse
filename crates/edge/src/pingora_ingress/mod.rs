@@ -13,7 +13,10 @@ use impulse_bridge::response::{
     ResponseBodyMode, ResponseNormalizationProtocol, ResponseProtocolConstraints,
     normalize_response_trailers,
 };
-use impulse_config::{backend_endpoint::BackendEndpoint, runtime::ListenerRuntimeConfig};
+use impulse_config::{
+    backend_endpoint::BackendEndpoint, config::available_data_plane_file_descriptors,
+    runtime::ListenerRuntimeConfig,
+};
 use impulse_contracts::{
     AlternateBackendFailureReason, HealthFailureReason, IngressProtocol,
     PluginExecutionObservation, PluginExecutionOutcome, PluginHeaderMutation, PluginKind,
@@ -613,26 +616,6 @@ impl ResolvesServerCert for RotatingServerCertResolver {
     }
 }
 
-#[cfg(unix)]
-fn file_descriptor_limit() -> Option<usize> {
-    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-    // SAFETY: `getrlimit` initializes the provided `rlimit` on success.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: the successful call above initialized `limit`.
-    let limit = unsafe { limit.assume_init() }.rlim_cur;
-    if limit == libc::RLIM_INFINITY {
-        return None;
-    }
-    usize::try_from(limit).ok()
-}
-
-#[cfg(not(unix))]
-fn file_descriptor_limit() -> Option<usize> {
-    None
-}
-
 pub fn spawn_pingora_ingress_listener(
     runtime: Arc<RuntimeBundleHandle>,
     listener: ListenerRuntimeConfig,
@@ -661,7 +644,7 @@ pub fn spawn_pingora_ingress_listener(
         .backend_connections
         .max_idle_per_backend
         .saturating_mul(backend_count);
-    let descriptor_idle_capacity = file_descriptor_limit()
+    let descriptor_idle_capacity = available_data_plane_file_descriptors()
         .map(|limit| limit / 2 / current.runtime_config.listeners.len().max(1))
         .unwrap_or(usize::MAX)
         .max(1);

@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use super::{RuntimeBackendDnsPolicy, config_invalid};
 use crate::{
-    config::{Listen, Performance, available_data_plane_cpus},
+    config::{
+        Listen, Performance, available_data_plane_cpus, available_data_plane_file_descriptors,
+    },
     runtime::RuntimeConfigError,
 };
 
@@ -69,6 +71,7 @@ pub struct RuntimeDataPlaneTopology {
     pub worker_threads_explicit: bool,
     pub automatic_worker_budget: usize,
     pub worker_budget: usize,
+    pub file_descriptor_worker_capacity: Option<usize>,
     pub effective_worker_budget: usize,
     pub listener_workers: Vec<RuntimeListenerWorkerAllocation>,
 }
@@ -95,7 +98,10 @@ impl RuntimeDataPlaneTopology {
             .sum()
     }
 
-    fn calculate(performance: &Performance, listeners: &[Listen]) -> Self {
+    fn calculate(
+        performance: &Performance,
+        listeners: &[Listen],
+    ) -> Result<Self, RuntimeConfigError> {
         let cpu_capacity = available_data_plane_cpus();
         let mut listener_workers = listeners
             .iter()
@@ -124,7 +130,19 @@ impl RuntimeDataPlaneTopology {
         } else {
             automatic_worker_budget
         };
-        let effective_worker_budget = worker_budget.max(groups.len());
+        // Reserve half the soft descriptor table for listener and connection
+        // descriptors; bound worker allocation with the other half.
+        let file_descriptor_worker_capacity =
+            available_data_plane_file_descriptors().map(|limit| limit / 2);
+        let resource_limited_worker_budget =
+            worker_budget.min(file_descriptor_worker_capacity.unwrap_or(usize::MAX));
+        if resource_limited_worker_budget < groups.len() {
+            return Err(config_invalid(format!(
+                "file descriptor limit allows {resource_limited_worker_budget} data-plane workers, fewer than the {} configured listener/protocol groups",
+                groups.len()
+            )));
+        }
+        let effective_worker_budget = resource_limited_worker_budget;
         if !groups.is_empty() {
             let workers_per_group = effective_worker_budget / groups.len();
             let extra_workers = effective_worker_budget % groups.len();
@@ -139,7 +157,7 @@ impl RuntimeDataPlaneTopology {
             }
         }
 
-        Self {
+        Ok(Self {
             cpu_capacity,
             listener_count: listeners.len(),
             pingora_listener_groups,
@@ -148,9 +166,10 @@ impl RuntimeDataPlaneTopology {
             worker_threads_explicit,
             automatic_worker_budget,
             worker_budget,
+            file_descriptor_worker_capacity,
             effective_worker_budget,
             listener_workers,
-        }
+        })
     }
 }
 
@@ -338,7 +357,7 @@ impl RuntimeTransportPolicy {
         Ok(Self {
             worker_threads: performance.worker_threads,
             worker_threads_explicit: performance.worker_threads_explicit,
-            topology: RuntimeDataPlaneTopology::calculate(performance, listeners),
+            topology: RuntimeDataPlaneTopology::calculate(performance, listeners)?,
             control_plane_threads: performance.control_plane_threads,
             packet_shards_per_worker: performance.packet_shards_per_worker,
             packet_shard_queue_capacity: performance.packet_shard_queue_capacity,

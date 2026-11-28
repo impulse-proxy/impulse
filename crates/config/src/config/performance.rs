@@ -9,6 +9,7 @@ const CGROUP_V1_CPU_QUOTA: &str = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us";
 const CGROUP_V1_CPU_PERIOD: &str = "/sys/fs/cgroup/cpu/cpu.cfs_period_us";
 
 static AVAILABLE_DATA_PLANE_CPUS: OnceLock<usize> = OnceLock::new();
+static AVAILABLE_DATA_PLANE_FILE_DESCRIPTORS: OnceLock<Option<usize>> = OnceLock::new();
 
 pub fn available_data_plane_cpus() -> usize {
     *AVAILABLE_DATA_PLANE_CPUS.get_or_init(detect_available_data_plane_cpus)
@@ -22,6 +23,30 @@ fn detect_available_data_plane_cpus() -> usize {
     cgroup_cpu_limit()
         .map_or(affinity_limit, |limit| affinity_limit.min(limit))
         .max(1)
+}
+
+pub fn available_data_plane_file_descriptors() -> Option<usize> {
+    *AVAILABLE_DATA_PLANE_FILE_DESCRIPTORS.get_or_init(detect_file_descriptor_limit)
+}
+
+#[cfg(unix)]
+fn detect_file_descriptor_limit() -> Option<usize> {
+    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+    // SAFETY: `getrlimit` initializes the provided `rlimit` on success.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: the successful call above initialized `limit`.
+    let limit = unsafe { limit.assume_init() }.rlim_cur;
+    if limit == libc::RLIM_INFINITY {
+        return None;
+    }
+    usize::try_from(limit).ok()
+}
+
+#[cfg(not(unix))]
+fn detect_file_descriptor_limit() -> Option<usize> {
+    None
 }
 
 #[cfg(target_os = "linux")]

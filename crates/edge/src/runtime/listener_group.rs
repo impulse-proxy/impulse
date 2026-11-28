@@ -405,7 +405,7 @@ pub(crate) fn log_listener_startup(
     let shard_count = runtime_config.performance.packet_shards_per_worker.max(1);
     info!("Impulse startup phase=begin");
     info!(
-        "Impulse listener topology listeners={} configured_worker_threads={} worker_threads_explicit={} automatic_worker_budget={} effective_worker_budget={} packet_shards_per_worker={} reuseport={} pin_workers={}",
+        "Impulse listener topology listeners={} configured_worker_threads={} worker_threads_explicit={} automatic_worker_budget={} file_descriptor_worker_capacity={:?} effective_worker_budget={} packet_shards_per_worker={} reuseport={} pin_workers={}",
         runtime_config.listeners.len(),
         runtime_config
             .policies
@@ -422,6 +422,11 @@ pub(crate) fn log_listener_startup(
             .transport
             .topology
             .automatic_worker_budget,
+        runtime_config
+            .policies
+            .transport
+            .topology
+            .file_descriptor_worker_capacity,
         runtime_config
             .policies
             .transport
