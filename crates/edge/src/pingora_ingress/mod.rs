@@ -624,7 +624,12 @@ pub fn spawn_pingora_ingress_listener(
         "{}:{}",
         listener.listen.listen.address, listener.listen.listen.port
     );
-    let worker_count = listener.pingora_worker_count.max(1);
+    let worker_count = listener.pingora_worker_count;
+    if worker_count == 0 {
+        return Err(format!(
+            "Pingora listener {address} has no allocated workers"
+        ));
+    }
     let socket_shards = if listener.performance.reuseport {
         worker_count
     } else {
@@ -644,16 +649,23 @@ pub fn spawn_pingora_ingress_listener(
         .backend_connections
         .max_idle_per_backend
         .saturating_mul(backend_count);
-    let descriptor_idle_capacity = available_data_plane_file_descriptors()
-        .map(|limit| limit / 2 / current.runtime_config.listeners.len().max(1))
-        .unwrap_or(usize::MAX)
-        .max(1);
-    let total_idle_capacity = configured_idle_capacity.min(descriptor_idle_capacity);
+    let topology = &current.runtime_config.policies.transport.topology;
+    let total_pingora_workers = topology.pingora_worker_count();
+    if total_pingora_workers == 0 {
+        return Err("runtime topology has no allocated Pingora workers".to_string());
+    }
+    let configured_total_idle_capacity =
+        configured_idle_capacity.saturating_mul(topology.pingora_listener_groups);
+    let configured_idle_capacity_per_worker =
+        configured_total_idle_capacity / total_pingora_workers;
+    let descriptor_idle_capacity_per_worker = available_data_plane_file_descriptors()
+        .map(|limit| limit / 2 / total_pingora_workers)
+        .unwrap_or(usize::MAX);
     let per_worker_idle_capacity =
-        total_idle_capacity / worker_count + usize::from(total_idle_capacity % worker_count != 0);
+        configured_idle_capacity_per_worker.min(descriptor_idle_capacity_per_worker);
     let configuration = Arc::new(ServerConf {
         threads: worker_count,
-        upstream_keepalive_pool_size: per_worker_idle_capacity.max(1),
+        upstream_keepalive_pool_size: per_worker_idle_capacity,
         ..ServerConf::default()
     });
     let (service, drain) =
