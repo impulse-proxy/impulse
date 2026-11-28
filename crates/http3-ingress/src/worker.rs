@@ -1,7 +1,7 @@
 use std::{
     net::{SocketAddr, UdpSocket},
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
     },
@@ -9,12 +9,12 @@ use std::{
     time::Duration,
 };
 
-use log::{error, warn};
+use impulse_config::config::pin_data_plane_thread;
+use log::error;
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
-static WORKER_CORE_IDS: OnceLock<Option<Vec<core_affinity::CoreId>>> = OnceLock::new();
 
 #[derive(Clone, Debug, Default)]
 pub struct ShutdownSignal(Arc<AtomicBool>);
@@ -382,21 +382,5 @@ fn maybe_pin_worker(worker_slot: usize, pin_workers: bool) {
     if !pin_workers {
         return;
     }
-    let Some(core_id) = selected_worker_core(worker_slot) else {
-        warn!("Worker pinning requested but no core is available");
-        return;
-    };
-    if !core_affinity::set_for_current(core_id) {
-        warn!(
-            "Failed to pin worker slot {} to core {}",
-            worker_slot, core_id.id
-        );
-    }
-}
-
-fn selected_worker_core(worker_slot: usize) -> Option<core_affinity::CoreId> {
-    let core_ids = WORKER_CORE_IDS
-        .get_or_init(core_affinity::get_core_ids)
-        .as_ref()?;
-    (!core_ids.is_empty()).then(|| core_ids[worker_slot % core_ids.len()])
+    pin_data_plane_thread(worker_slot);
 }

@@ -1493,6 +1493,7 @@ dependencies = [
 name = "impulse-config"
 version = "0.7.6"
 dependencies = [
+ "core_affinity",
  "hex",
  "http",
  "idna",
@@ -1593,8 +1594,8 @@ name = "impulse-http3-ingress"
 version = "0.7.6"
 dependencies = [
  "boring",
- "core_affinity",
  "http",
+ "impulse-config",
  "impulse-contracts",
  "log",
  "quiche",

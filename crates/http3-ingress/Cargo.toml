@@ -6,8 +6,8 @@ license.workspace = true
 
 [dependencies]
 boring.workspace = true
-core_affinity.workspace = true
 http.workspace = true
+impulse-config = { path = "../config" }
 impulse-contracts = { path = "../contracts" }
 log.workspace = true
 quiche.workspace = true

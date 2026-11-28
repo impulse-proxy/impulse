@@ -14,7 +14,8 @@ use impulse_bridge::response::{
     normalize_response_trailers,
 };
 use impulse_config::{
-    backend_endpoint::BackendEndpoint, config::available_data_plane_file_descriptors,
+    backend_endpoint::BackendEndpoint,
+    config::{available_data_plane_file_descriptors, pin_data_plane_thread},
     runtime::ListenerRuntimeConfig,
 };
 use impulse_contracts::{
@@ -456,6 +457,7 @@ pub(crate) struct PingoraConnectionLimitedApp {
     runtime: RuntimeBundleHandle,
     listener_label: String,
     drain: Arc<PingoraDrainState>,
+    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 pub(crate) struct PingoraRuntimeConnectionAdmission {
@@ -468,16 +470,18 @@ struct PingoraWorkerSlots {
     base: usize,
     count: usize,
     control_slot: usize,
+    pin_workers: bool,
     next: std::sync::atomic::AtomicUsize,
     by_thread: RwLock<HashMap<ThreadId, usize>>,
 }
 
 impl PingoraWorkerSlots {
-    fn new(base: usize, count: usize, control_slot: usize) -> Self {
+    fn new(base: usize, count: usize, control_slot: usize, pin_workers: bool) -> Self {
         Self {
             base,
             count,
             control_slot,
+            pin_workers,
             next: std::sync::atomic::AtomicUsize::new(0),
             by_thread: RwLock::new(HashMap::new()),
         }
@@ -491,12 +495,14 @@ impl PingoraWorkerSlots {
             .unwrap_or_else(|error| error.into_inner())
             .get(&thread_id)
             .copied();
+        let mut first_entry = false;
         let slot = bound.unwrap_or_else(|| {
             let mut by_thread = self
                 .by_thread
                 .write()
                 .unwrap_or_else(|error| error.into_inner());
             *by_thread.entry(thread_id).or_insert_with(|| {
+                first_entry = true;
                 let offset = self.next.fetch_add(1, Ordering::Relaxed);
                 if offset < self.count {
                     self.base + offset
@@ -505,6 +511,9 @@ impl PingoraWorkerSlots {
                 }
             })
         });
+        if first_entry && self.pin_workers {
+            pin_data_plane_thread(slot);
+        }
         metrics.bind_worker_slot(slot);
         slot
     }
@@ -523,6 +532,7 @@ impl ConnectionAdmission for PingoraRuntimeConnectionAdmission {
     async fn should_accept(&self, addr: Option<&std::net::SocketAddr>) -> bool {
         let current = self.runtime.current();
         let metrics = &current.shared_state.shared_services().metrics;
+        let worker_slot = self.pingora_worker_slots.bind_current_thread(metrics);
         if current
             .listener_runtime_config(&self.listener_label)
             .is_none()
@@ -540,7 +550,7 @@ impl ConnectionAdmission for PingoraRuntimeConnectionAdmission {
             current.generation,
             &self.listener_label,
             addr.copied(),
-            self.pingora_worker_slots.bind_current_thread(metrics),
+            worker_slot,
             metrics,
         )
         .is_ok();
@@ -561,8 +571,9 @@ impl ServerApp for PingoraConnectionLimitedApp {
         shutdown: &ShutdownWatch,
     ) -> Option<Stream> {
         let current = self.runtime.current();
-        let listener = current.listener_runtime_config(&self.listener_label)?;
         let metrics = Arc::clone(&current.shared_state.shared_services().metrics);
+        self.pingora_worker_slots.bind_current_thread(&metrics);
+        let listener = current.listener_runtime_config(&self.listener_label)?;
         let permit = self.drain.try_acquire_connection(
             listener
                 .policies
@@ -724,6 +735,7 @@ fn pingora_ingress_service_for_listener(
             .shared_services()
             .metrics
             .control_worker_slot(),
+        listener.performance.pin_workers,
     ));
     let connection_admission = Arc::new(PingoraRuntimeConnectionAdmission {
         runtime: runtime.clone(),
@@ -777,7 +789,7 @@ fn pingora_ingress_service_for_listener(
         PingoraEdgeRequestService {
             runtime: runtime.clone(),
             drain: Arc::clone(&drain),
-            pingora_worker_slots,
+            pingora_worker_slots: Arc::clone(&pingora_worker_slots),
         },
     );
     configure_tunnel_proxy(&mut proxy);
@@ -787,6 +799,7 @@ fn pingora_ingress_service_for_listener(
             runtime,
             listener_label: listener_label.clone(),
             drain: Arc::clone(&drain),
+            pingora_worker_slots,
         },
         listener_config,
         connection_admission,

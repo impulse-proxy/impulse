@@ -10,9 +10,26 @@ const CGROUP_V1_CPU_PERIOD: &str = "/sys/fs/cgroup/cpu/cpu.cfs_period_us";
 
 static AVAILABLE_DATA_PLANE_CPUS: OnceLock<usize> = OnceLock::new();
 static AVAILABLE_DATA_PLANE_FILE_DESCRIPTORS: OnceLock<Option<usize>> = OnceLock::new();
+static DATA_PLANE_CORE_IDS: OnceLock<Option<Vec<core_affinity::CoreId>>> = OnceLock::new();
 
 pub fn available_data_plane_cpus() -> usize {
     *AVAILABLE_DATA_PLANE_CPUS.get_or_init(detect_available_data_plane_cpus)
+}
+
+pub fn pin_data_plane_thread(worker_slot: usize) {
+    let core_ids = DATA_PLANE_CORE_IDS.get_or_init(core_affinity::get_core_ids);
+    let Some(core_ids) = core_ids.as_ref().filter(|core_ids| !core_ids.is_empty()) else {
+        log::warn!("Worker pinning requested but no core is available");
+        return;
+    };
+    let core_id = core_ids[worker_slot % core_ids.len()];
+    if !core_affinity::set_for_current(core_id) {
+        log::warn!(
+            "Failed to pin worker slot {} to core {}",
+            worker_slot,
+            core_id.id
+        );
+    }
 }
 
 fn detect_available_data_plane_cpus() -> usize {
