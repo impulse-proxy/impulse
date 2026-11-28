@@ -34,7 +34,7 @@ performance:
   packet_shard_queue_capacity: 2048
   packet_shard_queue_max_bytes: 67108864
   reuseport: true
-  pin_workers: false
+  pin_http3_workers: false
 
 observability:
   metrics:

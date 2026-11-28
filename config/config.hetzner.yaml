@@ -62,7 +62,7 @@ performance:
   packet_shard_queue_max_bytes: 134217728
 
   reuseport: true
-  pin_workers: false
+  pin_http3_workers: false
 
   # Balanced defaults for 4 physical cores.
   global_inflight_limit: 4096

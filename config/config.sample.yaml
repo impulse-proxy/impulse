@@ -154,7 +154,7 @@ performance:
     packet_shard_queue_capacity: 2048
     packet_shard_queue_max_bytes: 67108864    # max queued UDP datagram bytes per shard dispatch queue (64 MiB)
     reuseport: true
-    pin_workers: false
+    pin_http3_workers: false
     global_inflight_limit: 4096
     per_upstream_inflight_limit: 1024
     backend_timeout_ms: 2000

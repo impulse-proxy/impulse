@@ -84,7 +84,7 @@ performance:
     packet_shard_queue_capacity: 4096
     packet_shard_queue_max_bytes: 67108864
     reuseport: true
-    pin_workers: false
+    pin_http3_workers: false
     global_inflight_limit: 8192
     per_upstream_inflight_limit: 2048
     per_backend_inflight_limit: 128
