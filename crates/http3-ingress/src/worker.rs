@@ -39,7 +39,7 @@ pub struct ListenerWorkerGroupConfig {
     pub shard_count: usize,
     pub shard_queue_capacity: usize,
     pub shard_queue_max_bytes: usize,
-    pub pin_workers: bool,
+    pub pin_http3_workers: bool,
     pub worker_slot_base: usize,
 }
 
@@ -66,7 +66,7 @@ struct IngressPacket {
 struct WorkerThreadRuntime<F, O> {
     worker_idx: usize,
     worker_slot_base: usize,
-    pin_workers: bool,
+    pin_http3_workers: bool,
     socket: UdpSocket,
     factory: Arc<F>,
     observer: Arc<O>,
@@ -103,7 +103,7 @@ where
         let worker_runtime = WorkerThreadRuntime {
             worker_idx,
             worker_slot_base,
-            pin_workers: config.pin_workers,
+            pin_http3_workers: config.pin_http3_workers,
             socket,
             factory: Arc::clone(&factory),
             observer: Arc::clone(&observer),
@@ -164,12 +164,12 @@ where
         let (sender, receiver) = mpsc::sync_channel(config.shard_queue_capacity);
         shard_senders.push(sender);
         let worker_idx = runtime.worker_idx;
-        let pin_workers = runtime.pin_workers;
+        let pin_http3_workers = runtime.pin_http3_workers;
 
         let handle = thread::Builder::new()
             .name(format!("impulse-data-plane-{worker_idx}-shard-{shard_idx}"))
             .spawn(move || -> Result<(), String> {
-                maybe_pin_worker(worker_slot, pin_workers);
+                maybe_pin_worker(worker_slot, pin_http3_workers);
                 observer.bind_worker_slot(worker_slot);
                 let mut worker = factory(shard_socket).map_err(|error| {
                     format!("worker {worker_idx} shard {shard_idx} init failed: {error}")
@@ -296,7 +296,7 @@ where
     O: PacketWorkerObserver,
 {
     let worker_slot = runtime.worker_slot_base;
-    maybe_pin_worker(worker_slot, runtime.pin_workers);
+    maybe_pin_worker(worker_slot, runtime.pin_http3_workers);
     runtime.observer.bind_worker_slot(worker_slot);
     let mut worker = (runtime.factory)(runtime.socket)?;
     while !runtime.shutdown.load(Ordering::Relaxed) {
@@ -380,8 +380,8 @@ fn stable_hash64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn maybe_pin_worker(worker_slot: usize, pin_workers: bool) {
-    if !pin_workers {
+fn maybe_pin_worker(worker_slot: usize, pin_http3_workers: bool) {
+    if !pin_http3_workers {
         return;
     }
     pin_data_plane_thread(worker_slot);

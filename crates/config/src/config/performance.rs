@@ -215,7 +215,8 @@ pub struct Performance {
     pub packet_shard_queue_capacity: usize,
     pub packet_shard_queue_max_bytes: usize,
     pub reuseport: bool,
-    pub pin_workers: bool,
+    #[serde(alias = "pin_workers")]
+    pub pin_http3_workers: bool,
     pub global_inflight_limit: usize,
     pub per_upstream_inflight_limit: usize,
     pub inflight_acquire_wait_ms: u64,
@@ -261,7 +262,7 @@ impl Default for Performance {
             packet_shard_queue_capacity: 2048,
             packet_shard_queue_max_bytes: 64 * 1024 * 1024,
             reuseport: true,
-            pin_workers: false,
+            pin_http3_workers: false,
             global_inflight_limit: 4096,
             per_upstream_inflight_limit: 1024,
             inflight_acquire_wait_ms: 0,

@@ -226,7 +226,7 @@ upstream:
         64 * 1024 * 1024
     );
     assert!(cfg.performance.reuseport);
-    assert!(!cfg.performance.pin_workers);
+    assert!(!cfg.performance.pin_http3_workers);
     assert_eq!(cfg.performance.global_inflight_limit, 4096);
     assert_eq!(cfg.performance.per_upstream_inflight_limit, 1024);
     assert_eq!(cfg.performance.backend_timeout_ms, 2000);
@@ -900,7 +900,7 @@ fn accepts_valid_metrics_and_performance_configuration() {
     cfg.performance.packet_shard_queue_capacity = 1024;
     cfg.performance.packet_shard_queue_max_bytes = 16 * 1024 * 1024;
     cfg.performance.reuseport = true;
-    cfg.performance.pin_workers = true;
+    cfg.performance.pin_http3_workers = true;
     cfg.performance.global_inflight_limit = 10_000;
     cfg.performance.per_upstream_inflight_limit = 2_000;
     cfg.performance.backend_connect_timeout_ms = 300;

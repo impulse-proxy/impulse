@@ -33,7 +33,7 @@ struct ListenerGroupSignature {
     shard_count: usize,
     shard_queue_capacity: usize,
     shard_queue_max_bytes: usize,
-    pin_workers: bool,
+    pin_http3_workers: bool,
     reuseport: bool,
     udp_recv_buffer_bytes: usize,
     udp_send_buffer_bytes: usize,
@@ -173,7 +173,7 @@ fn listener_group_signature(config: &ListenerRuntimeConfig) -> ListenerGroupSign
         shard_count: config.performance.packet_shards_per_worker.max(1),
         shard_queue_capacity: config.performance.packet_shard_queue_capacity.max(1),
         shard_queue_max_bytes: config.performance.packet_shard_queue_max_bytes.max(1),
-        pin_workers: config.performance.pin_workers,
+        pin_http3_workers: config.performance.pin_http3_workers,
         reuseport: config.performance.reuseport,
         udp_recv_buffer_bytes: config.performance.udp_recv_buffer_bytes,
         udp_send_buffer_bytes: config.performance.udp_send_buffer_bytes,
@@ -202,7 +202,7 @@ pub(crate) async fn start_ingress_service_handles(
             shard_count: signature.shard_count,
             shard_queue_capacity: signature.shard_queue_capacity,
             shard_queue_max_bytes: signature.shard_queue_max_bytes,
-            pin_workers: signature.pin_workers,
+            pin_http3_workers: signature.pin_http3_workers,
             worker_slot_base: listener_config.http3_worker_slot_base,
         },
         ListenerWorkerRuntimeState {
@@ -405,7 +405,7 @@ pub(crate) fn log_listener_startup(
     let shard_count = runtime_config.performance.packet_shards_per_worker.max(1);
     info!("Impulse startup phase=begin");
     info!(
-        "Impulse listener topology listeners={} configured_worker_threads={} worker_threads_explicit={} automatic_worker_budget={} file_descriptor_worker_capacity={:?} effective_worker_budget={} packet_shards_per_worker={} reuseport={} pin_workers={}",
+        "Impulse listener topology listeners={} configured_worker_threads={} worker_threads_explicit={} automatic_worker_budget={} file_descriptor_worker_capacity={:?} effective_worker_budget={} packet_shards_per_worker={} reuseport={} pin_http3_workers={}",
         runtime_config.listeners.len(),
         runtime_config
             .policies
@@ -434,7 +434,7 @@ pub(crate) fn log_listener_startup(
             .effective_worker_budget,
         shard_count,
         runtime_config.performance.reuseport,
-        runtime_config.performance.pin_workers
+        runtime_config.performance.pin_http3_workers
     );
     for listener in &runtime_config.listeners {
         info!(
