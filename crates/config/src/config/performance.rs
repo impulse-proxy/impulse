@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::OnceLock;
 
 #[cfg(target_os = "linux")]
 const CGROUP_V2_CPU_MAX: &str = "/sys/fs/cgroup/cpu.max";
@@ -7,7 +8,13 @@ const CGROUP_V1_CPU_QUOTA: &str = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us";
 #[cfg(target_os = "linux")]
 const CGROUP_V1_CPU_PERIOD: &str = "/sys/fs/cgroup/cpu/cpu.cfs_period_us";
 
+static AVAILABLE_DATA_PLANE_CPUS: OnceLock<usize> = OnceLock::new();
+
 pub fn available_data_plane_cpus() -> usize {
+    *AVAILABLE_DATA_PLANE_CPUS.get_or_init(detect_available_data_plane_cpus)
+}
+
+fn detect_available_data_plane_cpus() -> usize {
     let affinity_limit = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1);
