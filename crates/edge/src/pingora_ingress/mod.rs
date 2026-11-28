@@ -728,7 +728,7 @@ fn pingora_ingress_service_for_listener(
     let current = runtime.current();
     let tls_store = Arc::clone(&current.shared_state.shared_services().listener_tls_store);
     let pingora_worker_slots = Arc::new(PingoraWorkerSlots::new(
-        listener.pingora_metric_slot_base,
+        listener.pingora_worker_slot_base,
         listener.pingora_worker_count,
         current
             .shared_state

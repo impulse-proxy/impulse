@@ -136,9 +136,8 @@ impl RuntimeBuilder {
             for worker in 0..listener.http3_worker_count {
                 for shard in 0..shard_count {
                     let slot = listener
-                        .http3_worker_index_base
-                        .saturating_add(worker)
-                        .saturating_mul(shard_count)
+                        .http3_worker_slot_base
+                        .saturating_add(worker.saturating_mul(shard_count))
                         .saturating_add(shard);
                     worker_identities.push(crate::WorkerMetricIdentity {
                         slot,
@@ -149,7 +148,7 @@ impl RuntimeBuilder {
                 }
             }
             for worker in 0..listener.pingora_worker_count {
-                let slot = listener.pingora_metric_slot_base.saturating_add(worker);
+                let slot = listener.pingora_worker_slot_base.saturating_add(worker);
                 worker_identities.push(crate::WorkerMetricIdentity {
                     slot,
                     listener: listener_identity.clone(),

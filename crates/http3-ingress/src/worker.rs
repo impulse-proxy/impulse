@@ -40,7 +40,7 @@ pub struct ListenerWorkerGroupConfig {
     pub shard_queue_capacity: usize,
     pub shard_queue_max_bytes: usize,
     pub pin_workers: bool,
-    pub worker_index_base: usize,
+    pub worker_slot_base: usize,
 }
 
 pub trait PacketWorker: 'static {
@@ -65,6 +65,7 @@ struct IngressPacket {
 
 struct WorkerThreadRuntime<F, O> {
     worker_idx: usize,
+    worker_slot_base: usize,
     pin_workers: bool,
     socket: UdpSocket,
     factory: Arc<F>,
@@ -92,11 +93,16 @@ where
 {
     let factory = Arc::new(factory);
     let mut worker_handles = Vec::with_capacity(sockets.len());
+    let shard_count = config.shard_count.max(1);
     for (socket_idx, socket) in sockets.into_iter().enumerate() {
-        let worker_idx = config.worker_index_base.saturating_add(socket_idx);
+        let worker_slot_base = config
+            .worker_slot_base
+            .saturating_add(socket_idx.saturating_mul(shard_count));
+        let worker_idx = worker_slot_base / shard_count;
         let thread_name = format!("impulse-data-plane-{worker_idx}");
         let worker_runtime = WorkerThreadRuntime {
             worker_idx,
+            worker_slot_base,
             pin_workers: config.pin_workers,
             socket,
             factory: Arc::clone(&factory),
@@ -132,8 +138,7 @@ where
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
-    let dispatcher_slot = runtime.worker_idx.saturating_mul(config.shard_count);
-    runtime.observer.bind_worker_slot(dispatcher_slot);
+    runtime.observer.bind_worker_slot(runtime.worker_slot_base);
     let local_addr = runtime
         .socket
         .local_addr()
@@ -153,10 +158,7 @@ where
         let factory = Arc::clone(&runtime.factory);
         let observer = Arc::clone(&runtime.observer);
         let shutdown = runtime.shutdown.clone();
-        let worker_slot = runtime
-            .worker_idx
-            .saturating_mul(config.shard_count)
-            .saturating_add(shard_idx);
+        let worker_slot = runtime.worker_slot_base.saturating_add(shard_idx);
         let queue_bytes = Arc::new(AtomicUsize::new(0));
         shard_queue_bytes.push(Arc::clone(&queue_bytes));
         let (sender, receiver) = mpsc::sync_channel(config.shard_queue_capacity);
@@ -293,7 +295,7 @@ where
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
-    let worker_slot = runtime.worker_idx;
+    let worker_slot = runtime.worker_slot_base;
     maybe_pin_worker(worker_slot, runtime.pin_workers);
     runtime.observer.bind_worker_slot(worker_slot);
     let mut worker = (runtime.factory)(runtime.socket)?;

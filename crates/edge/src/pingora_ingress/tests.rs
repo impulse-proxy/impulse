@@ -172,7 +172,7 @@ fn test_connection_filter(
             listener.listen.listen.address, listener.listen.listen.port
         ),
         pingora_worker_slots: Arc::new(PingoraWorkerSlots::new(
-            listener.pingora_metric_slot_base,
+            listener.pingora_worker_slot_base,
             listener.pingora_worker_count,
             runtime
                 .current()
@@ -180,6 +180,7 @@ fn test_connection_filter(
                 .shared_services()
                 .metrics
                 .control_worker_slot(),
+            false,
         )),
     }
 }

@@ -81,6 +81,8 @@ pub struct RuntimeListenerWorkerAllocation {
     pub listener_index: usize,
     pub pingora_workers: usize,
     pub http3_workers: usize,
+    pub http3_worker_slot_base: usize,
+    pub pingora_worker_slot_base: usize,
 }
 
 impl RuntimeDataPlaneTopology {
@@ -110,6 +112,8 @@ impl RuntimeDataPlaneTopology {
                 listener_index,
                 pingora_workers: 0,
                 http3_workers: 0,
+                http3_worker_slot_base: 0,
+                pingora_worker_slot_base: 0,
             })
             .collect::<Vec<_>>();
         let mut groups = Vec::new();
@@ -155,6 +159,23 @@ impl RuntimeDataPlaneTopology {
                     allocation.pingora_workers = workers;
                 }
             }
+        }
+
+        let packet_shards_per_worker = performance.packet_shards_per_worker.max(1);
+        let mut http3_worker_slot_base = 0usize;
+        for allocation in &mut listener_workers {
+            allocation.http3_worker_slot_base = http3_worker_slot_base;
+            http3_worker_slot_base = http3_worker_slot_base.saturating_add(
+                allocation
+                    .http3_workers
+                    .saturating_mul(packet_shards_per_worker),
+            );
+        }
+        let mut pingora_worker_slot_base = http3_worker_slot_base;
+        for allocation in &mut listener_workers {
+            allocation.pingora_worker_slot_base = pingora_worker_slot_base;
+            pingora_worker_slot_base =
+                pingora_worker_slot_base.saturating_add(allocation.pingora_workers);
         }
 
         Ok(Self {

@@ -26,8 +26,8 @@ use crate::runtime::{
 struct ListenerGroupSignature {
     label: String,
     listener_index: usize,
-    http3_worker_index_base: usize,
-    pingora_metric_slot_base: usize,
+    http3_worker_slot_base: usize,
+    pingora_worker_slot_base: usize,
     worker_count: usize,
     pingora_worker_count: usize,
     shard_count: usize,
@@ -166,8 +166,8 @@ fn listener_group_signature(config: &ListenerRuntimeConfig) -> ListenerGroupSign
     ListenerGroupSignature {
         label: listener_label(config),
         listener_index: config.listen.index,
-        http3_worker_index_base: config.http3_worker_index_base,
-        pingora_metric_slot_base: config.pingora_metric_slot_base,
+        http3_worker_slot_base: config.http3_worker_slot_base,
+        pingora_worker_slot_base: config.pingora_worker_slot_base,
         worker_count: config.http3_worker_count.max(1),
         pingora_worker_count: config.pingora_worker_count.max(1),
         shard_count: config.performance.packet_shards_per_worker.max(1),
@@ -203,7 +203,7 @@ pub(crate) async fn start_ingress_service_handles(
             shard_queue_capacity: signature.shard_queue_capacity,
             shard_queue_max_bytes: signature.shard_queue_max_bytes,
             pin_workers: signature.pin_workers,
-            worker_index_base: listener_config.http3_worker_index_base,
+            worker_slot_base: listener_config.http3_worker_slot_base,
         },
         ListenerWorkerRuntimeState {
             listener_config: listener_config.clone(),
