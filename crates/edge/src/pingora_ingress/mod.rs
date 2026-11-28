@@ -656,13 +656,22 @@ pub fn spawn_pingora_ingress_listener(
     }
     let configured_total_idle_capacity =
         configured_idle_capacity.saturating_mul(topology.pingora_listener_groups);
-    let configured_idle_capacity_per_worker =
-        configured_total_idle_capacity / total_pingora_workers;
-    let descriptor_idle_capacity_per_worker = available_data_plane_file_descriptors()
-        .map(|limit| limit / 2 / total_pingora_workers)
+    let descriptor_idle_capacity = available_data_plane_file_descriptors()
+        .map(|limit| limit / 2)
         .unwrap_or(usize::MAX);
-    let per_worker_idle_capacity =
-        configured_idle_capacity_per_worker.min(descriptor_idle_capacity_per_worker);
+    let fd_limited_idle_capacity = configured_total_idle_capacity.min(descriptor_idle_capacity);
+    let per_worker_idle_capacity = fd_limited_idle_capacity / total_pingora_workers;
+    let total_idle_capacity = per_worker_idle_capacity * total_pingora_workers;
+    log::info!(
+        "Pingora keepalive capacity listener={} listener_workers={} total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={} per_worker_capacity={}",
+        address,
+        worker_count,
+        total_pingora_workers,
+        configured_total_idle_capacity,
+        fd_limited_idle_capacity,
+        total_idle_capacity,
+        per_worker_idle_capacity,
+    );
     let configuration = Arc::new(ServerConf {
         threads: worker_count,
         upstream_keepalive_pool_size: per_worker_idle_capacity,
