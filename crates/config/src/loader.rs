@@ -45,11 +45,9 @@ fn parse_config_text(text: &str) -> Result<Config, String> {
     apply_global_lb_fallback(&mut root);
     let worker_threads_explicit = root
         .as_mapping()
-        .and_then(|mapping| mapping.get(Value::String("performance".to_string())))
+        .and_then(|mapping| mapping.get("performance"))
         .and_then(Value::as_mapping)
-        .is_some_and(|performance| {
-            performance.contains_key(Value::String("worker_threads".to_string()))
-        });
+        .is_some_and(|performance| performance.contains_key("worker_threads"));
     let mut config: Config = serde_yaml::from_value(root)
         .map_err(|err| format!("failed to deserialize config structure: {}", err))?;
     config.performance.worker_threads_explicit = worker_threads_explicit;
@@ -61,8 +59,7 @@ fn extract_config_version(root: &Value) -> Result<u32, String> {
         return Err("config root must be a YAML mapping/object".to_string());
     };
 
-    let version_key = Value::String("version".to_string());
-    let Some(version_value) = root_map.get(&version_key) else {
+    let Some(version_value) = root_map.get("version") else {
         return Ok(CURRENT_CONFIG_VERSION);
     };
 
@@ -104,14 +101,11 @@ fn apply_global_lb_fallback(root: &mut Value) {
         return;
     };
 
-    let lb_key = Value::String("load_balancing".to_string());
-    let upstream_key = Value::String("upstream".to_string());
-
-    let Some(global_lb) = root_map.get(&lb_key).cloned() else {
+    let Some(global_lb) = root_map.get("load_balancing").cloned() else {
         return;
     };
     let Some(upstreams) = root_map
-        .get_mut(&upstream_key)
+        .get_mut("upstream")
         .and_then(Value::as_mapping_mut)
     else {
         return;
@@ -121,13 +115,13 @@ fn apply_global_lb_fallback(root: &mut Value) {
         let Some(upstream_map) = upstream_value.as_mapping_mut() else {
             continue;
         };
-        ensure_mapping_has_lb(upstream_map, &lb_key, global_lb.clone());
+        ensure_mapping_has_lb(upstream_map, "load_balancing", global_lb.clone());
     }
 }
 
-fn ensure_mapping_has_lb(map: &mut Mapping, lb_key: &Value, global_lb: Value) {
+fn ensure_mapping_has_lb(map: &mut Mapping, lb_key: &str, global_lb: Value) {
     if !map.contains_key(lb_key) {
-        map.insert(lb_key.clone(), global_lb);
+        map.insert(lb_key, global_lb);
     }
 }
 
