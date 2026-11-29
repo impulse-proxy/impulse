@@ -98,7 +98,10 @@ pub(crate) fn main_entry() {
     }
 
     let control_plane_threads = runtime_config.performance.control_plane_threads.max(1);
-    RuntimeSupervisor::configure_async_runtime(control_plane_threads);
+    RuntimeSupervisor::configure_async_runtime(
+        control_plane_threads,
+        runtime_config.performance.pin_http3_workers,
+    );
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

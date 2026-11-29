@@ -63,8 +63,8 @@ pub struct RuntimeSupervisor {
 }
 
 impl RuntimeSupervisor {
-    pub fn configure_async_runtime(worker_threads: usize) {
-        crate::quic_listener::configure_async_runtime(worker_threads);
+    pub fn configure_async_runtime(worker_threads: usize, pin_http3_workers: bool) {
+        crate::quic_listener::configure_async_runtime(worker_threads, pin_http3_workers);
     }
 
     pub fn install_control_plane_runtime(handle: tokio::runtime::Handle) {

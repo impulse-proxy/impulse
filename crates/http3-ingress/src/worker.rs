@@ -138,6 +138,7 @@ where
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
+    maybe_pin_worker(runtime.worker_slot_base, runtime.pin_http3_workers);
     runtime.observer.bind_worker_slot(runtime.worker_slot_base);
     let local_addr = runtime
         .socket

@@ -9,7 +9,7 @@ use std::{
 use log::warn;
 use tokio::runtime::Handle;
 
-pub(crate) fn configure_async_runtime(worker_threads: usize) {
+pub(crate) fn configure_async_runtime(worker_threads: usize, pin_http3_workers: bool) {
     let threads = worker_threads.max(1);
     if FALLBACK_RT.get().is_some() {
         warn!(
@@ -19,6 +19,16 @@ pub(crate) fn configure_async_runtime(worker_threads: usize) {
         return;
     }
     FALLBACK_RT_THREADS.store(threads, Ordering::Relaxed);
+    if pin_http3_workers {
+        prewarm_fallback_runtime();
+    }
+}
+
+fn prewarm_fallback_runtime() {
+    let Some(runtime) = fallback_runtime() else {
+        return;
+    };
+    let _ = runtime.block_on(runtime.spawn(async {}));
 }
 
 pub(crate) fn install_control_plane_runtime(handle: Handle) {
@@ -71,3 +81,14 @@ fn fallback_runtime() -> Option<&'static tokio::runtime::Runtime> {
 static FALLBACK_RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
 static FALLBACK_RT_THREADS: AtomicUsize = AtomicUsize::new(2);
 static CONTROL_PLANE_RT: OnceLock<Handle> = OnceLock::new();
+
+#[cfg(test)]
+mod tests {
+    use super::{FALLBACK_RT, configure_async_runtime};
+
+    #[test]
+    fn pinning_prewarms_fallback_runtime_before_data_plane_workers_start() {
+        configure_async_runtime(2, true);
+        assert!(FALLBACK_RT.get().is_some());
+    }
+}
