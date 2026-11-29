@@ -58,15 +58,17 @@ pub(crate) fn apply_route_decision_header(
     headers: &mut HeaderMap,
     decision: RouteDecisionHeader<'_>,
 ) {
+    let Ok(header_name) = HeaderName::from_bytes(decision.header_name.trim().as_bytes()) else {
+        return;
+    };
+    headers.remove(&header_name);
     if !decision.enabled || !decision.expose_header {
         return;
     }
-    let (Some(upstream_name), Ok(header_name)) = (
-        decision.upstream_name,
-        HeaderName::from_bytes(decision.header_name.trim().as_bytes()),
-    ) else {
+    let Some(upstream_name) = decision.upstream_name else {
         return;
     };
+
     let reason = if decision.include_reason {
         decision.route_reason.map_or("-", |reason| reason.as_str())
     } else {
