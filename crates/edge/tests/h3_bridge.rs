@@ -693,6 +693,8 @@ struct H3CollectedResponse {
     body: Vec<u8>,
     trailers: Vec<(String, String)>,
     reset: bool,
+    session: Option<Vec<u8>>,
+    early_data_sent: bool,
 }
 
 fn run_h3_client_collect_response(
@@ -700,6 +702,16 @@ fn run_h3_client_collect_response(
     req: Vec<quiche::h3::Header>,
     fin: bool,
     timeout: Duration,
+) -> Result<H3CollectedResponse, String> {
+    run_h3_client_collect_response_with_session(addr, req, fin, timeout, None)
+}
+
+fn run_h3_client_collect_response_with_session(
+    addr: SocketAddr,
+    req: Vec<quiche::h3::Header>,
+    fin: bool,
+    timeout: Duration,
+    resume_session: Option<&[u8]>,
 ) -> Result<H3CollectedResponse, String> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
     let local_addr = socket.local_addr().map_err(|e| e.to_string())?;
@@ -720,6 +732,7 @@ fn run_h3_client_collect_response(
     config.set_initial_max_streams_bidi(QUIC_INITIAL_MAX_STREAMS_BIDI);
     config.set_initial_max_streams_uni(QUIC_INITIAL_MAX_STREAMS_UNI);
     config.set_disable_active_migration(true);
+    config.enable_early_data();
 
     let mut scid_bytes = [0u8; quiche::MAX_CONN_ID_LEN];
     rand::thread_rng().fill_bytes(&mut scid_bytes);
@@ -727,15 +740,39 @@ fn run_h3_client_collect_response(
 
     let mut conn = quiche::connect(Some("localhost"), &scid, local_addr, addr, &mut config)
         .map_err(|e| format!("connect: {e:?}"))?;
+    if let Some(session) = resume_session {
+        conn.set_session(session)
+            .map_err(|e| format!("set session: {e:?}"))?;
+    }
     let h3_config = quiche::h3::Config::new().map_err(|e| format!("h3: {e:?}"))?;
-    let mut h3_conn: Option<quiche::h3::Connection> = None;
-
     let mut out = [0u8; MAX_UDP_PAYLOAD_BYTES];
     let mut buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
+    let mut h3_conn: Option<quiche::h3::Connection> = None;
     let mut request_sent = false;
     let mut request_stream_id = None;
+    let mut response_finished = false;
     let start = Instant::now();
     let mut response = H3CollectedResponse::default();
+
+    if resume_session.is_some() {
+        let (write, send_info) = conn
+            .send(&mut out)
+            .map_err(|e| format!("initial send: {e:?}"))?;
+        socket
+            .send_to(&out[..write], send_info.to)
+            .map_err(|e| format!("initial send_to: {e:?}"))?;
+        if conn.is_in_early_data() {
+            let mut h3c = quiche::h3::Connection::with_transport(&mut conn, &h3_config)
+                .map_err(|e| format!("h3 conn: {e:?}"))?;
+            request_stream_id = Some(
+                h3c.send_request(&mut conn, &req, fin)
+                    .map_err(|e| format!("send_request: {e:?}"))?,
+            );
+            response.early_data_sent = true;
+            request_sent = true;
+            h3_conn = Some(h3c);
+        }
+    }
 
     loop {
         while let Ok((write, send_info)) = conn.send(&mut out) {
@@ -775,7 +812,12 @@ fn run_h3_client_collect_response(
             Err(e) => return Err(format!("recv: {e:?}")),
         }
 
-        if conn.is_established() && h3_conn.is_none() {
+        if response_finished && let Some(session) = conn.session() {
+            response.session = Some(session.to_vec());
+            return Ok(response);
+        }
+
+        if (conn.is_established() || conn.is_in_early_data()) && h3_conn.is_none() {
             h3_conn = Some(
                 quiche::h3::Connection::with_transport(&mut conn, &h3_config)
                     .map_err(|e| format!("h3 conn: {e:?}"))?,
@@ -783,12 +825,15 @@ fn run_h3_client_collect_response(
         }
 
         if let Some(h3c) = h3_conn.as_mut() {
-            if conn.is_established() && !request_sent {
+            if !request_sent
+                && (conn.is_established() || (resume_session.is_some() && conn.is_in_early_data()))
+            {
                 let stream_id = h3c
                     .send_request(&mut conn, &req, fin)
                     .map_err(|e| format!("send_request: {e:?}"))?;
                 request_stream_id = Some(stream_id);
                 request_sent = true;
+                response.early_data_sent = resume_session.is_some() && conn.is_in_early_data();
             }
 
             loop {
@@ -834,7 +879,14 @@ fn run_h3_client_collect_response(
                         if Some(sid) != request_stream_id {
                             continue;
                         }
-                        return Ok(response);
+                        response_finished = true;
+                        if resume_session.is_some()
+                            && let Some(session) = conn.session()
+                        {
+                            response.session = Some(session.to_vec());
+                            return Ok(response);
+                        }
+                        break;
                     }
                     Ok((sid, quiche::h3::Event::Reset(_))) => {
                         if Some(sid) != request_stream_id {
@@ -861,6 +913,103 @@ fn run_h3_client_collect_response(
             ));
         }
     }
+}
+
+#[test]
+#[serial_test::serial]
+fn resumed_early_data_routes_original_dcid_and_applies_method_policy() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let dir = tempdir().expect("failed to create temp dir");
+    let (cert, key) = write_test_certs(&dir);
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let backend_addr = rt.block_on(start_h2_backend_with_regression_routes());
+    let metrics_port = find_free_tcp_port();
+    let mut config = make_config(0, backend_addr.to_string(), cert, key);
+    config.resilience.protocol.allow_0rtt = true;
+    config.resilience.protocol.early_data_safe_methods =
+        vec!["GET".to_string(), "HEAD".to_string()];
+    config.observability.metrics.enabled = true;
+    config.observability.metrics.address = "127.0.0.1".to_string();
+    config.observability.metrics.port = metrics_port;
+
+    let listener = Http3Service::new(config).expect("start HTTP/3 listener");
+    let listen_addr = listener.socket.local_addr().expect("listener address");
+    let _listener_task = ListenerTaskGuard::spawn(&rt, listener);
+    let timeout = Duration::from_secs(REQUEST_TIMEOUT_SECS + 4);
+
+    let initial = run_h3_client_collect_response_with_session(
+        listen_addr,
+        early_data_test_request("GET"),
+        true,
+        timeout,
+        None,
+    )
+    .expect("initial request should complete and receive a session ticket");
+    assert_eq!(initial.status, "200");
+    let session = initial
+        .session
+        .expect("server should issue a resumable session");
+
+    for method in ["GET", "HEAD"] {
+        let response = run_h3_client_collect_response_with_session(
+            listen_addr,
+            early_data_test_request(method),
+            true,
+            timeout,
+            Some(&session),
+        )
+        .unwrap_or_else(|error| panic!("resumed {method} request failed: {error}"));
+        assert!(response.early_data_sent, "{method} was not sent as 0-RTT");
+        assert_eq!(
+            response.status, "200",
+            "{method} should be allowed in 0-RTT"
+        );
+    }
+
+    for method in ["POST", "DELETE"] {
+        let response = run_h3_client_collect_response_with_session(
+            listen_addr,
+            early_data_test_request(method),
+            true,
+            timeout,
+            Some(&session),
+        )
+        .unwrap_or_else(|error| panic!("resumed {method} request failed: {error}"));
+        assert!(response.early_data_sent, "{method} was not sent as 0-RTT");
+        assert_eq!(
+            response.status, "425",
+            "{method} should be rejected in 0-RTT"
+        );
+    }
+
+    let metrics = rt
+        .block_on(scrape_metrics(
+            metrics_port,
+            "/metrics",
+            Duration::from_secs(10),
+        ))
+        .expect("metrics endpoint should be reachable");
+    assert!(
+        metrics.contains("impulse_early_data_accepted 2\n"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("impulse_early_data_rejected 2\n"),
+        "{metrics}"
+    );
+}
+
+fn early_data_test_request(method: &str) -> Vec<quiche::h3::Header> {
+    vec![
+        quiche::h3::Header::new(b":method", method.as_bytes()),
+        quiche::h3::Header::new(b":scheme", b"https"),
+        quiche::h3::Header::new(b":authority", b"localhost"),
+        quiche::h3::Header::new(b":path", b"/fast"),
+        quiche::h3::Header::new(b"user-agent", b"impulse-0rtt-test"),
+    ]
 }
 
 type TestBody = BoxBody<Bytes, Infallible>;

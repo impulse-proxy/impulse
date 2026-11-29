@@ -14,6 +14,7 @@ pub struct QuicConnection<S> {
     pub peer_address: SocketAddr,
     pub last_activity: Instant,
     pub primary_scid: Arc<[u8]>,
+    pub original_dcid: Option<Arc<[u8]>>,
     pub routing_scids: HashSet<Arc<[u8]>>,
     pub packets_since_rotation: u64,
     pub last_scid_rotation: Instant,
