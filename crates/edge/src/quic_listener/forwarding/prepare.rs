@@ -115,6 +115,7 @@ impl DispatchReadyCandidate {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn into_awaiting_auth_envelope(
         self,
         routing_transparency_enabled: bool,

@@ -151,6 +151,7 @@ impl RequestEnvelope {
         self.terminal_overload_reason = reason;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_dispatch_ready_state(
         state: DispatchReadyState,
         upstream_pool: Arc<RwLock<UpstreamPool>>,
@@ -207,6 +208,7 @@ impl RequestEnvelope {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_awaiting_auth_state(
         state: AwaitingAuthState,
         upstream_pool: Arc<RwLock<UpstreamPool>>,

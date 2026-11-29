@@ -431,6 +431,7 @@ pub(crate) fn observe_request_outcome(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn observe_route_decision(
     enabled: bool,
     request_id: impulse_contracts::RequestId,
