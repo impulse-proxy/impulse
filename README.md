@@ -103,7 +103,12 @@ curl --http3-only -k \
   https://proxy.impulse.local:9889/api/health
 ```
 
-HTTP/1.1 and HTTP/2 are served over TCP on the same configured port.
+An `http3` listener serves HTTP/1.1 and HTTP/2 over TCP and HTTP/3 over QUIC on the
+same configured port. Add a top-level `listeners:` list to configure multiple
+addresses or TLS identities; when present, it replaces `listen`. Worker sizing is
+automatic from available CPUs by default, with the total budget distributed across
+all listener and protocol groups. Set `performance.worker_threads` only to choose
+an explicit global budget.
 
 ## Configuration
 

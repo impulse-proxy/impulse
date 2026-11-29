@@ -33,17 +33,16 @@ listen:
             require_client_cert: false  # when true, close connections that complete handshake without a client cert
             ca_file: null               # PEM CA bundle used to verify client certificates when enabled=true
 
-# listeners: optional multi-listener block; when set, it is the only effective listener set.
-# The top-level listen block remains for backward compatibility but is ignored for runtime
-# listener selection and listener validation when listeners[] is non-empty.
-# Each entry is an independent listener with its own address, port, and TLS identity.
+# Optional multi-listener setup. When present, this list replaces the top-level `listen`.
+# Each `http3` entry starts HTTP/1.1 + HTTP/2 over TCP and HTTP/3 over QUIC on its
+# address and port, with its own TLS identity.
 # listeners:
 #   - protocol: http3
 #     address: "0.0.0.0"
 #     port: 9889
 #     tls:
-#       cert: certs/public-fullchain.pem
-#       key: certs/public-key-pkcs8.pem
+#       cert: certs/api-fullchain.pem
+#       key: certs/api-key-pkcs8.pem
 #   - protocol: http3
 #     address: "10.0.0.1"
 #     port: 9890
@@ -148,13 +147,16 @@ log:
         path: /var/log/impulse/impulse.log
 
 performance:
-    worker_threads: 1
+    # Omit worker_threads to size one global budget from available CPUs and
+    # distribute it across the configured listeners and protocol groups.
+    # Set it only to choose an explicit total worker budget.
+    # worker_threads: 4
     control_plane_threads: 2  # Tokio worker threads for control-plane async tasks (startup, health checks, metrics)
     packet_shards_per_worker: 1
     packet_shard_queue_capacity: 2048
     packet_shard_queue_max_bytes: 67108864    # max queued UDP datagram bytes per shard dispatch queue (64 MiB)
     reuseport: true
-    pin_http3_workers: false
+    pin_http3_workers: false  # pin HTTP/3 workers; Pingora threads are not affinity-pinned
     global_inflight_limit: 4096
     per_upstream_inflight_limit: 1024
     backend_timeout_ms: 2000
