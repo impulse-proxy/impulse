@@ -8,6 +8,7 @@ pub const SUPPORTED_CONFIG_VERSIONS: &[u32] = &[CURRENT_CONFIG_VERSION];
 pub struct Config {
     #[serde(default = "Config::default_version")]
     pub version: u32,
+    #[serde(default)]
     pub listen: Listen,
     #[serde(default)]
     pub listeners: Vec<Listen>,

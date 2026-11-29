@@ -39,6 +39,34 @@ upstream:
 }
 
 #[test]
+fn explicit_listeners_do_not_require_legacy_listen() {
+    let yaml = r#"
+listeners:
+  - protocol: http3
+    port: 9443
+    address: "127.0.0.1"
+    tls:
+      cert: ../../certs/proxy-cert.pem
+      key: ../../certs/proxy-key-pkcs8.pem
+upstream:
+  api:
+    route:
+      path_prefix: /
+    backends:
+      - id: backend1
+        address: "http://127.0.0.1:7001"
+"#;
+
+    let config: Config = serde_yaml::from_str(yaml).expect("explicit listener config should parse");
+    let listeners = super::effective_listens(&config);
+    crate::validator::validate(&config).expect("explicit listener config should validate");
+
+    assert_eq!(listeners.len(), 1);
+    assert_eq!(listeners[0].port, 9443);
+    assert_eq!(config.listen.port, Listen::default().port);
+}
+
+#[test]
 fn bearer_token_default_uses_least_privileged_role() {
     assert_eq!(ControlApiRole::default(), ControlApiRole::Viewer);
     assert_eq!(
