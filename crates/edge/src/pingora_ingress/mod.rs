@@ -665,16 +665,29 @@ pub fn spawn_pingora_ingress_listener(
         .map(|limit| limit / 2)
         .unwrap_or(usize::MAX);
     let fd_limited_idle_capacity = configured_total_idle_capacity.min(descriptor_idle_capacity);
-    let per_worker_idle_capacity = fd_limited_idle_capacity / total_pingora_workers;
+    let per_worker_idle_capacity =
+        per_worker_keepalive_capacity(fd_limited_idle_capacity, total_pingora_workers);
     let total_idle_capacity = per_worker_idle_capacity * total_pingora_workers;
+    let first_pingora_listener = topology
+        .listener_workers
+        .iter()
+        .find(|allocation| allocation.pingora_workers > 0)
+        .is_some_and(|allocation| allocation.listener_index == listener.listen.index);
+    if first_pingora_listener {
+        log::info!(
+            "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={} per_worker_capacity={}",
+            total_pingora_workers,
+            configured_total_idle_capacity,
+            fd_limited_idle_capacity,
+            total_idle_capacity,
+            per_worker_idle_capacity,
+        );
+    }
     log::info!(
-        "Pingora keepalive capacity listener={} listener_workers={} total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={} per_worker_capacity={}",
+        "Pingora keepalive capacity scope=listener listener={} listener_workers={} total_capacity={} per_worker_capacity={}",
         address,
         worker_count,
-        total_pingora_workers,
-        configured_total_idle_capacity,
-        fd_limited_idle_capacity,
-        total_idle_capacity,
+        per_worker_idle_capacity * worker_count,
         per_worker_idle_capacity,
     );
     let configuration = Arc::new(ServerConf {
@@ -692,6 +705,14 @@ pub fn spawn_pingora_ingress_listener(
         worker_count,
         socket_shards,
     ))
+}
+
+fn per_worker_keepalive_capacity(fd_limited_capacity: usize, total_workers: usize) -> usize {
+    if fd_limited_capacity == 0 {
+        0
+    } else {
+        (fd_limited_capacity / total_workers.max(1)).max(1)
+    }
 }
 
 #[cfg(test)]

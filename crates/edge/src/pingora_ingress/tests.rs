@@ -21,7 +21,7 @@ use pingora_core::{server::configuration::ServerConf, services::Service as Pingo
 
 use super::{
     PingoraListenerTask, PingoraRuntimeConnectionAdmission, PingoraWorkerSlots,
-    pingora_ingress_services, spawn_pingora_ingress_listener,
+    per_worker_keepalive_capacity, pingora_ingress_services, spawn_pingora_ingress_listener,
 };
 use crate::runtime::{bundle::RuntimeBundleHandle, listener::Http3Service};
 
@@ -285,6 +285,12 @@ fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
         )),
         "HTTP/3 worker identity has the wrong protocol: {metrics}"
     );
+}
+
+#[test]
+fn pingora_keepalive_pool_keeps_one_slot_per_worker_when_capacity_is_small() {
+    assert_eq!(per_worker_keepalive_capacity(1, 2), 1);
+    assert_eq!(per_worker_keepalive_capacity(0, 2), 0);
 }
 
 #[test]
