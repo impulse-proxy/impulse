@@ -685,7 +685,13 @@ pub fn spawn_pingora_ingress_listener(
     let (service, drain) =
         pingora_ingress_service_for_listener(&configuration, runtime.as_ref().clone(), listener)
             .map_err(|error| format!("Failed to create Pingora listener {address}: {error}"))?;
-    Ok(spawn_listener(address, service, drain, socket_shards))
+    Ok(spawn_listener(
+        address,
+        service,
+        drain,
+        worker_count,
+        socket_shards,
+    ))
 }
 
 #[cfg(test)]
