@@ -209,16 +209,26 @@ observability:
         runtime_path: "/admin/runtime"
         restart_path: "/admin/runtime/restart"
         reload_certs_path: "/admin/runtime/reload-certs"  # hot-reload listener cert/key material for new handshakes
-        # Transitional posture example: mTLS optional plus a viewer-scoped bearer token.
+        # Transitional posture: optional mTLS plus role-scoped bearer tokens.
         tls:
             client_auth:
                 mode: optional
                 ca_file: "/etc/impulse/pki/admin-ca.pem"
         auth:
+            # Create these files with unique values, for example `openssl rand -hex 32`.
             bearer_tokens:
-                - token: "replace-with-viewer-token"
+                - token_ref:
+                    ref: "file:///etc/impulse/secrets/control-api/viewer-token"
                   role: viewer
                   actor_id: "ops-readonly"
+                - token_ref:
+                    ref: "file:///etc/impulse/secrets/control-api/operator-token"
+                  role: operator
+                  actor_id: "ops-automation"
+                - token_ref:
+                    ref: "file:///etc/impulse/secrets/control-api/admin-token"
+                  role: admin
+                  actor_id: "platform-admin"
         authorization:
             protect_health: false
             protect_ready: false

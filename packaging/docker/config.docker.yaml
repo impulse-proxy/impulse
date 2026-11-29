@@ -54,7 +54,6 @@ observability:
     ready_path: "/ready"
     runtime_path: "/admin/runtime"
     restart_path: "/admin/runtime/restart"
-    auth_token: null
     ip_allowlist:
       cidrs: ["127.0.0.0/8"]
     max_connections: 128

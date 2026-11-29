@@ -29,7 +29,7 @@ listen:
 # listeners and protocol groups. Leave it unset for CPU-based automatic sizing.
 
 # secrets: file-backed secret provider used by *_ref fields below (JWT secret_ref,
-# OIDC client_secret_ref, control-plane auth_token_ref, upstream mTLS cert/key refs).
+# OIDC client_secret_ref, control API bearer-token refs, upstream mTLS cert/key refs).
 # Prefer *_ref fields over plaintext in production; plaintext siblings remain
 # supported for compatibility but are considered lower-assurance.
 secrets:
@@ -91,17 +91,14 @@ observability:
         mode: required
         ca_file: "/etc/impulse/pki/admin-ca.pem"
     auth:
-      # Prefer file-backed refs over inline bearer tokens in production.
-      # bearer_tokens:
-      #   - token_ref:
-      #       ref: "file:///etc/impulse/secrets/control-api/operator-token"
-      #     role: operator
-      #     actor_id: "ops-automation"
+      # Provision these files through the deployment secret manager.
       bearer_tokens:
-        - token: "replace-with-operator-token"
+        - token_ref:
+            ref: "file://control-api/operator-token"
           role: operator
           actor_id: "ops-automation"
-        - token: "replace-with-admin-token"
+        - token_ref:
+            ref: "file://control-api/admin-token"
           role: admin
           actor_id: "platform-admin"
       identity_source:

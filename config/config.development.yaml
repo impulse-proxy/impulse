@@ -37,5 +37,10 @@ observability:
     enabled: true
     address: "127.0.0.1"
     port: 9890
-    # Local-development posture: bearer token only on loopback.
-    auth_token: "change-me-local-dev"
+    # Create with: openssl rand -hex 32 > certs/control-api-admin-token
+    auth:
+      bearer_tokens:
+        - token_ref:
+            ref: "file://certs/control-api-admin-token"
+          role: admin
+          actor_id: local-admin

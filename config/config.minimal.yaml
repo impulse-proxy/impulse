@@ -26,4 +26,10 @@ observability:
     enabled: true
     address: "127.0.0.1"
     port: 9890
-    auth_token: "change-me"
+    # Create with: (umask 077; openssl rand -hex 32 > /etc/impulse/secrets/control-api/admin-token)
+    auth:
+      bearer_tokens:
+        - token_ref:
+            ref: "file:///etc/impulse/secrets/control-api/admin-token"
+          role: admin
+          actor_id: local-admin

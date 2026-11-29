@@ -132,7 +132,13 @@ observability:
         ready_path: "/ready"
         runtime_path: "/admin/runtime"
         restart_path: "/admin/runtime/restart"
-        auth_token: "replace-with-a-strong-random-token"
+        auth:
+            # Create this file with a unique secret before starting the control API.
+            bearer_tokens:
+                - token_ref:
+                    ref: "file:///etc/impulse/secrets/control-api/admin-token"
+                  role: admin
+                  actor_id: platform-admin
         max_connections: 256
         connection_timeout_ms: 30000
     tracing:
