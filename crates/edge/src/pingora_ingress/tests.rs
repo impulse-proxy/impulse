@@ -18,12 +18,15 @@ use impulse_config::{
 use impulse_pingora_ingress::ConnectionAdmission;
 use impulse_plugins::RouteExecutionClass;
 use pingora_core::{server::configuration::ServerConf, services::Service as PingoraService};
+use pingora_proxy::ProxyHttp;
 
 use super::{
-    PingoraListenerTask, PingoraRuntimeConnectionAdmission, PingoraWorkerSlots,
-    per_worker_keepalive_capacity, pingora_ingress_services, spawn_pingora_ingress_listener,
+    PingoraEdgeRequestService, PingoraListenerTask, PingoraRuntimeConnectionAdmission,
+    PingoraWorkerSlots, per_worker_keepalive_capacity, pingora_ingress_services,
+    spawn_pingora_ingress_listener,
 };
 use crate::runtime::{bundle::RuntimeBundleHandle, listener::Http3Service};
+use impulse_pingora_ingress::PingoraDrainState;
 
 #[path = "../../tests/support/mod.rs"]
 mod support;
@@ -243,6 +246,47 @@ fn pingora_worker_threads_use_worker_metric_slots_without_control_fallback() {
     assigned_slots.sort_unstable();
 
     assert_eq!(assigned_slots, [0, 1]);
+}
+
+#[test]
+fn pingora_request_context_increments_total_request_metrics() {
+    let config = support::base_quic_test_config(
+        9889,
+        "../../certs/proxy-cert.pem",
+        "../../certs/proxy-key-pkcs8.pem",
+        HashMap::from([(
+            "api".to_string(),
+            make_upstream(
+                "/",
+                vec![make_backend("backend-a", "127.0.0.1:9".to_string())],
+                None,
+                "round-robin",
+            ),
+        )]),
+    );
+    let (runtime, listener) = pingora_listener_runtime(config);
+    let metrics = Arc::clone(&runtime.current().shared_state.shared_services().metrics);
+    let service = PingoraEdgeRequestService {
+        runtime: runtime.as_ref().clone(),
+        drain: Arc::new(PingoraDrainState::default()),
+        pingora_worker_slots: Arc::new(PingoraWorkerSlots::new(
+            listener.pingora_worker_slot_base,
+            listener.pingora_worker_count,
+            metrics.control_worker_slot(),
+        )),
+    };
+
+    let context = service.new_ctx();
+    let rendered = metrics.render_prometheus();
+
+    assert!(rendered.contains("impulse_requests_total 1\n"));
+    assert!(rendered.contains(&format!(
+        "impulse_worker_requests_total{{worker=\"worker-0\",listener=\"listener-{}@{}:{}\",protocol=\"http1+http2\"}} 1\n",
+        listener.listen.index,
+        listener.listen.listen.address,
+        listener.listen.listen.port,
+    )));
+    drop(context);
 }
 
 #[test]

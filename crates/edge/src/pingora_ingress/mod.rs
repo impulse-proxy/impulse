@@ -834,6 +834,9 @@ impl ProxyHttp for PingoraEdgeRequestService {
     fn new_ctx(&self) -> Self::CTX {
         self.drain.request_started();
         let runtime = self.runtime.current();
+        let metrics = &runtime.shared_state.shared_services().metrics;
+        self.pingora_worker_slots.bind_current_thread(metrics);
+        metrics.request_observations().inc_total();
         IngressRequestContext::new(
             PingoraEdgeRequestState {
                 runtime,
