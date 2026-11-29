@@ -155,7 +155,7 @@ impl ImpulseServiceDiscovery {
                     members.len()
                 }
             })
-            .sum();
+            .sum::<usize>();
         let published = backends
             .iter()
             .enumerate()
