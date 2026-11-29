@@ -914,6 +914,16 @@ fn validate_observability(config: &Config) -> bool {
         );
         return false;
     }
+    if config.observability.routing.expose_header
+        && crate::config::is_protected_routing_header_name(
+            config.observability.routing.header_name.trim(),
+        )
+    {
+        validation_error!(
+            "observability.routing.header_name cannot be a framing or hop-by-hop header when expose_header=true"
+        );
+        return false;
+    }
 
     if config.observability.tracing.enabled {
         if config.observability.tracing.service_name.trim().is_empty() {

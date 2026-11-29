@@ -6,6 +6,7 @@ use impulse_bridge::response::{
     ResponseBodyMode, ResponseBodyPolicy, ResponseNormalizationInput, ResponseProtocolConstraints,
     UpstreamResponseView, normalize_upstream_response,
 };
+use impulse_config::config::is_protected_routing_header_name;
 #[cfg(any(feature = "response-cache", feature = "response-compression"))]
 use impulse_contracts::PluginRequestView;
 #[cfg(any(feature = "response-cache", feature = "response-compression"))]
@@ -61,6 +62,9 @@ pub(crate) fn apply_route_decision_header(
     let Ok(header_name) = HeaderName::from_bytes(decision.header_name.trim().as_bytes()) else {
         return;
     };
+    if is_protected_routing_header_name(header_name.as_str()) {
+        return;
+    }
     headers.remove(&header_name);
     if !decision.enabled || !decision.expose_header {
         return;
@@ -310,6 +314,40 @@ pub(crate) fn process_response(input: ResponseProcessingInput<'_>) -> ResponsePr
         compression,
         #[cfg(feature = "response-cache")]
         cache,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RouteDecisionHeader, apply_route_decision_header};
+    use http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn route_decision_header_preserves_protected_headers() {
+        for header_name in ["content-length", "transfer-encoding", "connection", "host"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header_name, HeaderValue::from_static("original"));
+
+            apply_route_decision_header(
+                &mut headers,
+                RouteDecisionHeader {
+                    enabled: true,
+                    expose_header: true,
+                    header_name,
+                    include_reason: false,
+                    upstream_name: Some("selected"),
+                    route_path_len: Some(4),
+                    route_host_specific: Some(false),
+                    route_reason: None,
+                    backend_lb: Some("round-robin"),
+                },
+            );
+
+            assert_eq!(
+                headers.get(header_name),
+                Some(&HeaderValue::from_static("original"))
+            );
+        }
     }
 }
 

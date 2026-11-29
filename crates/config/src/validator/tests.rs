@@ -780,6 +780,30 @@ fn rejects_invalid_performance_and_observability_values() {
     cfg.observability.routing.expose_header = true;
     cfg.observability.routing.header_name = "   ".to_string();
     assert!(validate(&cfg).is_err());
+
+    for header_name in [
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "host",
+        "upgrade",
+        "te",
+        "trailer",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "http2-settings",
+    ] {
+        cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.observability.routing.expose_header = true;
+        cfg.observability.routing.header_name = header_name.to_string();
+        let err = validate(&cfg).expect_err("protected response header must be rejected");
+        assert!(
+            err.to_string().contains("framing or hop-by-hop header"),
+            "unexpected validation error for {header_name}: {err}"
+        );
+    }
 }
 
 #[test]
