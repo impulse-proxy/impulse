@@ -253,7 +253,13 @@ where
     #[cfg(unix)]
     let service_listen_fds = Arc::clone(&listen_fds);
     let task = tokio::task::spawn_blocking(move || {
-        let runtime = pingora_worker_runtime(worker_threads).expect("build Pingora worker runtime");
+        let runtime = match pingora_worker_runtime(worker_threads) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("failed to build Pingora worker runtime: {error}");
+                return;
+            }
+        };
         runtime.block_on(async move {
             #[cfg(unix)]
             service
