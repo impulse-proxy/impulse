@@ -767,7 +767,8 @@ impl Http3Service {
                             routing_transparency_enabled,
                             routing_transparency_include_reason,
                             routing_transparency_expose_header,
-                            routing_transparency_header_name,
+                            routing_transparency_header_name: routing_transparency_header_name
+                                .clone(),
                             access_log,
                             backend_total_request_timeout,
                         },

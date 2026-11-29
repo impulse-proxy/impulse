@@ -461,6 +461,97 @@ fn pingora_and_http3_share_request_contracts() {
     );
 }
 
+fn route_decision_header_values(enabled: bool, expose_header: bool) -> [Option<String>; 3] {
+    let mut harness = ProtocolParityHarness::new();
+    let backend_addr = harness.start_h1_backend(|_request| async move {
+        Ok::<_, std::convert::Infallible>(
+            hyper::Response::builder()
+                .status(http::StatusCode::OK)
+                .header("x-impulse-route-decision", "backend-spoof")
+                .body(http_body_util::Full::new(bytes::Bytes::from_static(
+                    b"ok\n",
+                )))
+                .expect("backend response"),
+        )
+    });
+    let upstream = make_upstream(
+        "/api",
+        vec![make_backend("backend-a", backend_addr.to_string())],
+        None,
+        "round-robin",
+    );
+    let mut config = harness.make_config(HashMap::from([("api".to_string(), upstream)]));
+    config.observability.routing.enabled = enabled;
+    config.observability.routing.expose_header = expose_header;
+    let mut pingora_config = config.clone();
+    pingora_config.listen.port = reserve_unused_listener_port();
+    let (_pingora, pingora_addr) =
+        PingoraTestService::start(pingora_config).expect("start Pingora ingress");
+    harness
+        .start_listener(config)
+        .expect("start HTTP/3 ingress");
+
+    let request = HttpRequestSpec {
+        method: "GET",
+        authority: "localhost",
+        path: "/api/item",
+        headers: &[],
+        body: None,
+        user_agent: "impulse-route-decision-header-test",
+    };
+    let h1 = run_http1_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/1 response")
+        .header("x-impulse-route-decision")
+        .map(str::to_owned);
+    let h2 = run_http2_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/2 response")
+        .header("x-impulse-route-decision")
+        .map(str::to_owned);
+    let h3 = harness
+        .run_quic(ParityRequestSpec {
+            method: request.method,
+            authority: request.authority,
+            path: request.path,
+            headers: request.headers,
+            body: request.body,
+            user_agent: request.user_agent,
+            selected_response_headers: &["x-impulse-route-decision"],
+        })
+        .expect("HTTP/3 response");
+    [
+        h1,
+        h2,
+        selected_header(&h3.response, "x-impulse-route-decision").map(str::to_owned),
+    ]
+}
+
+#[test]
+fn route_decision_header_is_protected_and_suppressed_across_protocols() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let exposed = route_decision_header_values(true, true);
+    assert!(exposed.iter().all(Option::is_some), "{exposed:?}");
+    assert!(
+        exposed
+            .iter()
+            .all(|value| value.as_deref() != Some("backend-spoof")),
+        "backend value overrode the route decision: {exposed:?}"
+    );
+    assert_eq!(exposed[0], exposed[1], "HTTP/1 and HTTP/2 differ");
+    assert_eq!(exposed[1], exposed[2], "HTTP/2 and HTTP/3 differ");
+
+    for (enabled, expose_header) in [(false, true), (true, false)] {
+        let suppressed = route_decision_header_values(enabled, expose_header);
+        assert_eq!(
+            suppressed,
+            [None, None, None],
+            "enabled={enabled}, expose_header={expose_header}"
+        );
+    }
+}
+
 #[test]
 fn pingora_and_http3_sanitize_hop_by_hop_request_headers() {
     if !local_listener_bind_available() {
