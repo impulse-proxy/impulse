@@ -181,7 +181,7 @@ impl Http3Service {
                 initial_max_stream_data: transport_policy.quic_initial_max_stream_data,
                 initial_max_streams_bidi: transport_policy.quic_initial_max_streams_bidi,
                 initial_max_streams_uni: transport_policy.quic_initial_max_streams_uni,
-                client_auth_enabled: loaded_tls.client_auth.enabled,
+                effective_policy: config.policies.tls.clone(),
             },
         )
         .map_err(ProxyError::Transport)?;

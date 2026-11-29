@@ -1,6 +1,7 @@
 use boring::ssl::SslContextBuilder;
+use impulse_config::runtime::RuntimeListenerTls;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Http3TlsSettings {
     pub max_idle_timeout_millis: u64,
     pub max_udp_payload_bytes: usize,
@@ -8,7 +9,7 @@ pub struct Http3TlsSettings {
     pub initial_max_stream_data: u64,
     pub initial_max_streams_bidi: u64,
     pub initial_max_streams_uni: u64,
-    pub client_auth_enabled: bool,
+    pub effective_policy: RuntimeListenerTls,
 }
 
 pub fn build_http3_tls_config(
@@ -31,7 +32,7 @@ pub fn build_http3_tls_config(
     config.set_initial_max_streams_bidi(settings.initial_max_streams_bidi);
     config.set_initial_max_streams_uni(settings.initial_max_streams_uni);
     config.set_disable_active_migration(true);
-    if !settings.client_auth_enabled {
+    if !settings.effective_policy.client_auth.enabled {
         config.verify_peer(false);
     }
     Ok(config)
