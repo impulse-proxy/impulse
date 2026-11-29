@@ -8,6 +8,7 @@ license.workspace = true
 impulse-contracts = { path = "../contracts" }
 log.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 serde_yaml.workspace = true
 rustls-pki-types.workspace = true
 idna = "1"

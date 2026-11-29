@@ -1,4 +1,4 @@
-use serde_yaml::{Mapping, Value};
+use serde_yaml::Value;
 
 use crate::{
     bounded_file::{BoundedFileReadError, read_file_with_limit},
@@ -37,21 +37,56 @@ pub fn read_config(filename: &str) -> Result<Config, String> {
 }
 
 fn parse_config_text(text: &str) -> Result<Config, String> {
-    let mut root: Value =
+    let root: Value =
         serde_yaml::from_str(text).map_err(|err| format!("failed to parse YAML: {}", err))?;
     let config_version = extract_config_version(&root)?;
     ensure_supported_version(config_version)?;
-    root = migrate_to_current_version(root, config_version)?;
-    apply_global_lb_fallback(&mut root);
+    let root = migrate_to_current_version(root, config_version)?;
     let worker_threads_explicit = root
         .as_mapping()
         .and_then(|mapping| mapping.get("performance"))
         .and_then(Value::as_mapping)
         .is_some_and(|performance| performance.contains_key("worker_threads"));
-    let mut config: Config = serde_yaml::from_value(root)
-        .map_err(|err| format!("failed to deserialize config structure: {}", err))?;
+    let mut config: Config = serde_yaml::from_str(text).map_err(|err| {
+        format!(
+            "failed to deserialize config structure: {}",
+            detailed_deserialization_error(&root, &err.to_string())
+        )
+    })?;
     config.performance.worker_threads_explicit = worker_threads_explicit;
+    apply_global_lb_fallback(&root, &mut config);
     Ok(config)
+}
+
+fn detailed_deserialization_error(root: &Value, error: &str) -> String {
+    let Ok(json_root) = serde_json::to_value(root) else {
+        return error.to_string();
+    };
+    let Err(json_error) = serde_json::from_value::<Config>(json_root) else {
+        return error.to_string();
+    };
+    let detailed = json_error.to_string();
+    let (message, location) = error
+        .rsplit_once(" at line ")
+        .map_or((error, None), |(message, location)| {
+            (message, Some(location))
+        });
+    let path = [
+        ": invalid type:",
+        ": invalid value:",
+        ": type mismatch:",
+        ": unknown field:",
+        ": missing field:",
+        ": unknown variant:",
+        ": invalid length:",
+    ]
+    .iter()
+    .find_map(|marker| message.find(marker).map(|index| &message[..index]));
+    let location = location.map_or_else(String::new, |location| format!(" at line {location}"));
+    match path {
+        Some(path) => format!("{path}: {detailed}{location}"),
+        None => format!("{detailed}{location}"),
+    }
 }
 
 fn extract_config_version(root: &Value) -> Result<u32, String> {
@@ -96,29 +131,26 @@ fn migrate_to_current_version(root: Value, from_version: u32) -> Result<Value, S
     }
 }
 
-fn apply_global_lb_fallback(root: &mut Value) {
-    let Some(root_map) = root.as_mapping_mut() else {
+fn apply_global_lb_fallback(root: &Value, config: &mut Config) {
+    let Some(global_lb) = config.load_balancing.clone() else {
+        return;
+    };
+    let Some(upstreams) = root
+        .as_mapping()
+        .and_then(|mapping| mapping.get("upstream"))
+        .and_then(Value::as_mapping)
+    else {
         return;
     };
 
-    let Some(global_lb) = root_map.get("load_balancing").cloned() else {
-        return;
-    };
-    let Some(upstreams) = root_map.get_mut("upstream").and_then(Value::as_mapping_mut) else {
-        return;
-    };
-
-    for upstream_value in upstreams.values_mut() {
-        let Some(upstream_map) = upstream_value.as_mapping_mut() else {
-            continue;
-        };
-        ensure_mapping_has_lb(upstream_map, "load_balancing", global_lb.clone());
-    }
-}
-
-fn ensure_mapping_has_lb(map: &mut Mapping, lb_key: &str, global_lb: Value) {
-    if !map.contains_key(lb_key) {
-        map.insert(lb_key, global_lb);
+    for (name, value) in upstreams {
+        let name = name.as_str();
+        let inherits_global_lb = value
+            .as_mapping()
+            .is_some_and(|mapping| !mapping.contains_key("load_balancing"));
+        if inherits_global_lb && let Some(upstream) = config.upstream.get_mut(name) {
+            upstream.load_balancing = global_lb.clone();
+        }
     }
 }
 
@@ -296,6 +328,47 @@ observability:
 
         let err = parse_config_text(yaml).expect_err("unknown_control_field should be rejected");
         assert!(err.contains("unknown field"));
+    }
+
+    #[test]
+    fn config_type_errors_include_the_value_and_expected_type() {
+        let yaml = r#"
+version: 1
+listen:
+  protocol: http3
+  address: "127.0.0.1"
+  port: not-a-number
+upstream: {}
+"#;
+
+        let err = parse_config_text(yaml).expect_err("string port should fail to deserialize");
+
+        assert!(
+            err.contains("invalid type: string \"not-a-number\", expected u16"),
+            "unexpected type error: {err}"
+        );
+    }
+
+    #[test]
+    fn unknown_field_errors_list_valid_fields() {
+        let yaml = r#"
+version: 1
+listen:
+  protocol: http3
+  address: "127.0.0.1"
+  port: 9889
+  bogus_key: true
+upstream: {}
+"#;
+
+        let err = parse_config_text(yaml).expect_err("unknown listener key should fail");
+
+        assert!(
+            err.contains(
+                "unknown field `bogus_key`, expected one of `protocol`, `port`, `address`, `tls`"
+            ),
+            "unexpected unknown-field error: {err}"
+        );
     }
 
     #[test]
