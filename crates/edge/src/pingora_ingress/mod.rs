@@ -2182,6 +2182,12 @@ impl ProxyHttp for PingoraEdgeRequestService {
 
         let routing_transparency = &ctx.runtime.runtime_config.observability.routing;
         if let Some(route) = ctx.route.as_ref() {
+            let load_balancer = ctx
+                .runtime
+                .runtime_config
+                .upstreams
+                .get(route.upstream_name.as_ref())
+                .map(|upstream| upstream.load_balancing.strategy.canonical_name());
             observe_route_decision(
                 routing_transparency.enabled,
                 ctx.request_id,
@@ -2189,7 +2195,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 Some(route.matched_path_len),
                 Some(route.host_specific),
                 Some(&route.reason),
-                None,
+                load_balancer,
                 routing_transparency.include_reason,
             );
         }
