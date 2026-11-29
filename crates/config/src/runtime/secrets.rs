@@ -119,13 +119,27 @@ impl RuntimeResolvedSecret {
     }
 
     pub fn into_string(self, field_name: &str) -> Result<String, RuntimeSecretResolutionError> {
-        String::from_utf8(self.bytes).map_err(|_| {
+        let source_kind = self.metadata.source_kind;
+        let value = String::from_utf8(self.bytes).map_err(|_| {
             RuntimeSecretResolutionError::new(
                 field_name,
-                Some(self.metadata.source_kind),
+                Some(source_kind),
                 RuntimeSecretResolutionErrorKind::InvalidUtf8,
             )
-        })
+        })?;
+        let value = if source_kind == RuntimeSecretSourceKind::File {
+            value.trim_end().to_owned()
+        } else {
+            value
+        };
+        if value.is_empty() {
+            return Err(RuntimeSecretResolutionError::new(
+                field_name,
+                Some(source_kind),
+                RuntimeSecretResolutionErrorKind::EmptySecret,
+            ));
+        }
+        Ok(value)
     }
 
     pub fn parse_pem_certificates(
@@ -787,6 +801,31 @@ mod tests {
     }
 
     #[test]
+    fn text_file_secrets_trim_trailing_whitespace_but_literals_do_not() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("secret.txt");
+        fs::write(&path, b"password\r\n").expect("write secret");
+
+        let file_secret = resolve_file_secret_path(path.to_string_lossy().as_ref(), "secret")
+            .expect("file secret")
+            .into_string("secret")
+            .expect("file text secret");
+        let literal_secret = RuntimeSecretResolver::default()
+            .resolve(
+                &SecretRef {
+                    reference: "literal:password\n".to_string(),
+                },
+                "secret",
+            )
+            .expect("literal secret")
+            .into_string("secret")
+            .expect("literal text secret");
+
+        assert_eq!(file_secret, "password");
+        assert_eq!(literal_secret, "password\n");
+    }
+
+    #[test]
     fn file_provider_rejects_missing_file_with_sanitized_error() {
         let err = resolve_file_secret_path("/definitely/missing/secret.txt", "auth.jwt.secret_ref")
             .expect_err("missing file");
@@ -1139,7 +1178,8 @@ observability:
     #[test]
     fn resolve_config_secrets_accepts_healthy_file_backed_token() {
         let dir = tempdir().expect("tempdir");
-        fs::write(dir.path().join("token.txt"), b"a-real-strong-token").expect("write token file");
+        fs::write(dir.path().join("token.txt"), b"a-real-strong-token\n")
+            .expect("write token file");
 
         let mut yaml = minimal_config_yaml();
         yaml.push_str(&format!(
