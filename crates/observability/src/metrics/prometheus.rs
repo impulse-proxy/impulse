@@ -557,14 +557,14 @@ impl Metrics {
 
         self.append_cached_quota_metrics_families(&mut out);
 
-        out.push_str("# HELP impulse_early_data_accepted Total requests accepted in early data.\n");
+        out.push_str("# HELP impulse_early_data_accepted Requests admitted by the HTTP/3 early-data method policy.\n");
         out.push_str("# TYPE impulse_early_data_accepted counter\n");
         out.push_str(&format!(
             "impulse_early_data_accepted {}\n",
             self.early_data_accepted.load(Ordering::Relaxed)
         ));
 
-        out.push_str("# HELP impulse_early_data_rejected Total requests rejected in early data.\n");
+        out.push_str("# HELP impulse_early_data_rejected Requests rejected by the HTTP/3 early-data method policy or request validation.\n");
         out.push_str("# TYPE impulse_early_data_rejected counter\n");
         out.push_str(&format!(
             "impulse_early_data_rejected {}\n",
