@@ -149,7 +149,7 @@ fn validate_inner(config: &Config) -> bool {
         return false;
     }
 
-    info!("Configuration validation passed successfully\n");
+    info!("Configuration validation passed successfully");
     true
 }
 
