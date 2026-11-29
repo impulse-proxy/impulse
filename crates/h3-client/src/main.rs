@@ -88,6 +88,12 @@ fn should_retry_request(attempts_started: usize, max_request_retries: usize) -> 
     attempts_started <= max_request_retries
 }
 
+fn effective_read_timeout(timeout: Option<Duration>) -> Duration {
+    timeout
+        .unwrap_or(Duration::from_millis(UDP_READ_TIMEOUT_MS))
+        .max(Duration::from_millis(1))
+}
+
 fn parse_header_arg(header: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
     let (name, value) = header
         .split_once('=')
@@ -270,9 +276,7 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             reconnect_requested = true;
         }
 
-        let timeout = conn
-            .timeout()
-            .unwrap_or(Duration::from_millis(UDP_READ_TIMEOUT_MS));
+        let timeout = effective_read_timeout(conn.timeout());
         socket.set_read_timeout(Some(timeout))?;
 
         match socket.recv_from(&mut buf) {
@@ -486,7 +490,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::should_retry_request;
+    use std::time::Duration;
+
+    use super::{effective_read_timeout, should_retry_request};
 
     #[test]
     fn retry_budget_interpretation_is_stable() {
@@ -494,5 +500,21 @@ mod tests {
         assert!(should_retry_request(1, 1));
         assert!(!should_retry_request(2, 1));
         assert!(should_retry_request(3, 3));
+    }
+
+    #[test]
+    fn socket_read_timeout_is_at_least_one_millisecond() {
+        assert_eq!(
+            effective_read_timeout(Some(Duration::ZERO)),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            effective_read_timeout(Some(Duration::from_millis(2))),
+            Duration::from_millis(2)
+        );
+        assert_eq!(
+            effective_read_timeout(None),
+            Duration::from_millis(super::UDP_READ_TIMEOUT_MS)
+        );
     }
 }
