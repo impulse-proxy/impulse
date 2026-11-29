@@ -28,26 +28,8 @@ pids
 *.seed
 *.pid.lock
 
-# Coverage directory used by tools like istanbul
+# Coverage reports
 coverage/
-
-# nyc test coverage
-.nyc_output
-
-# Dependency directories
-node_modules/
-
-# Optional npm cache directory
-.npm
-
-# Optional REPL history
-.node_repl_history
-
-# Output of 'npm pack'
-*.tgz
-
-# Yarn Integrity file
-.yarn-integrity
 
 # dotenv environment variables file
 .env
@@ -68,25 +50,12 @@ config.prod.yaml
 *.crt
 *.cert
 
-# Build artifacts
-dist/
-build/
-out/
-
 # Test artifacts
 test-results/
-coverage/
 
 # Backup files
 *.bak
 *.backup
-
-
-# Added by cargo
-
-/target
-
-
 # Config files (ignore local/user configs but track packaging defaults)
 config.yaml
 !packaging/**/config.yaml
