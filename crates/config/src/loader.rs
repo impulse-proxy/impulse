@@ -104,10 +104,7 @@ fn apply_global_lb_fallback(root: &mut Value) {
     let Some(global_lb) = root_map.get("load_balancing").cloned() else {
         return;
     };
-    let Some(upstreams) = root_map
-        .get_mut("upstream")
-        .and_then(Value::as_mapping_mut)
-    else {
+    let Some(upstreams) = root_map.get_mut("upstream").and_then(Value::as_mapping_mut) else {
         return;
     };
 
