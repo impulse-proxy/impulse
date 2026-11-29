@@ -28,7 +28,7 @@ upstream_tls:
     ca_file: certs/ca-cert.pem
 
 performance:
-  worker_threads: 1
+  worker_threads: 2
   packet_shards_per_worker: 1
   packet_shard_queue_capacity: 2048
 

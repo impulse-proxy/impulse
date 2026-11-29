@@ -134,6 +134,13 @@ impl RuntimeDataPlaneTopology {
         } else {
             automatic_worker_budget
         };
+        if worker_threads_explicit && worker_budget < groups.len() {
+            return Err(config_invalid(format!(
+                "performance.worker_threads={} is below the minimum of {} required by configured listener/protocol groups",
+                worker_budget,
+                groups.len()
+            )));
+        }
         // Reserve half the soft descriptor table for listener and connection
         // descriptors; bound worker allocation with the other half.
         let file_descriptor_worker_capacity =
@@ -141,8 +148,19 @@ impl RuntimeDataPlaneTopology {
         let resource_limited_worker_budget =
             worker_budget.min(file_descriptor_worker_capacity.unwrap_or(usize::MAX));
         if resource_limited_worker_budget < groups.len() {
+            let limit_description = if file_descriptor_worker_capacity
+                .is_some_and(|capacity| capacity < groups.len())
+            {
+                format!(
+                    "file descriptor limit allows {resource_limited_worker_budget} data-plane workers"
+                )
+            } else {
+                format!(
+                    "available CPU capacity allows {resource_limited_worker_budget} data-plane workers"
+                )
+            };
             return Err(config_invalid(format!(
-                "file descriptor limit allows {resource_limited_worker_budget} data-plane workers, fewer than the {} configured listener/protocol groups",
+                "{limit_description}, fewer than the {} configured listener/protocol groups",
                 groups.len()
             )));
         }
@@ -446,6 +464,27 @@ mod tests {
         assert_eq!(policy.control_plane_threads, 3);
         assert_eq!(policy.packet_shards_per_worker, 2);
         assert!(policy.reuseport);
+    }
+
+    #[test]
+    fn topology_rejects_explicit_worker_budget_below_listener_group_minimum() {
+        let performance = Performance {
+            worker_threads: 1,
+            worker_threads_explicit: true,
+            ..Performance::default()
+        };
+        let listeners = [crate::config::Listen {
+            protocol: "http3".to_string(),
+            ..crate::config::Listen::default()
+        }];
+
+        let err = RuntimeDataPlaneTopology::calculate(&performance, &listeners)
+            .expect_err("one http3 listener requires Pingora and HTTP/3 workers");
+
+        assert_eq!(
+            err.to_string(),
+            "config_invalid: performance.worker_threads=1 is below the minimum of 2 required by configured listener/protocol groups"
+        );
     }
 
     #[test]
