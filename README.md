@@ -117,10 +117,17 @@ Impulse uses validated YAML configuration.
 Useful starting points:
 
 - `config/config.production.yaml`: production-oriented baseline
-- `config/config.development.yaml`: local development profile
+- `config/config.development.yaml`: local development config
 - `config/config.sample.yaml`: broader reference sample
 - `config/config.multi-upstream.yaml`: multiple upstreams and load-balancing examples
-- `config/config.minimal.yaml`: smallest possible configuration; replace the placeholder auth token before use
+- `config/config.minimal.yaml`: smallest configuration example; create its referenced control API secret before use
+- `config/config.reverse.yaml`: host-based reverse-proxy example
+- `config/config.hetzner.yaml`: benchmark config tuned for the documented Hetzner host
+
+These files are standalone YAML configurations, not selectable runtime profiles:
+Impulse loads one complete file through `--config`; it does not support a profile
+selector or layered profile inheritance. Adapt host-specific values, certificates,
+backend addresses, and secret-file references before using an example elsewhere.
 
 Minimal example:
 
