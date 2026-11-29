@@ -215,6 +215,37 @@ fn pingora_connection_filter_matches_http3_global_and_per_source_admission() {
 }
 
 #[test]
+fn pingora_worker_threads_use_worker_metric_slots_without_control_fallback() {
+    let metrics = Arc::new(crate::Metrics::new(2, [String::from("route")]));
+    let slots = Arc::new(PingoraWorkerSlots::new(0, 2, metrics.control_worker_slot()));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("impulse-pingora-worker")
+        .build()
+        .expect("build Pingora worker runtime");
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+
+    let mut assigned_slots = runtime.block_on(async {
+        let first_slots = Arc::clone(&slots);
+        let first_metrics = Arc::clone(&metrics);
+        let first_barrier = Arc::clone(&barrier);
+        let first = tokio::spawn(async move {
+            first_barrier.wait();
+            first_slots.bind_current_thread(&first_metrics)
+        });
+        let second = tokio::spawn(async move {
+            barrier.wait();
+            slots.bind_current_thread(&metrics)
+        });
+        let (first, second) = tokio::join!(first, second);
+        [first.unwrap(), second.unwrap()]
+    });
+    assigned_slots.sort_unstable();
+
+    assert_eq!(assigned_slots, [0, 1]);
+}
+
+#[test]
 fn pingora_connection_filter_applies_reloaded_generation_limits() {
     let harness = ProtocolParityHarness::new();
     let config = connection_admission_config(&harness, 1, 5);
