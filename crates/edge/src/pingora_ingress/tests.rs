@@ -113,6 +113,30 @@ impl Drop for PingoraTestService {
     }
 }
 
+struct TestCertPair {
+    cert: String,
+    key: String,
+    _dir: tempfile::TempDir,
+}
+
+impl TestCertPair {
+    fn generate() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("self-signed cert");
+        let cert = dir.path().join("cert.pem");
+        let key = dir.path().join("key.pem");
+        std::fs::write(&cert, generated.serialize_pem().expect("serialize cert"))
+            .expect("write cert");
+        std::fs::write(&key, generated.serialize_private_key_pem()).expect("write key");
+        Self {
+            cert: cert.display().to_string(),
+            key: key.display().to_string(),
+            _dir: dir,
+        }
+    }
+}
+
 fn pingora_listener_runtime(config: Config) -> (Arc<RuntimeBundleHandle>, ListenerRuntimeConfig) {
     validate(&config).expect("validate Pingora listener config");
     let runtime_config = RuntimeConfig::from_config(&config).expect("build runtime config");
@@ -250,10 +274,11 @@ fn pingora_worker_threads_use_worker_metric_slots_without_control_fallback() {
 
 #[test]
 fn pingora_request_context_increments_total_request_metrics() {
+    let certs = TestCertPair::generate();
     let config = support::base_quic_test_config(
         9889,
-        "../../certs/proxy-cert.pem",
-        "../../certs/proxy-key-pkcs8.pem",
+        &certs.cert,
+        &certs.key,
         HashMap::from([(
             "api".to_string(),
             make_upstream(
@@ -291,10 +316,11 @@ fn pingora_request_context_increments_total_request_metrics() {
 
 #[test]
 fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
+    let certs = TestCertPair::generate();
     let config = support::base_quic_test_config(
         9889,
-        "../../certs/proxy-cert.pem",
-        "../../certs/proxy-key-pkcs8.pem",
+        &certs.cert,
+        &certs.key,
         HashMap::from([(
             "api".to_string(),
             make_upstream(
