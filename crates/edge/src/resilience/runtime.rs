@@ -253,8 +253,7 @@ impl RuntimeResilience {
     }
 
     pub fn early_data_allowed_for(&self, method: &str) -> bool {
-        self.allow_0rtt
-            && self.early_data_safe_methods.contains(method)
+        self.allow_0rtt && self.early_data_safe_methods.contains(method)
     }
 
     pub fn method_allowed(&self, method: &str) -> bool {
