@@ -99,6 +99,7 @@ impl RuntimeConfig {
                     pingora_worker_slot_base,
                     policies: RuntimeListenerPolicySet {
                         timeouts: self.policies.timeouts.clone(),
+                        admission: self.policies.admission.clone(),
                         transport: self.policies.transport.clone(),
                         tls,
                     },

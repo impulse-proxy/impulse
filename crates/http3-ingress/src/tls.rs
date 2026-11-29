@@ -9,6 +9,7 @@ pub struct Http3TlsSettings {
     pub initial_max_stream_data: u64,
     pub initial_max_streams_bidi: u64,
     pub initial_max_streams_uni: u64,
+    pub allow_early_data: bool,
     pub effective_policy: RuntimeListenerTls,
 }
 
@@ -32,6 +33,9 @@ pub fn build_http3_tls_config(
     config.set_initial_max_streams_bidi(settings.initial_max_streams_bidi);
     config.set_initial_max_streams_uni(settings.initial_max_streams_uni);
     config.set_disable_active_migration(true);
+    if settings.allow_early_data {
+        config.enable_early_data();
+    }
     if !settings.effective_policy.client_auth.enabled {
         config.verify_peer(false);
     }

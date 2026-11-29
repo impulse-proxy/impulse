@@ -228,6 +228,7 @@ impl RuntimePolicySet {
 #[derive(Debug, Clone)]
 pub struct RuntimeListenerPolicySet {
     pub timeouts: RuntimeTimeoutPolicy,
+    pub admission: RuntimeAdmissionPolicy,
     pub transport: RuntimeTransportPolicy,
     pub tls: RuntimeListenerTls,
 }
