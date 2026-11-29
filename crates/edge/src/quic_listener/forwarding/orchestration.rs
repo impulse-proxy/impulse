@@ -611,6 +611,11 @@ impl Http3Service {
         let routing_transparency_enabled = request_finalization.routing_transparency_enabled;
         let routing_transparency_include_reason =
             request_finalization.routing_transparency_include_reason;
+        let routing_transparency_expose_header =
+            request_finalization.routing_transparency_expose_header;
+        let routing_transparency_header_name = request_finalization
+            .routing_transparency_header_name
+            .clone();
         let access_log = request_finalization.access_log;
         let backend_total_request_timeout = request_finalization.backend_total_request_timeout;
         let tracing_enabled = request_config.tracing_enabled;
@@ -761,6 +766,8 @@ impl Http3Service {
                         RequestFinalizationConfig {
                             routing_transparency_enabled,
                             routing_transparency_include_reason,
+                            routing_transparency_expose_header,
+                            routing_transparency_header_name,
                             access_log,
                             backend_total_request_timeout,
                         },

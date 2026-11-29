@@ -110,7 +110,8 @@ use crate::{
         },
         request_validation::validate_http_request_parts,
         response_processing::{
-            ResponseProcessingInput, ResponseProcessingResult, process_response,
+            ResponseProcessingInput, ResponseProcessingResult, RouteDecisionHeader,
+            apply_route_decision_header, process_response,
         },
         retry::RetryCoordinator,
     },
@@ -124,9 +125,10 @@ use crate::{
             outcome::{
                 AdmissionOutcomeClass, BackendHealthObservationInput, BackendOutcomeTarget,
                 ClassifiedBackendFailureInput, RouteOutcomeTarget, observe_admission_outcome,
-                observe_backend_response_status_and_log, observe_route_decision,
+                observe_backend_response_status_and_log,
                 observe_classified_backend_failure_and_log, observe_proxy_error_outcome,
-                observe_status_outcome, publish_passive_readiness_transition,
+                observe_route_decision, observe_status_outcome,
+                publish_passive_readiness_transition,
             },
         },
         listener::Http3Service,
@@ -1821,6 +1823,29 @@ impl ProxyHttp for PingoraEdgeRequestService {
             return Error::e_explain(HTTPStatus(503), "upstream response body too large");
         }
 
+        let routing = &ctx.runtime.runtime_config.observability.routing;
+        if let Some(route) = ctx.route.as_ref() {
+            let load_balancer = ctx
+                .runtime
+                .runtime_config
+                .upstreams
+                .get(route.upstream_name.as_ref())
+                .map(|upstream| upstream.load_balancing.strategy.canonical_name());
+            apply_route_decision_header(
+                &mut processed.headers,
+                RouteDecisionHeader {
+                    enabled: routing.enabled,
+                    expose_header: routing.expose_header,
+                    header_name: &routing.header_name,
+                    include_reason: routing.include_reason,
+                    upstream_name: Some(route.upstream_name.as_ref()),
+                    route_path_len: Some(route.matched_path_len),
+                    route_host_specific: Some(route.host_specific),
+                    route_reason: Some(&route.reason),
+                    backend_lb: load_balancer,
+                },
+            );
+        }
         apply_normalized_response_headers(upstream_response, &processed.headers)?;
         ctx.response_body_bytes_received = 0;
         ctx.response_body_started_at = Some(now);

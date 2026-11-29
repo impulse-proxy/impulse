@@ -906,6 +906,14 @@ fn validate_observability(config: &Config) -> bool {
         );
         return false;
     }
+    if config.observability.routing.expose_header
+        && !is_valid_http_token(config.observability.routing.header_name.trim())
+    {
+        validation_error!(
+            "observability.routing.header_name must be a valid HTTP header name when expose_header=true"
+        );
+        return false;
+    }
 
     if config.observability.tracing.enabled {
         if config.observability.tracing.service_name.trim().is_empty() {

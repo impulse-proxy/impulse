@@ -98,6 +98,8 @@ impl DispatchReadyCandidate {
         self,
         routing_transparency_enabled: bool,
         routing_transparency_include_reason: bool,
+        routing_transparency_expose_header: bool,
+        routing_transparency_header_name: String,
         access_log: impulse_config::config::AccessLog,
     ) -> RequestEnvelope {
         RequestEnvelope::from_dispatch_ready_state(
@@ -105,6 +107,8 @@ impl DispatchReadyCandidate {
             self.upstream_pool,
             routing_transparency_enabled,
             routing_transparency_include_reason,
+            routing_transparency_expose_header,
+            routing_transparency_header_name,
             access_log,
             0,
             None,
@@ -115,6 +119,8 @@ impl DispatchReadyCandidate {
         self,
         routing_transparency_enabled: bool,
         routing_transparency_include_reason: bool,
+        routing_transparency_expose_header: bool,
+        routing_transparency_header_name: String,
         access_log: impulse_config::config::AccessLog,
         auth: AuthStart,
         auth_disposition: ExternalAuthFailureDisposition,
@@ -151,6 +157,8 @@ impl DispatchReadyCandidate {
             self.upstream_pool,
             routing_transparency_enabled,
             routing_transparency_include_reason,
+            routing_transparency_expose_header,
+            routing_transparency_header_name,
             access_log,
             0,
             None,
@@ -207,6 +215,8 @@ pub(super) struct RequestRoutingInput<'a> {
 pub(in crate::quic_listener) struct RequestFinalizationConfig {
     pub(in crate::quic_listener) routing_transparency_enabled: bool,
     pub(in crate::quic_listener) routing_transparency_include_reason: bool,
+    pub(in crate::quic_listener) routing_transparency_expose_header: bool,
+    pub(in crate::quic_listener) routing_transparency_header_name: String,
     pub(in crate::quic_listener) access_log: impulse_config::config::AccessLog,
     pub(in crate::quic_listener) backend_total_request_timeout: Duration,
 }
@@ -979,6 +989,8 @@ impl Http3Service {
         let RequestFinalizationConfig {
             routing_transparency_enabled,
             routing_transparency_include_reason,
+            routing_transparency_expose_header,
+            routing_transparency_header_name,
             access_log,
             backend_total_request_timeout,
         } = finalization;
@@ -1002,6 +1014,8 @@ impl Http3Service {
                     envelope: request.into_dispatch_ready_envelope(
                         routing_transparency_enabled,
                         routing_transparency_include_reason,
+                        routing_transparency_expose_header,
+                        routing_transparency_header_name.clone(),
                         access_log,
                     ),
                     should_materialize_forward: true,
@@ -1098,6 +1112,8 @@ impl Http3Service {
                     request.request.into_awaiting_auth_envelope(
                         routing_transparency_enabled,
                         routing_transparency_include_reason,
+                        routing_transparency_expose_header,
+                        routing_transparency_header_name,
                         access_log,
                         start,
                         auth_disposition,
@@ -1106,6 +1122,8 @@ impl Http3Service {
                     request.request.into_dispatch_ready_envelope(
                         routing_transparency_enabled,
                         routing_transparency_include_reason,
+                        routing_transparency_expose_header,
+                        routing_transparency_header_name,
                         access_log,
                     )
                 };

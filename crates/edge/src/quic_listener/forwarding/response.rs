@@ -30,7 +30,8 @@ use crate::{
             response_chunk_ranges,
         },
         response_processing::{
-            ResponseProcessingInput, ResponseProcessingResult, process_response,
+            ResponseProcessingInput, ResponseProcessingResult, RouteDecisionHeader,
+            apply_route_decision_header, process_response,
         },
     },
     runtime::connection::{
@@ -504,6 +505,20 @@ impl Http3Service {
             prepare_response_cache(cache_miss, status, &response_headers, cache, metrics);
         #[cfg(not(feature = "response-cache"))]
         let mut response_cache = None;
+        apply_route_decision_header(
+            &mut response_headers,
+            RouteDecisionHeader {
+                enabled: req.routing_transparency_enabled,
+                expose_header: req.routing_transparency_expose_header,
+                header_name: &req.routing_transparency_header_name,
+                include_reason: req.routing_transparency_include_reason,
+                upstream_name: req.upstream_name.as_deref(),
+                route_path_len: req.route_path_len,
+                route_host_specific: req.route_host_specific,
+                route_reason: req.route_reason.as_ref(),
+                backend_lb: req.backend_lb.as_deref(),
+            },
+        );
         let mut headers: Vec<(Vec<u8>, Vec<u8>)> = response_headers
             .iter()
             .map(|(name, value)| (name.as_str().as_bytes().to_vec(), value.as_bytes().to_vec()))
