@@ -432,6 +432,7 @@ pub(crate) fn observe_request_outcome(
 }
 
 pub(crate) fn observe_route_decision(
+    enabled: bool,
     request_id: impulse_contracts::RequestId,
     upstream_name: Option<&str>,
     route_path_len: Option<usize>,
@@ -440,6 +441,10 @@ pub(crate) fn observe_route_decision(
     backend_lb: Option<&str>,
     include_reason: bool,
 ) {
+    if !enabled {
+        return;
+    }
+
     let reason = if include_reason {
         route_reason.map_or("-", |reason| reason.as_str())
     } else {

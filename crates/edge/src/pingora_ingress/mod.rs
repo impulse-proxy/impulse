@@ -124,7 +124,7 @@ use crate::{
             outcome::{
                 AdmissionOutcomeClass, BackendHealthObservationInput, BackendOutcomeTarget,
                 ClassifiedBackendFailureInput, RouteOutcomeTarget, observe_admission_outcome,
-                observe_backend_response_status_and_log,
+                observe_backend_response_status_and_log, observe_route_decision,
                 observe_classified_backend_failure_and_log, observe_proxy_error_outcome,
                 observe_status_outcome, publish_passive_readiness_transition,
             },
@@ -2123,6 +2123,20 @@ impl ProxyHttp for PingoraEdgeRequestService {
                     None,
                 );
             }
+        }
+
+        let routing_transparency = &ctx.runtime.runtime_config.observability.routing;
+        if let Some(route) = ctx.route.as_ref() {
+            observe_route_decision(
+                routing_transparency.enabled,
+                ctx.request_id,
+                Some(route.upstream_name.as_ref()),
+                Some(route.matched_path_len),
+                Some(route.host_specific),
+                Some(&route.reason),
+                None,
+                routing_transparency.include_reason,
+            );
         }
 
         if should_log_access {

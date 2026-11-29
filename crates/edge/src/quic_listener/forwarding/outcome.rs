@@ -54,17 +54,16 @@ impl Http3Service {
             return;
         }
 
-        if req.routing_transparency_enabled {
-            observe_route_decision(
-                req.request_id,
-                req.upstream_name.as_deref(),
-                req.route_path_len,
-                req.route_host_specific,
-                req.route_reason.as_ref(),
-                req.backend_lb.as_deref(),
-                req.routing_transparency_include_reason,
-            );
-        }
+        observe_route_decision(
+            req.routing_transparency_enabled,
+            req.request_id,
+            req.upstream_name.as_deref(),
+            req.route_path_len,
+            req.route_host_specific,
+            req.route_reason.as_ref(),
+            req.backend_lb.as_deref(),
+            req.routing_transparency_include_reason,
+        );
 
         if !should_log_access {
             return;
