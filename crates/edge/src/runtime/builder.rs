@@ -152,7 +152,7 @@ impl RuntimeBuilder {
                 worker_identities.push(crate::WorkerMetricIdentity {
                     slot,
                     listener: listener_identity.clone(),
-                    protocol: protocol.clone(),
+                    protocol: "http1+http2".to_string(),
                     worker: format!("worker-{worker}"),
                 });
             }

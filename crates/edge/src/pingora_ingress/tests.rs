@@ -246,6 +246,48 @@ fn pingora_worker_threads_use_worker_metric_slots_without_control_fallback() {
 }
 
 #[test]
+fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
+    let config = support::base_quic_test_config(
+        9889,
+        "../../certs/proxy-cert.pem",
+        "../../certs/proxy-key-pkcs8.pem",
+        HashMap::from([(
+            "api".to_string(),
+            make_upstream(
+                "/",
+                vec![make_backend("backend-a", "127.0.0.1:9".to_string())],
+                None,
+                "round-robin",
+            ),
+        )]),
+    );
+    let (runtime, listener) = pingora_listener_runtime(config);
+    let metrics = runtime
+        .current()
+        .shared_state
+        .shared_services()
+        .metrics
+        .render_prometheus();
+    let listener_identity = format!(
+        "listener-{}@{}:{}",
+        listener.listen.index, listener.listen.listen.address, listener.listen.listen.port
+    );
+
+    assert!(
+        metrics.contains(&format!(
+            "worker=\"worker-0\",listener=\"{listener_identity}\",protocol=\"http1+http2\""
+        )),
+        "Pingora worker identity has the wrong protocol: {metrics}"
+    );
+    assert!(
+        metrics.contains(&format!(
+            "worker=\"worker-0-shard-0\",listener=\"{listener_identity}\",protocol=\"http3\""
+        )),
+        "HTTP/3 worker identity has the wrong protocol: {metrics}"
+    );
+}
+
+#[test]
 fn pingora_connection_filter_applies_reloaded_generation_limits() {
     let harness = ProtocolParityHarness::new();
     let config = connection_admission_config(&harness, 1, 5);
