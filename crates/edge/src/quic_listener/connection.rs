@@ -175,7 +175,9 @@ impl Http3Service {
             return Some(primary);
         }
 
-        if let Some(primary) = self.take_connection_by_peer(peer) {
+        if uses_peer_route_fallback(packet_type)
+            && let Some(primary) = self.take_connection_by_peer(peer)
+        {
             return Some(primary);
         }
 
@@ -451,6 +453,10 @@ impl Http3Service {
     }
 }
 
+fn uses_peer_route_fallback(packet_type: quiche::Type) -> bool {
+    packet_type == quiche::Type::Short
+}
+
 pub(super) fn resolve_primary_from_radix_prefix<T>(
     dcid: &[u8],
     connections: &HashMap<Arc<[u8]>, T>,
@@ -534,4 +540,16 @@ where
         }
     }
     removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uses_peer_route_fallback;
+
+    #[test]
+    fn peer_route_fallback_only_applies_to_short_header_packets() {
+        assert!(uses_peer_route_fallback(quiche::Type::Short));
+        assert!(!uses_peer_route_fallback(quiche::Type::Initial));
+        assert!(!uses_peer_route_fallback(quiche::Type::ZeroRTT));
+    }
 }
