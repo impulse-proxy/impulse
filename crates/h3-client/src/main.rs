@@ -206,53 +206,13 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     while completed < cli.requests {
         let mut reconnect_requested = false;
 
-        // Flush pending egress packets.
-        if let Err(e) = flush_egress(&mut conn, &socket, &mut out) {
-            last_error = Some(format!("send failed: {e:?}"));
-            reconnect_requested = true;
-        }
-
-        let timeout = conn
-            .timeout()
-            .unwrap_or(Duration::from_millis(UDP_READ_TIMEOUT_MS));
-        socket.set_read_timeout(Some(timeout))?;
-
-        match socket.recv_from(&mut buf) {
-            Ok((len, from)) => {
-                let recv_info = quiche::RecvInfo {
-                    from,
-                    to: local_addr,
-                };
-                if let Err(e) = conn.recv(&mut buf[..len], recv_info) {
-                    last_error = Some(format!("recv failed: {e:?}"));
-                }
-            }
-            Err(ref e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                conn.on_timeout();
-            }
-            Err(e) => {
-                last_error = Some(e.to_string());
-            }
-        }
-
-        if h3_conn.is_none() && (conn.is_established() || conn.is_in_early_data()) {
-            let h3_config = quiche::h3::Config::new()?;
-            h3_conn = Some(quiche::h3::Connection::with_transport(
-                &mut conn, &h3_config,
-            )?);
-        }
-
         if let Some(h3) = h3_conn.as_mut() {
-            // Submit more requests on the same connection up to stream concurrency cap.
+            // Submit pending requests before waiting for another datagram.
             while inflight.len() < cli.parallel_streams {
                 let Some(request_id) = pending.pop_front() else {
                     break;
                 };
-                let first_start_ref = request_started[request_id].get_or_insert_with(Instant::now);
-                let first_start = *first_start_ref;
+                let first_start = *request_started[request_id].get_or_insert_with(Instant::now);
 
                 let mut req = vec![
                     quiche::h3::Header::new(b":method", cli.method.as_bytes()),
@@ -302,7 +262,48 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+        }
 
+        // Flush pending egress packets.
+        if let Err(e) = flush_egress(&mut conn, &socket, &mut out) {
+            last_error = Some(format!("send failed: {e:?}"));
+            reconnect_requested = true;
+        }
+
+        let timeout = conn
+            .timeout()
+            .unwrap_or(Duration::from_millis(UDP_READ_TIMEOUT_MS));
+        socket.set_read_timeout(Some(timeout))?;
+
+        match socket.recv_from(&mut buf) {
+            Ok((len, from)) => {
+                let recv_info = quiche::RecvInfo {
+                    from,
+                    to: local_addr,
+                };
+                if let Err(e) = conn.recv(&mut buf[..len], recv_info) {
+                    last_error = Some(format!("recv failed: {e:?}"));
+                }
+            }
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                conn.on_timeout();
+            }
+            Err(e) => {
+                last_error = Some(e.to_string());
+            }
+        }
+
+        if h3_conn.is_none() && (conn.is_established() || conn.is_in_early_data()) {
+            let h3_config = quiche::h3::Config::new()?;
+            h3_conn = Some(quiche::h3::Connection::with_transport(
+                &mut conn, &h3_config,
+            )?);
+        }
+
+        if let Some(h3) = h3_conn.as_mut() {
             loop {
                 match h3.poll(&mut conn) {
                     Ok((_stream_id, quiche::h3::Event::Headers { list, .. })) => {
