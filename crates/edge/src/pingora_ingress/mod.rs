@@ -1657,8 +1657,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             .ok_or_else(|| {
                 Error::explain(InternalError, "Pingora ingress client address is missing")
             })?;
-        let downstream_request = session.req_header();
-        let traceparent = downstream_request
+        let traceparent = upstream_request
             .headers
             .get("traceparent")
             .and_then(|value| value.to_str().ok());
@@ -1690,7 +1689,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             impulse_bridge::request::RequestPolicyHeaderInput {
                 target,
                 authority: ctx.authority.as_deref(),
-                headers: &downstream_request.headers,
+                headers: &upstream_request.headers,
                 policy_header_mutations: auth_header_mutations.as_deref().unwrap_or_default(),
                 trace: impulse_bridge::request::RequestTraceContext {
                     request_id: ctx.request_id,

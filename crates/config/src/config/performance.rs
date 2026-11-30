@@ -1,5 +1,6 @@
-use super::*;
 use std::sync::OnceLock;
+
+use super::*;
 
 #[cfg(target_os = "linux")]
 const CGROUP_V2_CPU_MAX: &str = "/sys/fs/cgroup/cpu.max";

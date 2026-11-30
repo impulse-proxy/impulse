@@ -15,7 +15,7 @@ use impulse_config::{
     runtime::{ListenerRuntimeConfig, RuntimeConfig},
     validator::validate,
 };
-use impulse_pingora_ingress::ConnectionAdmission;
+use impulse_pingora_ingress::{ConnectionAdmission, PingoraDrainState};
 use impulse_plugins::RouteExecutionClass;
 use pingora_core::{server::configuration::ServerConf, services::Service as PingoraService};
 use pingora_proxy::ProxyHttp;
@@ -26,7 +26,6 @@ use super::{
     spawn_pingora_ingress_listener,
 };
 use crate::runtime::{bundle::RuntimeBundleHandle, listener::Http3Service};
-use impulse_pingora_ingress::PingoraDrainState;
 
 #[path = "../../tests/support/mod.rs"]
 mod support;
