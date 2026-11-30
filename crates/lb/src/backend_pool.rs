@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     backend::BackendState,
-    health::{HealthFailureReason, HealthTransition},
+    health::{HealthFailureReason, HealthTransition, PassiveHealthTransition},
 };
 
 pub struct BackendPool {
@@ -49,7 +49,10 @@ impl BackendPool {
             return None;
         }
 
-        self.mark_success(index)
+        match self.mark_success(index) {
+            Some(HealthTransition::BecameHealthy) => Some(HealthTransition::Recovered),
+            transition => transition,
+        }
     }
 
     /// Mark a failure from the active health-check loop — always recorded.
@@ -68,7 +71,10 @@ impl BackendPool {
         if index < self.backends.len() && self.backends[index].has_active_health_check() {
             return None;
         }
-        self.mark_failure_with_reason(index, reason)
+        match self.mark_failure_with_reason(index, reason) {
+            Some(HealthTransition::BecameUnhealthy) => Some(HealthTransition::EnteredCooldown),
+            transition => transition,
+        }
     }
 
     /// Observe a failed request from the passive request path.
@@ -126,25 +132,30 @@ impl BackendPool {
     /// Advance passively-ejected backends into probe eligibility once their
     /// cooldown has elapsed. Recomputes the next pending expiry and returns
     /// early while the soonest cooldown is unmet.
-    pub fn reconcile_readmit_at(&mut self, now: Instant) {
+    pub fn reconcile_readmit_at(&mut self, now: Instant) -> Vec<PassiveHealthTransition> {
         let Some(earliest) = self.earliest_readmit else {
-            return;
+            return Vec::new();
         };
         if now < earliest {
-            return;
+            return Vec::new();
         }
         let mut next: Option<Instant> = None;
+        let mut transitions = Vec::new();
         for index in 0..self.backends.len() {
             if self.backends[index].has_active_health_check() {
                 continue;
             }
-            if !self.backends[index].readmit_if_expired(now)
-                && let Some(until) = self.backends[index].cooldown_until()
-            {
+            if let Some(transition) = self.backends[index].readmit_if_expired(now) {
+                transitions.push(PassiveHealthTransition {
+                    backend_index: index,
+                    transition,
+                });
+            } else if let Some(until) = self.backends[index].cooldown_until() {
                 next = Some(next.map_or(until, |e| e.min(until)));
             }
         }
         self.earliest_readmit = next;
+        transitions
     }
 
     #[must_use]
@@ -261,23 +272,29 @@ mod tests {
         let transition = pool.mark_request_failure(0, HealthFailureReason::Transport);
         assert!(matches!(
             transition,
-            Some(HealthTransition::BecameUnhealthy)
+            Some(HealthTransition::EnteredCooldown)
         ));
         assert_eq!(pool.healthy_len(), 0);
         assert!(pool.earliest_readmit.is_some());
 
-        pool.reconcile_readmit_at(Instant::now());
+        assert!(pool.reconcile_readmit_at(Instant::now()).is_empty());
         assert_eq!(pool.healthy_len(), 0);
         assert!(pool.earliest_readmit.is_some());
 
-        pool.reconcile_readmit_at(Instant::now() + Duration::from_millis(10_001));
+        let transitions = pool.reconcile_readmit_at(Instant::now() + Duration::from_millis(10_001));
+        assert_eq!(transitions.len(), 1);
+        assert_eq!(transitions[0].backend_index, 0);
+        assert_eq!(
+            transitions[0].transition,
+            HealthTransition::BecameProbeEligible
+        );
         assert_eq!(pool.healthy_len(), 0);
         assert!(pool.earliest_readmit.is_none());
         assert!(pool.backend(0).is_some_and(BackendState::is_probing));
 
-        let transition = pool.mark_success(0);
+        let transition = pool.mark_request_success(0);
         assert_eq!(pool.healthy_len(), 1);
-        assert!(matches!(transition, Some(HealthTransition::BecameHealthy)));
+        assert!(matches!(transition, Some(HealthTransition::Recovered)));
     }
 
     #[test]
@@ -301,9 +318,13 @@ mod tests {
 
         assert!(matches!(
             pool.mark_request_failure(0, HealthFailureReason::Transport),
-            Some(HealthTransition::BecameUnhealthy)
+            Some(HealthTransition::EnteredCooldown)
         ));
-        pool.reconcile_readmit_at(Instant::now() + Duration::from_millis(10_001));
+        let transitions = pool.reconcile_readmit_at(Instant::now() + Duration::from_millis(10_001));
+        assert_eq!(
+            transitions[0].transition,
+            HealthTransition::BecameProbeEligible
+        );
 
         assert!(pool.try_acquire_probe(0));
         assert!(pool.try_acquire_probe(0));
@@ -331,17 +352,24 @@ mod tests {
 
         assert!(matches!(
             pool.mark_request_failure(0, HealthFailureReason::Transport),
-            Some(HealthTransition::BecameUnhealthy)
+            Some(HealthTransition::EnteredCooldown)
         ));
-        pool.reconcile_readmit_at(Instant::now() + Duration::from_millis(10_001));
+        let transitions = pool.reconcile_readmit_at(Instant::now() + Duration::from_millis(10_001));
+        assert_eq!(
+            transitions[0].transition,
+            HealthTransition::BecameProbeEligible
+        );
 
         assert!(pool.backend(0).is_some_and(BackendState::is_probing));
-        assert!(pool.mark_success(0).is_none());
+        assert_eq!(
+            pool.mark_request_success(0),
+            Some(HealthTransition::ProbeSucceeded)
+        );
         assert_eq!(pool.healthy_len(), 0);
         assert!(pool.backend(0).is_some_and(BackendState::is_probing));
 
-        let transition = pool.mark_success(0);
-        assert!(matches!(transition, Some(HealthTransition::BecameHealthy)));
+        let transition = pool.mark_request_success(0);
+        assert!(matches!(transition, Some(HealthTransition::Recovered)));
         assert_eq!(pool.healthy_len(), 1);
     }
 
@@ -366,16 +394,20 @@ mod tests {
 
         assert!(matches!(
             pool.mark_request_failure(0, HealthFailureReason::Transport),
-            Some(HealthTransition::BecameUnhealthy)
+            Some(HealthTransition::EnteredCooldown)
         ));
-        pool.reconcile_readmit_at(Instant::now() + Duration::from_millis(10_001));
+        let transitions = pool.reconcile_readmit_at(Instant::now() + Duration::from_millis(10_001));
+        assert_eq!(
+            transitions[0].transition,
+            HealthTransition::BecameProbeEligible
+        );
 
         assert!(pool.backend(0).is_some_and(BackendState::is_probing));
         assert!(pool.earliest_readmit.is_none());
 
-        assert!(
-            pool.mark_request_failure(0, HealthFailureReason::Transport)
-                .is_none()
+        assert_eq!(
+            pool.mark_request_failure(0, HealthFailureReason::Transport),
+            Some(HealthTransition::ProbeReejected)
         );
         assert!(!pool.backend(0).is_some_and(BackendState::is_probing));
         assert!(pool.earliest_readmit.is_some());

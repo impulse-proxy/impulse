@@ -191,7 +191,7 @@ impl BackendState {
             self.health_state = HealthState::Unhealthy {
                 until: Instant::now() + self.cooldown_duration(),
             };
-            return None;
+            return Some(HealthTransition::ProbeReejected);
         }
 
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
@@ -219,8 +219,7 @@ impl BackendState {
     }
 
     /// Move an ejected backend into probing once its cooldown has elapsed.
-    /// Returns true when the backend becomes probe-eligible.
-    pub fn readmit_if_expired(&mut self, now: Instant) -> bool {
+    pub fn readmit_if_expired(&mut self, now: Instant) -> Option<HealthTransition> {
         if let HealthState::Unhealthy { until } = self.health_state
             && now >= until
         {
@@ -229,9 +228,9 @@ impl BackendState {
                 successes: 0,
                 remaining_budget: self.probe_budget(),
             };
-            return true;
+            return Some(HealthTransition::BecameProbeEligible);
         }
-        false
+        None
     }
 
     pub fn try_acquire_probe_permit(&mut self) -> bool {
@@ -279,7 +278,7 @@ impl BackendState {
             successes: next_successes,
             remaining_budget,
         };
-        None
+        Some(HealthTransition::ProbeSucceeded)
     }
 }
 

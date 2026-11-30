@@ -11,7 +11,7 @@ use crate::{
     BackendInput,
     backend::{BackendSelectionState, BackendState},
     backend_pool::BackendPool,
-    health::{HealthFailureReason, HealthTransition},
+    health::{HealthFailureReason, HealthTransition, PassiveHealthTransition},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,8 +94,8 @@ impl UpstreamPool {
         self.pool.is_healthy_index(index)
     }
 
-    pub fn reconcile_passive_health(&mut self, now: Instant) {
-        self.pool.reconcile_readmit_at(now);
+    pub fn reconcile_passive_health(&mut self, now: Instant) -> Vec<PassiveHealthTransition> {
+        self.pool.reconcile_readmit_at(now)
     }
 
     pub fn try_acquire_probe(&mut self, index: usize) -> bool {

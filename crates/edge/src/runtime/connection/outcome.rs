@@ -881,7 +881,13 @@ pub(crate) fn publish_passive_readiness_transition(
     if let Some(transition) = transition {
         pingora_load_balancing.set_backend_enabled(
             backend_id,
-            matches!(transition, HealthTransition::BecameHealthy),
+            matches!(
+                transition,
+                HealthTransition::BecameHealthy
+                    | HealthTransition::BecameProbeEligible
+                    | HealthTransition::ProbeSucceeded
+                    | HealthTransition::Recovered
+            ),
         );
     }
 }
@@ -963,6 +969,21 @@ pub(crate) fn log_backend_health_transition(addr: &str, transition: &HealthTrans
         }
         HealthTransition::BecameUnhealthy => {
             error!("backend health transition: backend={addr} health_reason=became_unhealthy");
+        }
+        HealthTransition::EnteredCooldown => {
+            error!("backend health transition: backend={addr} health_reason=entered_cooldown");
+        }
+        HealthTransition::BecameProbeEligible => {
+            info!("backend health transition: backend={addr} health_reason=probe_eligible");
+        }
+        HealthTransition::ProbeSucceeded => {
+            info!("backend health transition: backend={addr} health_reason=probe_succeeded");
+        }
+        HealthTransition::Recovered => {
+            info!("backend health transition: backend={addr} health_reason=recovered");
+        }
+        HealthTransition::ProbeReejected => {
+            error!("backend health transition: backend={addr} health_reason=probe_reejected");
         }
     }
 }
@@ -1630,7 +1651,7 @@ mod tests {
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                 });
             }
-            assert!(matches!(unhealthy, Some(HealthTransition::BecameUnhealthy)));
+            assert!(matches!(unhealthy, Some(HealthTransition::EnteredCooldown)));
 
             let cooling_down = observe_backend_response_status(BackendHealthObservationInput {
                 backend_addr: "backend-a",
@@ -1657,7 +1678,7 @@ mod tests {
             }
             assert!(matches!(
                 transition,
-                Some(HealthTransition::BecameUnhealthy)
+                Some(HealthTransition::EnteredCooldown)
             ));
             assert_eq!(
                 metrics
