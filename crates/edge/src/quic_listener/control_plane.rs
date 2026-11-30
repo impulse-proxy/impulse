@@ -17,7 +17,10 @@ use super::{
 use crate::runtime::{
     backend::{
         coordination::spawn_pingora_discovery_refresh,
-        health_service::{PingoraHealthServiceInput, spawn_pingora_health_service},
+        health_service::{
+            PingoraHealthServiceInput, spawn_passive_health_recovery_service,
+            spawn_pingora_health_service,
+        },
     },
     bundle::RuntimeBundleHandle,
     shared_state::SharedRuntimeState,
@@ -107,6 +110,12 @@ impl Http3Service {
                 Arc::clone(&task_registry),
             );
             let pingora_load_balancing = runtime.pingora_load_balancing();
+            spawn_passive_health_recovery_service(
+                control_plane_runtime_handle(),
+                Arc::clone(&pingora_load_balancing),
+                runtime.metrics(),
+                Arc::clone(&task_registry),
+            );
             #[cfg(feature = "jwt-auth")]
             crate::runtime::jwks::spawn_refresh(
                 &runtime.plugin_plans(),

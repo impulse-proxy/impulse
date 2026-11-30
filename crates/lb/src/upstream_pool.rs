@@ -54,6 +54,10 @@ impl UpstreamPool {
         self.pool.mark_request_success(index)
     }
 
+    pub fn mark_backend_request_neutral(&mut self, index: usize) -> Option<HealthTransition> {
+        self.pool.mark_request_neutral(index)
+    }
+
     pub fn mark_backend_failure_from_active_check(
         &mut self,
         index: usize,

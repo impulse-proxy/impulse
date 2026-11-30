@@ -382,6 +382,15 @@ impl PingoraEdgeRequestService {
                         "Pingora ingress retry backend is no longer available",
                     );
                 };
+                if !available.try_admit_request() {
+                    route_runtime
+                        .selector
+                        .set_backend_enabled(backend_id, false);
+                    return Error::e_explain(
+                        InternalError,
+                        "Pingora ingress retry backend exhausted its probe budget",
+                    );
+                }
                 available.begin_request();
                 (
                     backend_id,

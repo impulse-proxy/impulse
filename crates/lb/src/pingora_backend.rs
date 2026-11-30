@@ -28,7 +28,7 @@ use pingora_load_balancing::{
 
 pub use crate::backend::BackendSelectionState;
 use crate::{
-    BackendInput, LoadBalancingStrategy, RequestKeyInput,
+    BackendInput, LoadBalancingStrategy, RequestKeyInput, health::HealthTransition,
     pingora_discovery::ImpulseServiceDiscovery, upstream_pool::UpstreamPool,
 };
 
@@ -80,6 +80,18 @@ impl<P> BackendSelectionResult<P> {
 
     pub fn begin_request(&self) {
         self.selection_state.begin_request();
+    }
+
+    pub fn can_admit_request(&self) -> bool {
+        self.selection_state.can_admit_request()
+    }
+
+    pub fn try_admit_request(&self) -> bool {
+        self.selection_state.try_admit_request()
+    }
+
+    pub fn admission_state(&self) -> Arc<BackendSelectionState> {
+        Arc::clone(&self.selection_state)
     }
 }
 
@@ -497,6 +509,22 @@ pub struct PingoraBackendRuntimeSnapshot {
     pub ewma_latency_ms: Option<f64>,
 }
 
+#[derive(Clone, Debug)]
+pub struct PingoraPassiveHealthTransition {
+    configured_address: Arc<str>,
+    transition: HealthTransition,
+}
+
+impl PingoraPassiveHealthTransition {
+    pub fn configured_address(&self) -> &str {
+        &self.configured_address
+    }
+
+    pub fn transition(&self) -> HealthTransition {
+        self.transition
+    }
+}
+
 impl<T> GenerationSelector<T>
 where
     T: Clone + Send + Sync + 'static,
@@ -512,7 +540,7 @@ where
         }
     }
 
-    fn set_backend_enabled(&self, backend_id: BackendId, enabled: bool) {
+    pub fn set_backend_enabled(&self, backend_id: BackendId, enabled: bool) {
         let backends = self.backends();
         for backend in backends.get_backend().iter() {
             if backend
@@ -523,6 +551,10 @@ where
                 backends.set_enable(backend, enabled);
             }
         }
+    }
+
+    fn backend_metadata(&self, backend_index: usize) -> Option<&GenerationBackendMetadata> {
+        self.backend_metadata.get(backend_index)
     }
 
     fn new(
@@ -925,6 +957,35 @@ where
             .iter()
             .flat_map(|selector| selector.runtime_snapshots())
             .collect()
+    }
+
+    pub fn reconcile_passive_health(
+        &self,
+        now: Instant,
+    ) -> Result<Vec<PingoraPassiveHealthTransition>, String> {
+        let mut published = Vec::new();
+        for ((upstream_name, pool), selector) in self
+            .upstream_names
+            .iter()
+            .zip(self.upstream_pools_by_id.iter())
+            .zip(self.selectors_by_id.iter())
+        {
+            let transitions = pool
+                .write()
+                .map_err(|_| format!("upstream pool '{upstream_name}' poisoned"))?
+                .reconcile_passive_health(now);
+            for passive in transitions {
+                let Some(metadata) = selector.backend_metadata(passive.backend_index) else {
+                    continue;
+                };
+                selector.set_backend_enabled(metadata.runtime_id, true);
+                published.push(PingoraPassiveHealthTransition {
+                    configured_address: Arc::clone(&metadata.configured_address),
+                    transition: passive.transition,
+                });
+            }
+        }
+        Ok(published)
     }
 
     pub fn len(&self) -> usize {

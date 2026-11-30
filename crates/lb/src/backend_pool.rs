@@ -55,6 +55,17 @@ impl BackendPool {
         }
     }
 
+    pub fn mark_request_neutral(&mut self, index: usize) -> Option<HealthTransition> {
+        if !self
+            .backends
+            .get(index)
+            .is_some_and(BackendState::is_probing)
+        {
+            return None;
+        }
+        self.mark_request_success(index)
+    }
+
     /// Mark a failure from the active health-check loop — always recorded.
     pub fn mark_failure(&mut self, index: usize) -> Option<HealthTransition> {
         self.mark_failure_with_reason(index, HealthFailureReason::HttpStatus5xx)

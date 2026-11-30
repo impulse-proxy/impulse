@@ -45,7 +45,7 @@ pub(crate) fn apply_backend_request_feedback(
     let mut pool = pool.write().ok()?;
     match feedback.outcome {
         BackendRequestFeedbackOutcome::Success => pool.mark_backend_request_success(index),
-        BackendRequestFeedbackOutcome::Neutral => None,
+        BackendRequestFeedbackOutcome::Neutral => pool.mark_backend_request_neutral(index),
         BackendRequestFeedbackOutcome::Failure { reason } => {
             pool.observe_backend_request_failure(index, feedback.elapsed, reason)
         }
@@ -93,7 +93,7 @@ pub(crate) fn apply_backend_health_observation(
             None
         }
         (_, BackendHealthObservationOutcome::Success) => pool.mark_backend_request_success(index),
-        (_, BackendHealthObservationOutcome::Neutral) => None,
+        (_, BackendHealthObservationOutcome::Neutral) => pool.mark_backend_request_neutral(index),
         (_, BackendHealthObservationOutcome::Failure) => observation
             .reason
             .and_then(|reason| pool.mark_backend_request_failure(index, reason)),

@@ -384,3 +384,41 @@ pub(crate) fn spawn_pingora_health_service(
         },
     );
 }
+
+pub(crate) fn spawn_passive_health_recovery_service(
+    runtime_handle: Option<tokio::runtime::Handle>,
+    pingora_load_balancing: SharedPingoraLoadBalancingRuntimeState<RuntimeBackendTlsPolicy>,
+    metrics: Arc<Metrics>,
+    generation_tasks: Arc<RuntimeTaskRegistry>,
+) {
+    let Some(handle) = runtime_handle else {
+        log::error!("passive health recovery disabled: no Tokio runtime available");
+        return;
+    };
+    generation_tasks.spawn_supervised(
+        &handle,
+        "passive-health-recovery",
+        Some(metrics),
+        async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(100));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let transitions =
+                    match pingora_load_balancing.reconcile_passive_health(Instant::now()) {
+                        Ok(transitions) => transitions,
+                        Err(error) => {
+                            log::error!("passive health recovery stopped: {error}");
+                            return;
+                        }
+                    };
+                for transition in transitions {
+                    crate::runtime::connection::outcome::log_backend_health_transition(
+                        transition.configured_address(),
+                        &transition.transition(),
+                    );
+                }
+            }
+        },
+    );
+}
