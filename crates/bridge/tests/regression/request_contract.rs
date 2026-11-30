@@ -96,6 +96,47 @@ fn http3_translation_matches_owned_and_borrowed_header_inputs() {
 }
 
 #[test]
+fn connection_nominated_identifiers_are_replaced_in_h1_and_h2() {
+    let endpoint = BackendEndpoint::parse("backend.internal:443").expect("endpoint");
+    let headers = vec![
+        Header::new(b"connection", b"x-request-id, traceparent"),
+        Header::new(b"x-request-id", b"client-request-id"),
+        Header::new(
+            b"traceparent",
+            b"00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01",
+        ),
+    ];
+
+    let (h1, h2) = build_h1_and_h2_requests(
+        &endpoint,
+        &UpstreamHostPolicy::default(),
+        &ForwardedHeaderPolicy::default(),
+        "GET",
+        "/headers",
+        &headers,
+        RequestInputMeta {
+            authority: Some("api.example.com"),
+            content_length: None,
+            request_id: 93,
+            traceparent: None,
+            client_addr: "203.0.113.23:7003".parse().expect("client"),
+        },
+    )
+    .expect("requests");
+
+    for request in [&h1, &h2] {
+        assert_eq!(
+            request
+                .headers()
+                .get("x-request-id")
+                .and_then(|value| value.to_str().ok()),
+            Some("93")
+        );
+        assert!(request.headers().get("traceparent").is_none());
+    }
+}
+
+#[test]
 fn canonical_known_length_inputs_shape_h1_and_h2_requests_consistently() {
     let endpoint = BackendEndpoint::parse("payments.internal:443").expect("endpoint");
     let headers = vec![

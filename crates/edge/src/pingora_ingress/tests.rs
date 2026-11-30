@@ -701,7 +701,7 @@ fn route_decision_header_is_protected_and_suppressed_across_protocols() {
 }
 
 #[test]
-fn pingora_and_http3_sanitize_hop_by_hop_request_headers() {
+fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
     if !local_listener_bind_available() {
         return;
     }
@@ -709,12 +709,19 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers() {
     let mut harness = ProtocolParityHarness::new();
     let backend_addr = harness.start_h1_backend(|request| async move {
         let present = |name| request.headers().contains_key(name);
+        let request_id = request
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok());
         let body = format!(
-            "connection={}\nkeep-alive={}\nx-secret={}\nx-keep={}\n",
+            "connection={}\nkeep-alive={}\nx-secret={}\nx-keep={}\nrequest-id={}\nclient-request-id={}\ntraceparent={}\n",
             present("connection"),
             present("keep-alive"),
             present("x-secret"),
             present("x-keep"),
+            request_id.is_some(),
+            request_id == Some("client-request-id"),
+            present("traceparent"),
         );
         Ok::<_, std::convert::Infallible>(hyper::Response::new(http_body_util::Full::new(
             bytes::Bytes::from(body),
@@ -736,10 +743,18 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers() {
         .expect("start HTTP/3 ingress");
 
     let headers = &[
-        ("connection", "keep-alive, x-secret"),
+        (
+            "connection",
+            "keep-alive, x-secret, x-request-id, traceparent",
+        ),
         ("keep-alive", "timeout=5"),
         ("x-secret", "drop-me"),
         ("x-keep", "preserve-me"),
+        ("x-request-id", "client-request-id"),
+        (
+            "traceparent",
+            "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01",
+        ),
     ];
     let pingora = run_http1_request_to(
         pingora_addr,
@@ -770,7 +785,7 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers() {
     assert_eq!(pingora.body, http3.response.body);
     assert_eq!(
         String::from_utf8_lossy(&pingora.body),
-        "connection=false\nkeep-alive=false\nx-secret=false\nx-keep=true\n"
+        "connection=false\nkeep-alive=false\nx-secret=false\nx-keep=true\nrequest-id=true\nclient-request-id=false\ntraceparent=false\n"
     );
 }
 
