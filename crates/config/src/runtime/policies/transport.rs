@@ -31,6 +31,13 @@ fn require_nonzero_u32(name: &str, value: u32) -> Result<(), RuntimeConfigError>
 
 const H2_MAX_WINDOW_BYTES: u32 = (1 << 31) - 1;
 
+pub const fn http3_execution_units_per_worker(packet_shards: usize) -> usize {
+    match packet_shards {
+        0 | 1 => 1,
+        shards => shards.saturating_add(1),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeTransportPolicy {
     pub worker_threads: usize,
@@ -129,11 +136,7 @@ impl RuntimeDataPlaneTopology {
         let http3_listener_groups = groups.len() - pingora_listener_groups;
         let packet_shards_per_worker = performance.packet_shards_per_worker.max(1);
         // Sharded HTTP/3 workers use one dispatcher plus one thread per packet shard.
-        let http3_worker_cost = if packet_shards_per_worker == 1 {
-            1
-        } else {
-            packet_shards_per_worker.saturating_add(1)
-        };
+        let http3_worker_cost = http3_execution_units_per_worker(packet_shards_per_worker);
         let minimum_worker_budget = pingora_listener_groups
             .saturating_add(http3_listener_groups.saturating_mul(http3_worker_cost));
         let worker_threads_explicit = performance.worker_threads_explicit;
@@ -207,11 +210,8 @@ impl RuntimeDataPlaneTopology {
         let mut http3_worker_slot_base = 0usize;
         for allocation in &mut listener_workers {
             allocation.http3_worker_slot_base = http3_worker_slot_base;
-            http3_worker_slot_base = http3_worker_slot_base.saturating_add(
-                allocation
-                    .http3_workers
-                    .saturating_mul(packet_shards_per_worker),
-            );
+            http3_worker_slot_base = http3_worker_slot_base
+                .saturating_add(allocation.http3_workers.saturating_mul(http3_worker_cost));
         }
         let mut pingora_worker_slot_base = http3_worker_slot_base;
         for allocation in &mut listener_workers {
