@@ -1168,6 +1168,7 @@ mod tests {
     };
 
     use impulse_config::config::Backend;
+    use impulse_contracts::HealthFailureReason;
     use pingora_load_balancing::discovery::ServiceDiscovery;
 
     use super::*;
@@ -1309,6 +1310,76 @@ mod tests {
         )])
     }
 
+    fn passive_health_runtime(
+        success_threshold: u32,
+    ) -> (
+        PingoraLoadBalancingRuntimeState<()>,
+        Arc<RwLock<UpstreamPool>>,
+    ) {
+        let mut upstream =
+            runtime_upstream_from_addresses("round-robin", None, &["http://127.0.0.1:8000"]);
+        let health = upstream.backends[0]
+            .backend
+            .health_check
+            .as_mut()
+            .expect("passive health policy");
+        health.interval = 0;
+        health.failure_threshold = 1;
+        health.success_threshold = success_threshold;
+        health.cooldown_ms = 10_000;
+
+        let backend_inputs = crate::test_support::backend_inputs(&upstream);
+        let pool = Arc::new(RwLock::new(
+            crate::test_support::upstream_pool(&upstream).expect("passive upstream pool"),
+        ));
+        let selection_state = pool
+            .read()
+            .expect("passive upstream pool")
+            .backend_selection_state(0)
+            .expect("passive backend selection state");
+        let view = GenerationBackendView::new(
+            GENERATION,
+            "api",
+            &backend_inputs,
+            |backend| {
+                map_validated_backend(
+                    backend,
+                    BackendId::new(0),
+                    SocketAddr::from(([127, 0, 0, 1], 8000)),
+                    (),
+                    Arc::clone(&selection_state),
+                )
+            },
+            health_registry(),
+        )
+        .expect("passive backend view");
+        let runtime = PingoraLoadBalancingRuntimeState::new(
+            GENERATION,
+            HashMap::from([("api".to_string(), Arc::clone(&pool))]),
+            [(
+                "api".to_string(),
+                LoadBalancingStrategy::RoundRobin,
+                None,
+                view,
+            )],
+            health_registry(),
+        )
+        .expect("passive selector runtime");
+        (runtime, pool)
+    }
+
+    fn eject_passive_backend(
+        runtime: &PingoraLoadBalancingRuntimeState<()>,
+        pool: &RwLock<UpstreamPool>,
+    ) {
+        let transition = pool
+            .write()
+            .expect("passive upstream pool")
+            .mark_backend_request_failure(0, HealthFailureReason::Transport);
+        assert_eq!(transition, Some(HealthTransition::EnteredCooldown));
+        runtime.set_backend_enabled(BackendId::new(0), false);
+    }
+
     fn set_test_readiness(
         selector: &GenerationSelector<()>,
         mut is_ready: impl FnMut(usize) -> bool,
@@ -1364,6 +1435,94 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn passive_cooldown_republishes_pingora_readiness() {
+        let (runtime, pool) = passive_health_runtime(1);
+        let selector = runtime
+            .selector_by_id(UpstreamId::new(0))
+            .expect("api selector");
+        eject_passive_backend(&runtime, &pool);
+        assert!(selector.select_excluding("", &[]).is_none());
+
+        assert!(
+            runtime
+                .reconcile_passive_health(Instant::now())
+                .expect("early reconciliation")
+                .is_empty()
+        );
+        let transitions = runtime
+            .reconcile_passive_health(Instant::now() + Duration::from_millis(10_001))
+            .expect("cooldown reconciliation");
+        assert_eq!(transitions.len(), 1);
+        assert_eq!(
+            transitions[0].transition(),
+            HealthTransition::BecameProbeEligible
+        );
+        assert!(selector.select_excluding("", &[]).is_some());
+    }
+
+    #[test]
+    fn pingora_probe_admission_is_bounded_until_success_threshold() {
+        let (runtime, pool) = passive_health_runtime(2);
+        eject_passive_backend(&runtime, &pool);
+        runtime
+            .reconcile_passive_health(Instant::now() + Duration::from_millis(10_001))
+            .expect("cooldown reconciliation");
+        let selector = runtime
+            .selector_by_id(UpstreamId::new(0))
+            .expect("api selector");
+        let first = selector.select_excluding("", &[]).expect("first probe");
+        let second = selector.select_excluding("", &[]).expect("second probe");
+        let exhausted = selector.select_excluding("", &[]).expect("exhausted probe");
+
+        assert!(first.try_admit_request());
+        assert!(second.try_admit_request());
+        assert!(!exhausted.try_admit_request());
+        assert_eq!(
+            pool.write()
+                .expect("passive upstream pool")
+                .mark_backend_request_success(0),
+            Some(HealthTransition::ProbeSucceeded)
+        );
+        assert!(!first.can_admit_request());
+        assert_eq!(
+            pool.write()
+                .expect("passive upstream pool")
+                .mark_backend_request_success(0),
+            Some(HealthTransition::Recovered)
+        );
+        assert!(first.can_admit_request());
+    }
+
+    #[test]
+    fn failed_pingora_probe_reenters_cooldown() {
+        let (runtime, pool) = passive_health_runtime(1);
+        eject_passive_backend(&runtime, &pool);
+        runtime
+            .reconcile_passive_health(Instant::now() + Duration::from_millis(10_001))
+            .expect("cooldown reconciliation");
+        let selector = runtime
+            .selector_by_id(UpstreamId::new(0))
+            .expect("api selector");
+        let probe = selector.select_excluding("", &[]).expect("probe");
+        assert!(probe.try_admit_request());
+
+        let transition = pool
+            .write()
+            .expect("passive upstream pool")
+            .mark_backend_request_failure(0, HealthFailureReason::Transport);
+        assert_eq!(transition, Some(HealthTransition::ProbeReejected));
+        runtime.set_backend_enabled(BackendId::new(0), false);
+        assert!(!probe.can_admit_request());
+        assert!(selector.select_excluding("", &[]).is_none());
+        assert!(
+            runtime
+                .reconcile_passive_health(Instant::now())
+                .expect("re-ejection reconciliation")
+                .is_empty()
+        );
     }
 
     #[test]
