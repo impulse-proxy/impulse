@@ -314,9 +314,9 @@ fn pingora_request_context_increments_total_request_metrics() {
 }
 
 #[test]
-fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
+fn worker_metric_protocol_labels_distinguish_sharded_http3_execution_units() {
     let certs = TestCertPair::generate();
-    let config = support::base_quic_test_config(
+    let mut config = support::base_quic_test_config(
         9889,
         &certs.cert,
         &certs.key,
@@ -330,6 +330,9 @@ fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
             ),
         )]),
     );
+    config.performance.worker_threads = 4;
+    config.performance.worker_threads_explicit = true;
+    config.performance.packet_shards_per_worker = 2;
     let (runtime, listener) = pingora_listener_runtime(config);
     let metrics = runtime
         .current()
@@ -350,9 +353,21 @@ fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
     );
     assert!(
         metrics.contains(&format!(
+            "worker=\"worker-0-dispatcher\",listener=\"{listener_identity}\",protocol=\"http3\""
+        )),
+        "HTTP/3 dispatcher identity is missing: {metrics}"
+    );
+    assert!(
+        metrics.contains(&format!(
             "worker=\"worker-0-shard-0\",listener=\"{listener_identity}\",protocol=\"http3\""
         )),
-        "HTTP/3 worker identity has the wrong protocol: {metrics}"
+        "HTTP/3 shard 0 identity is missing: {metrics}"
+    );
+    assert!(
+        metrics.contains(&format!(
+            "worker=\"worker-0-shard-1\",listener=\"{listener_identity}\",protocol=\"http3\""
+        )),
+        "HTTP/3 shard 1 identity is missing: {metrics}"
     );
 }
 
@@ -361,6 +376,16 @@ fn pingora_keepalive_pool_does_not_exceed_global_capacity() {
     assert_eq!(per_worker_keepalive_capacity(5, 2), 2);
     assert_eq!(per_worker_keepalive_capacity(1, 2), 0);
     assert_eq!(per_worker_keepalive_capacity(0, 2), 0);
+
+    let listener_workers = [2usize, 2];
+    let total_workers = listener_workers.iter().sum::<usize>();
+    let per_worker = per_worker_keepalive_capacity(3, total_workers);
+    let allocated = listener_workers
+        .iter()
+        .map(|workers| *workers * per_worker)
+        .sum::<usize>();
+    assert_eq!(per_worker, 0);
+    assert!(allocated <= 3);
 }
 
 #[test]

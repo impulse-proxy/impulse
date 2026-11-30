@@ -512,6 +512,47 @@ mod tests {
     }
 
     #[test]
+    fn topology_accounts_for_multi_listener_http3_dispatchers_and_shards() {
+        let performance = Performance {
+            worker_threads: 10,
+            worker_threads_explicit: true,
+            packet_shards_per_worker: 2,
+            ..Performance::default()
+        };
+        let listeners = [
+            crate::config::Listen {
+                protocol: "http3".to_string(),
+                ..crate::config::Listen::default()
+            },
+            crate::config::Listen {
+                protocol: "http3".to_string(),
+                ..crate::config::Listen::default()
+            },
+        ];
+
+        let topology = RuntimeDataPlaneTopology::calculate(&performance, &listeners)
+            .expect("multi-listener topology");
+        let execution_units = http3_execution_units_per_worker(2);
+        let allocated_workers = topology.pingora_worker_count().saturating_add(
+            topology
+                .http3_worker_count()
+                .saturating_mul(execution_units),
+        );
+
+        assert_eq!(execution_units, 3);
+        assert_eq!(topology.effective_worker_budget, 10);
+        assert_eq!(allocated_workers, topology.effective_worker_budget);
+        assert_eq!(topology.listener_workers[0].pingora_workers, 2);
+        assert_eq!(topology.listener_workers[0].http3_workers, 1);
+        assert_eq!(topology.listener_workers[0].http3_worker_slot_base, 0);
+        assert_eq!(topology.listener_workers[0].pingora_worker_slot_base, 6);
+        assert_eq!(topology.listener_workers[1].pingora_workers, 2);
+        assert_eq!(topology.listener_workers[1].http3_workers, 1);
+        assert_eq!(topology.listener_workers[1].http3_worker_slot_base, 3);
+        assert_eq!(topology.listener_workers[1].pingora_worker_slot_base, 8);
+    }
+
+    #[test]
     fn normalize_preserves_shard_and_queue_settings() {
         let mut performance = valid_performance();
         performance.packet_shards_per_worker = 4;
