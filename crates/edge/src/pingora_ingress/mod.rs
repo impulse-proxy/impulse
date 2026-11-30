@@ -657,7 +657,7 @@ pub fn spawn_pingora_ingress_listener(
         .map(|upstream| upstream.backends.len())
         .sum::<usize>()
         .max(1);
-    let configured_idle_capacity = listener
+    let configured_total_idle_capacity = listener
         .policies
         .transport
         .backend_connections
@@ -668,8 +668,6 @@ pub fn spawn_pingora_ingress_listener(
     if total_pingora_workers == 0 {
         return Err("runtime topology has no allocated Pingora workers".to_string());
     }
-    let configured_total_idle_capacity =
-        configured_idle_capacity.saturating_mul(topology.pingora_listener_groups);
     let descriptor_idle_capacity = available_data_plane_file_descriptors()
         .map(|limit| limit / 2)
         .unwrap_or(usize::MAX);
@@ -717,11 +715,7 @@ pub fn spawn_pingora_ingress_listener(
 }
 
 fn per_worker_keepalive_capacity(fd_limited_capacity: usize, total_workers: usize) -> usize {
-    if fd_limited_capacity == 0 {
-        0
-    } else {
-        (fd_limited_capacity / total_workers.max(1)).max(1)
-    }
+    fd_limited_capacity / total_workers.max(1)
 }
 
 #[cfg(test)]

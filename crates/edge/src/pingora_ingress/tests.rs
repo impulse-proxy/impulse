@@ -357,8 +357,9 @@ fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
 }
 
 #[test]
-fn pingora_keepalive_pool_keeps_one_slot_per_worker_when_capacity_is_small() {
-    assert_eq!(per_worker_keepalive_capacity(1, 2), 1);
+fn pingora_keepalive_pool_does_not_exceed_global_capacity() {
+    assert_eq!(per_worker_keepalive_capacity(5, 2), 2);
+    assert_eq!(per_worker_keepalive_capacity(1, 2), 0);
     assert_eq!(per_worker_keepalive_capacity(0, 2), 0);
 }
 
