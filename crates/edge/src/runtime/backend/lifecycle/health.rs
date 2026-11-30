@@ -45,7 +45,7 @@ pub(crate) fn apply_backend_request_feedback(
     let mut pool = pool.write().ok()?;
     match feedback.outcome {
         BackendRequestFeedbackOutcome::Success => pool.mark_backend_request_success(index),
-        BackendRequestFeedbackOutcome::Neutral => None,
+        BackendRequestFeedbackOutcome::Neutral => pool.mark_backend_request_neutral(index),
         BackendRequestFeedbackOutcome::Failure { reason } => {
             pool.observe_backend_request_failure(index, feedback.elapsed, reason)
         }
@@ -93,7 +93,7 @@ pub(crate) fn apply_backend_health_observation(
             None
         }
         (_, BackendHealthObservationOutcome::Success) => pool.mark_backend_request_success(index),
-        (_, BackendHealthObservationOutcome::Neutral) => None,
+        (_, BackendHealthObservationOutcome::Neutral) => pool.mark_backend_request_neutral(index),
         (_, BackendHealthObservationOutcome::Failure) => observation
             .reason
             .and_then(|reason| pool.mark_backend_request_failure(index, reason)),
@@ -271,7 +271,7 @@ mod tests {
             let transition = apply_backend_health_observation(Some(&pool), Some(0), &failure);
             assert!(matches!(
                 transition,
-                Some(HealthTransition::BecameUnhealthy)
+                Some(HealthTransition::EnteredCooldown)
             ));
 
             let guard = pool.read().expect("read");
@@ -315,7 +315,7 @@ mod tests {
             let transition = coordinator.apply_health_observation(Some(&pool), Some(0), &failure);
             assert!(matches!(
                 transition,
-                Some(HealthTransition::BecameUnhealthy)
+                Some(HealthTransition::EnteredCooldown)
             ));
 
             let inventory = coordinator.snapshot_inventory(&test_backend_runtime_snapshots(&pools));
@@ -347,7 +347,7 @@ mod tests {
             assert!(apply_backend_health_observation(Some(&pool), Some(0), &failure).is_none());
             assert!(matches!(
                 apply_backend_health_observation(Some(&pool), Some(0), &failure),
-                Some(HealthTransition::BecameUnhealthy)
+                Some(HealthTransition::EnteredCooldown)
             ));
 
             let success = BackendHealthObservation {
@@ -401,7 +401,7 @@ mod tests {
             assert!(apply_backend_request_feedback(Some(&pool), Some(0), &feedback).is_none());
             assert!(apply_backend_request_feedback(Some(&pool), Some(0), &feedback).is_none());
             let unhealthy = apply_backend_request_feedback(Some(&pool), Some(0), &feedback);
-            assert!(matches!(unhealthy, Some(HealthTransition::BecameUnhealthy)));
+            assert!(matches!(unhealthy, Some(HealthTransition::EnteredCooldown)));
         }
 
         #[test]
@@ -465,7 +465,7 @@ mod tests {
                 apply_backend_request_feedback(Some(&timeout_pool), Some(0), &timeout_feedback);
             assert!(matches!(
                 timeout_transition,
-                Some(HealthTransition::BecameUnhealthy)
+                Some(HealthTransition::EnteredCooldown)
             ));
 
             let transport_pool = test_upstream_pool();
@@ -487,7 +487,7 @@ mod tests {
                 apply_backend_request_feedback(Some(&transport_pool), Some(0), &transport_feedback);
             assert!(matches!(
                 transport_transition,
-                Some(HealthTransition::BecameUnhealthy)
+                Some(HealthTransition::EnteredCooldown)
             ));
         }
 
@@ -594,7 +594,7 @@ mod tests {
             let transition = apply_backend_request_feedback(Some(&pool), Some(0), &feedback);
             assert!(matches!(
                 transition,
-                Some(HealthTransition::BecameUnhealthy)
+                Some(HealthTransition::EnteredCooldown)
             ));
 
             let inventory = coordinator.snapshot_inventory(&test_backend_runtime_snapshots(&pools));
@@ -663,7 +663,7 @@ mod tests {
             );
             assert!(matches!(
                 transition,
-                Some(HealthTransition::BecameUnhealthy)
+                Some(HealthTransition::EnteredCooldown)
             ));
 
             let inventory = coordinator.snapshot_inventory(&test_backend_runtime_snapshots(&pools));

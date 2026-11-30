@@ -10,7 +10,7 @@ use impulse_errors::BridgeError;
 use crate::{
     ForwardingPolicyInput, HostPolicyInput, UpstreamTargetInput,
     forwarded::{ForwardedHeaderChains, build_forwarded_header_values},
-    headers::should_strip_proxy_header,
+    headers::{should_strip_proxy_header, should_strip_request_transport_header},
     host::resolve_upstream_host_value,
 };
 
@@ -75,6 +75,9 @@ pub fn request_policy_header_mutations(
     let mut x_forwarded_host_from_headers = smallvec::SmallVec::<[&[u8]; 4]>::new();
 
     for (header_name, header_value) in headers {
+        if should_strip_request_transport_header(header_name, headers, preserve_upgrade) {
+            continue;
+        }
         let name = header_name.as_str().as_bytes();
         if policy_header_mutations
             .iter()
@@ -136,20 +139,24 @@ pub fn request_policy_header_mutations(
             .map_err(|_| BridgeError::InvalidHeader)?,
     ));
 
-    let effective_header_present = |name: &str| {
+    let effective_header_present = |name: &HeaderName| {
         policy_header_mutations
             .iter()
             .rev()
-            .find(|mutation| mutation.name.eq_ignore_ascii_case(name.as_bytes()))
+            .find(|mutation| mutation.name.eq_ignore_ascii_case(name.as_str().as_bytes()))
             .map_or_else(
-                || headers.contains_key(name),
+                || {
+                    headers.contains_key(name)
+                        && !should_strip_request_transport_header(name, headers, preserve_upgrade)
+                },
                 |mutation| mutation.value.is_some(),
             )
     };
-    if !effective_header_present("x-request-id") {
+    let request_id_header = HeaderName::from_static("x-request-id");
+    if !effective_header_present(&request_id_header) {
         let mut request_id = itoa::Buffer::new();
         overlay.push((
-            HeaderName::from_static("x-request-id"),
+            request_id_header,
             Some(
                 HeaderValue::from_str(request_id.format(trace.request_id))
                     .map_err(|_| BridgeError::InvalidHeader)?,
@@ -157,7 +164,8 @@ pub fn request_policy_header_mutations(
         ));
     }
 
-    if !effective_header_present("traceparent") {
+    let traceparent_header = HeaderName::from_static("traceparent");
+    if !effective_header_present(&traceparent_header) {
         let traceparent = if let Some(traceparent) = trace.traceparent {
             Some(HeaderValue::from_str(traceparent).map_err(|_| BridgeError::InvalidHeader)?)
         } else if let Some((trace_id, span_id)) = trace.trace_id.zip(trace.span_id) {
@@ -172,7 +180,7 @@ pub fn request_policy_header_mutations(
             None
         };
         if let Some(traceparent) = traceparent {
-            overlay.push((HeaderName::from_static("traceparent"), Some(traceparent)));
+            overlay.push((traceparent_header, Some(traceparent)));
         }
     }
 

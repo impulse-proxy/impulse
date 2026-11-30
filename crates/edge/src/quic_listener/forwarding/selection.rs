@@ -1,7 +1,13 @@
+use std::sync::Arc;
+
 use impulse_config::{backend_endpoint::BackendEndpoint, runtime::RuntimeBackendTlsPolicy};
 use impulse_contracts::BackendId;
 use impulse_errors::{PoolError, ProxyError, RequestFailure};
-use impulse_lb::{BackendSelectionInput, pingora_backend::GenerationSelector};
+use impulse_lb::{
+    BackendSelectionInput,
+    pingora_backend::{BackendSelectionState, GenerationSelector},
+};
+use smallvec::SmallVec;
 
 use super::{
     super::Http3Service,
@@ -21,6 +27,7 @@ pub(crate) struct BackendCandidate {
     pub(crate) address: String,
     pub(crate) index: usize,
     pub(crate) transport_identity: BackendEndpoint,
+    pub(crate) admission_state: Arc<BackendSelectionState>,
 }
 
 fn transport_identity_for_backend(
@@ -102,46 +109,60 @@ impl ForwardingSelectionService {
                 input.generation()
             )));
         }
-        let Some(selected) = selector.select_excluding_for_worker(
-            input.request_key(),
-            input.excluded_backend_ids(),
-            input.worker_slot(),
-        ) else {
-            metrics
-                .runtime_observations()
-                .inc_pingora_lb_selector_failure();
-            return Ok(None);
-        };
-        if selected.generation() != input.generation() {
-            metrics
-                .runtime_observations()
-                .inc_pingora_lb_selector_failure();
-            return Err(ProxyError::Transport(format!(
-                "Pingora selector generation {} does not match runtime generation {generation}",
-                selected.generation(),
-                generation = input.generation()
-            )));
+        let mut excluded = SmallVec::<[BackendId; 4]>::from_slice(input.excluded_backend_ids());
+        loop {
+            let Some(selected) = selector.select_excluding_for_worker(
+                input.request_key(),
+                &excluded,
+                input.worker_slot(),
+            ) else {
+                metrics
+                    .runtime_observations()
+                    .inc_pingora_lb_selector_failure();
+                return Ok(None);
+            };
+            if selected.generation() != input.generation() {
+                metrics
+                    .runtime_observations()
+                    .inc_pingora_lb_selector_failure();
+                return Err(ProxyError::Transport(format!(
+                    "Pingora selector generation {} does not match runtime generation {generation}",
+                    selected.generation(),
+                    generation = input.generation()
+                )));
+            }
+            let index = selected.index();
+            let id = selected.runtime_id();
+            let address = selected.configured_address().to_string();
+            let Some(transport_identity) =
+                transport_identity_for_backend(id, &address, backend_transport_identities)
+            else {
+                return Err(ProxyError::RequestTransport(
+                    RequestFailure::UnknownBackendTransportIdentity,
+                ));
+            };
+            let admitted = if input.begin_request() {
+                selected.try_admit_request()
+            } else {
+                selected.can_admit_request()
+            };
+            if !admitted {
+                selector.set_backend_enabled(id, false);
+                excluded.push(id);
+                continue;
+            }
+            if input.begin_request() {
+                selected.begin_request();
+            }
+            metrics.runtime_observations().inc_pingora_lb_selection();
+            return Ok(Some(BackendCandidate {
+                id,
+                address,
+                index,
+                transport_identity,
+                admission_state: selected.admission_state(),
+            }));
         }
-        let index = selected.index();
-        let id = selected.runtime_id();
-        let address = selected.configured_address().to_string();
-        let Some(transport_identity) =
-            transport_identity_for_backend(id, &address, backend_transport_identities)
-        else {
-            return Err(ProxyError::RequestTransport(
-                RequestFailure::UnknownBackendTransportIdentity,
-            ));
-        };
-        if input.begin_request() {
-            selected.begin_request();
-        }
-        metrics.runtime_observations().inc_pingora_lb_selection();
-        Ok(Some(BackendCandidate {
-            id,
-            address,
-            index,
-            transport_identity,
-        }))
     }
 
     pub(super) fn allow_backend_request<'a>(

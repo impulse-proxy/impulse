@@ -248,6 +248,16 @@ fn parse_error(status: http::StatusCode, body: &'static [u8]) -> Http3RequestPar
 }
 
 pub fn extract_header_value<'a>(headers: &'a [quiche::h3::Header], name: &[u8]) -> Option<&'a str> {
+    if headers
+        .iter()
+        .filter(|header| header.name().eq_ignore_ascii_case(b"connection"))
+        .filter_map(|header| std::str::from_utf8(header.value()).ok())
+        .flat_map(|value| value.split(','))
+        .any(|token| token.trim().as_bytes().eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+
     headers
         .iter()
         .find(|header| header.name().eq_ignore_ascii_case(name))

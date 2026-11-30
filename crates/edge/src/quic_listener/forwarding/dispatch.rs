@@ -36,6 +36,7 @@ enum ResolvedAlternateBackend {
         id: impulse_contracts::BackendId,
         address: String,
         transport_identity: BackendEndpoint,
+        admission_state: Arc<impulse_lb::pingora_backend::BackendSelectionState>,
     },
     Unavailable {
         reason: AlternateBackendFailureReason,
@@ -59,6 +60,7 @@ struct AlternateBodylessCandidate {
     backend_id: impulse_contracts::BackendId,
     backend: String,
     request: UpstreamRequest,
+    admission_state: Arc<impulse_lb::pingora_backend::BackendSelectionState>,
 }
 
 struct WebsocketTunnelForwardInput {
@@ -470,11 +472,13 @@ impl Http3Service {
                 id,
                 address,
                 transport_identity,
+                admission_state,
                 ..
             })) => ResolvedAlternateBackend::Selected {
                 id,
                 address,
                 transport_identity,
+                admission_state,
             },
             Ok(None) => {
                 let reason = if selector.has_available_backend() {
@@ -499,6 +503,7 @@ impl Http3Service {
                 id,
                 address,
                 transport_identity,
+                admission_state,
             } => {
                 let request = pending_forward
                     .build_bodyless_request(transport_identity)
@@ -507,6 +512,7 @@ impl Http3Service {
                     backend_id: *id,
                     backend: address.clone(),
                     request,
+                    admission_state: Arc::clone(admission_state),
                 })
             }
             ResolvedAlternateBackend::Unavailable { .. } => None,
@@ -565,10 +571,14 @@ impl Http3Service {
             backend_id: retry_backend_id,
             backend: retry_backend,
             request: retry_request,
+            admission_state,
         }) = Self::build_alternate_bodyless_candidate(alternate_backend, pending_forward)
         else {
             return Err(primary_err);
         };
+        if !admission_state.try_admit_request() {
+            return Err(primary_err);
+        }
 
         policy_telemetry.retry.record_attempt(retry_reason);
         info!(
@@ -627,7 +637,7 @@ impl Http3Service {
                 )
             });
         let transport_pool = Arc::clone(&exec_ctx.upstream_transport_pool);
-        let alternate_pool = req.upstream_pool.clone();
+        let alternate_pool_available = req.upstream_pool.is_some();
         let alternate_metrics = Arc::clone(&shared_ctx.metrics);
         let alternate_worker_slot = shared_ctx.worker_slot;
         #[cfg(feature = "response-cache")]
@@ -641,29 +651,30 @@ impl Http3Service {
         let policy = RetryCoordinator::new(method_idempotent, bodyless_mode);
         let fut = async move {
             let resolve_alternate = || {
-                alternate_pool.as_ref().map(|_| {
-                    let Some(selector) = alternate_selector.as_ref() else {
-                        alternate_metrics
-                            .runtime_observations()
-                            .inc_pingora_lb_selector_failure();
-                        return ResolvedAlternateBackend::Unavailable {
-                            reason: AlternateBackendFailureReason::PoolUnavailable,
-                        };
-                    };
-                    let excluded = [pending_forward.backend_id];
-                    Self::resolve_alternate_backend(
-                        selector,
-                        backend_endpoints.as_ref(),
-                        BackendSelectionInput::new(
-                            alternate_generation,
-                            pending_forward.lb_key.as_ref(),
-                            &excluded,
-                            false,
-                        )
-                        .with_worker_slot(alternate_worker_slot),
-                        alternate_metrics.as_ref(),
+                if !alternate_pool_available {
+                    return None;
+                }
+                let Some(selector) = alternate_selector.as_ref() else {
+                    alternate_metrics
+                        .runtime_observations()
+                        .inc_pingora_lb_selector_failure();
+                    return Some(ResolvedAlternateBackend::Unavailable {
+                        reason: AlternateBackendFailureReason::PoolUnavailable,
+                    });
+                };
+                let excluded = [pending_forward.backend_id];
+                Some(Self::resolve_alternate_backend(
+                    selector,
+                    backend_endpoints.as_ref(),
+                    BackendSelectionInput::new(
+                        alternate_generation,
+                        pending_forward.lb_key.as_ref(),
+                        &excluded,
+                        false,
                     )
-                })
+                    .with_worker_slot(alternate_worker_slot),
+                    alternate_metrics.as_ref(),
+                ))
             };
             let mut alternate_backend = None;
             let route_name = pending_forward.upstream_name.as_ref();

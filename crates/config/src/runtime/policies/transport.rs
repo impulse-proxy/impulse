@@ -31,6 +31,13 @@ fn require_nonzero_u32(name: &str, value: u32) -> Result<(), RuntimeConfigError>
 
 const H2_MAX_WINDOW_BYTES: u32 = (1 << 31) - 1;
 
+pub const fn http3_execution_units_per_worker(packet_shards: usize) -> usize {
+    match packet_shards {
+        0 | 1 => 1,
+        shards => shards.saturating_add(1),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeTransportPolicy {
     pub worker_threads: usize,
@@ -127,6 +134,11 @@ impl RuntimeDataPlaneTopology {
         }
         let pingora_listener_groups = groups.iter().filter(|(_, http3)| !http3).count();
         let http3_listener_groups = groups.len() - pingora_listener_groups;
+        let packet_shards_per_worker = performance.packet_shards_per_worker.max(1);
+        // Sharded HTTP/3 workers use one dispatcher plus one thread per packet shard.
+        let http3_worker_cost = http3_execution_units_per_worker(packet_shards_per_worker);
+        let minimum_worker_budget = pingora_listener_groups
+            .saturating_add(http3_listener_groups.saturating_mul(http3_worker_cost));
         let worker_threads_explicit = performance.worker_threads_explicit;
         let automatic_worker_budget = cpu_capacity;
         let worker_budget = if worker_threads_explicit {
@@ -134,11 +146,10 @@ impl RuntimeDataPlaneTopology {
         } else {
             automatic_worker_budget
         };
-        if worker_threads_explicit && worker_budget < groups.len() {
+        if worker_threads_explicit && worker_budget < minimum_worker_budget {
             return Err(config_invalid(format!(
                 "performance.worker_threads={} is below the minimum of {} required by configured listener/protocol groups",
-                worker_budget,
-                groups.len()
+                worker_budget, minimum_worker_budget
             )));
         }
         // Reserve half the soft descriptor table for listener and connection
@@ -147,9 +158,9 @@ impl RuntimeDataPlaneTopology {
             available_data_plane_file_descriptors().map(|limit| limit / 2);
         let resource_limited_worker_budget =
             worker_budget.min(file_descriptor_worker_capacity.unwrap_or(usize::MAX));
-        if resource_limited_worker_budget < groups.len() {
+        if resource_limited_worker_budget < minimum_worker_budget {
             let limit_description = if file_descriptor_worker_capacity
-                .is_some_and(|capacity| capacity < groups.len())
+                .is_some_and(|capacity| capacity < minimum_worker_budget)
             {
                 format!(
                     "file descriptor limit allows {resource_limited_worker_budget} data-plane workers"
@@ -160,16 +171,20 @@ impl RuntimeDataPlaneTopology {
                 )
             };
             return Err(config_invalid(format!(
-                "{limit_description}, fewer than the {} configured listener/protocol groups",
-                groups.len()
+                "{limit_description}, fewer than the {minimum_worker_budget} workers required by the configured listener/protocol topology"
             )));
         }
         let effective_worker_budget = resource_limited_worker_budget;
         if !groups.is_empty() {
-            let workers_per_group = effective_worker_budget / groups.len();
-            let extra_workers = effective_worker_budget % groups.len();
-            for (group_index, (listener_index, http3)) in groups.into_iter().enumerate() {
-                let workers = workers_per_group + usize::from(group_index < extra_workers);
+            let workers_per_group = effective_worker_budget / minimum_worker_budget;
+            let mut remaining_workers = effective_worker_budget % minimum_worker_budget;
+            for (listener_index, http3) in groups.iter().copied() {
+                let worker_cost = if http3 { http3_worker_cost } else { 1 };
+                let has_extra_worker = remaining_workers >= worker_cost;
+                let workers = workers_per_group + usize::from(has_extra_worker);
+                if has_extra_worker {
+                    remaining_workers -= worker_cost;
+                }
                 let allocation = &mut listener_workers[listener_index];
                 if http3 {
                     allocation.http3_workers = workers;
@@ -177,17 +192,26 @@ impl RuntimeDataPlaneTopology {
                     allocation.pingora_workers = workers;
                 }
             }
+            if remaining_workers > 0 {
+                let workers_per_pingora_group = remaining_workers / pingora_listener_groups;
+                let extra_pingora_workers = remaining_workers % pingora_listener_groups;
+                for (group_index, (listener_index, _)) in
+                    groups.iter().filter(|(_, http3)| !http3).enumerate()
+                {
+                    let allocation = &mut listener_workers[*listener_index];
+                    allocation.pingora_workers = allocation
+                        .pingora_workers
+                        .saturating_add(workers_per_pingora_group)
+                        .saturating_add(usize::from(group_index < extra_pingora_workers));
+                }
+            }
         }
 
-        let packet_shards_per_worker = performance.packet_shards_per_worker.max(1);
         let mut http3_worker_slot_base = 0usize;
         for allocation in &mut listener_workers {
             allocation.http3_worker_slot_base = http3_worker_slot_base;
-            http3_worker_slot_base = http3_worker_slot_base.saturating_add(
-                allocation
-                    .http3_workers
-                    .saturating_mul(packet_shards_per_worker),
-            );
+            http3_worker_slot_base = http3_worker_slot_base
+                .saturating_add(allocation.http3_workers.saturating_mul(http3_worker_cost));
         }
         let mut pingora_worker_slot_base = http3_worker_slot_base;
         for allocation in &mut listener_workers {
@@ -485,6 +509,47 @@ mod tests {
             err.to_string(),
             "config_invalid: performance.worker_threads=1 is below the minimum of 2 required by configured listener/protocol groups"
         );
+    }
+
+    #[test]
+    fn topology_accounts_for_multi_listener_http3_dispatchers_and_shards() {
+        let performance = Performance {
+            worker_threads: 10,
+            worker_threads_explicit: true,
+            packet_shards_per_worker: 2,
+            ..Performance::default()
+        };
+        let listeners = [
+            crate::config::Listen {
+                protocol: "http3".to_string(),
+                ..crate::config::Listen::default()
+            },
+            crate::config::Listen {
+                protocol: "http3".to_string(),
+                ..crate::config::Listen::default()
+            },
+        ];
+
+        let topology = RuntimeDataPlaneTopology::calculate(&performance, &listeners)
+            .expect("multi-listener topology");
+        let execution_units = http3_execution_units_per_worker(2);
+        let allocated_workers = topology.pingora_worker_count().saturating_add(
+            topology
+                .http3_worker_count()
+                .saturating_mul(execution_units),
+        );
+
+        assert_eq!(execution_units, 3);
+        assert_eq!(topology.effective_worker_budget, 10);
+        assert_eq!(allocated_workers, topology.effective_worker_budget);
+        assert_eq!(topology.listener_workers[0].pingora_workers, 2);
+        assert_eq!(topology.listener_workers[0].http3_workers, 1);
+        assert_eq!(topology.listener_workers[0].http3_worker_slot_base, 0);
+        assert_eq!(topology.listener_workers[0].pingora_worker_slot_base, 6);
+        assert_eq!(topology.listener_workers[1].pingora_workers, 2);
+        assert_eq!(topology.listener_workers[1].http3_workers, 1);
+        assert_eq!(topology.listener_workers[1].http3_worker_slot_base, 3);
+        assert_eq!(topology.listener_workers[1].pingora_worker_slot_base, 8);
     }
 
     #[test]

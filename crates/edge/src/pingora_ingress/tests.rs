@@ -15,7 +15,7 @@ use impulse_config::{
     runtime::{ListenerRuntimeConfig, RuntimeConfig},
     validator::validate,
 };
-use impulse_pingora_ingress::ConnectionAdmission;
+use impulse_pingora_ingress::{ConnectionAdmission, PingoraDrainState};
 use impulse_plugins::RouteExecutionClass;
 use pingora_core::{server::configuration::ServerConf, services::Service as PingoraService};
 use pingora_proxy::ProxyHttp;
@@ -26,7 +26,6 @@ use super::{
     spawn_pingora_ingress_listener,
 };
 use crate::runtime::{bundle::RuntimeBundleHandle, listener::Http3Service};
-use impulse_pingora_ingress::PingoraDrainState;
 
 #[path = "../../tests/support/mod.rs"]
 mod support;
@@ -315,9 +314,9 @@ fn pingora_request_context_increments_total_request_metrics() {
 }
 
 #[test]
-fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
+fn worker_metric_protocol_labels_distinguish_sharded_http3_execution_units() {
     let certs = TestCertPair::generate();
-    let config = support::base_quic_test_config(
+    let mut config = support::base_quic_test_config(
         9889,
         &certs.cert,
         &certs.key,
@@ -331,6 +330,9 @@ fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
             ),
         )]),
     );
+    config.performance.worker_threads = 4;
+    config.performance.worker_threads_explicit = true;
+    config.performance.packet_shards_per_worker = 2;
     let (runtime, listener) = pingora_listener_runtime(config);
     let metrics = runtime
         .current()
@@ -351,16 +353,39 @@ fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
     );
     assert!(
         metrics.contains(&format!(
+            "worker=\"worker-0-dispatcher\",listener=\"{listener_identity}\",protocol=\"http3\""
+        )),
+        "HTTP/3 dispatcher identity is missing: {metrics}"
+    );
+    assert!(
+        metrics.contains(&format!(
             "worker=\"worker-0-shard-0\",listener=\"{listener_identity}\",protocol=\"http3\""
         )),
-        "HTTP/3 worker identity has the wrong protocol: {metrics}"
+        "HTTP/3 shard 0 identity is missing: {metrics}"
+    );
+    assert!(
+        metrics.contains(&format!(
+            "worker=\"worker-0-shard-1\",listener=\"{listener_identity}\",protocol=\"http3\""
+        )),
+        "HTTP/3 shard 1 identity is missing: {metrics}"
     );
 }
 
 #[test]
-fn pingora_keepalive_pool_keeps_one_slot_per_worker_when_capacity_is_small() {
-    assert_eq!(per_worker_keepalive_capacity(1, 2), 1);
+fn pingora_keepalive_pool_does_not_exceed_global_capacity() {
+    assert_eq!(per_worker_keepalive_capacity(5, 2), 2);
+    assert_eq!(per_worker_keepalive_capacity(1, 2), 0);
     assert_eq!(per_worker_keepalive_capacity(0, 2), 0);
+
+    let listener_workers = [2usize, 2];
+    let total_workers = listener_workers.iter().sum::<usize>();
+    let per_worker = per_worker_keepalive_capacity(3, total_workers);
+    let allocated = listener_workers
+        .iter()
+        .map(|workers| *workers * per_worker)
+        .sum::<usize>();
+    assert_eq!(per_worker, 0);
+    assert!(allocated <= 3);
 }
 
 #[test]
@@ -702,7 +727,7 @@ fn route_decision_header_is_protected_and_suppressed_across_protocols() {
 }
 
 #[test]
-fn pingora_and_http3_sanitize_hop_by_hop_request_headers() {
+fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
     if !local_listener_bind_available() {
         return;
     }
@@ -710,12 +735,19 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers() {
     let mut harness = ProtocolParityHarness::new();
     let backend_addr = harness.start_h1_backend(|request| async move {
         let present = |name| request.headers().contains_key(name);
+        let request_id = request
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok());
         let body = format!(
-            "connection={}\nkeep-alive={}\nx-secret={}\nx-keep={}\n",
+            "connection={}\nkeep-alive={}\nx-secret={}\nx-keep={}\nrequest-id={}\nclient-request-id={}\ntraceparent={}\n",
             present("connection"),
             present("keep-alive"),
             present("x-secret"),
             present("x-keep"),
+            request_id.is_some(),
+            request_id == Some("client-request-id"),
+            present("traceparent"),
         );
         Ok::<_, std::convert::Infallible>(hyper::Response::new(http_body_util::Full::new(
             bytes::Bytes::from(body),
@@ -737,10 +769,18 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers() {
         .expect("start HTTP/3 ingress");
 
     let headers = &[
-        ("connection", "keep-alive, x-secret"),
+        (
+            "connection",
+            "keep-alive, x-secret, x-request-id, traceparent",
+        ),
         ("keep-alive", "timeout=5"),
         ("x-secret", "drop-me"),
         ("x-keep", "preserve-me"),
+        ("x-request-id", "client-request-id"),
+        (
+            "traceparent",
+            "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01",
+        ),
     ];
     let pingora = run_http1_request_to(
         pingora_addr,
@@ -771,7 +811,7 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers() {
     assert_eq!(pingora.body, http3.response.body);
     assert_eq!(
         String::from_utf8_lossy(&pingora.body),
-        "connection=false\nkeep-alive=false\nx-secret=false\nx-keep=true\n"
+        "connection=false\nkeep-alive=false\nx-secret=false\nx-keep=true\nrequest-id=true\nclient-request-id=false\ntraceparent=false\n"
     );
 }
 

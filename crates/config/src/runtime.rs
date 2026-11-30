@@ -36,7 +36,7 @@ pub use self::{
         RuntimeResponseCachePolicy, RuntimeResponseCompressionPolicy, RuntimeRetryBudgetPolicy,
         RuntimeRouteHostPattern, RuntimeRouteMatchPolicy, RuntimeRouteQueuePolicy,
         RuntimeScopedRateLimitPolicy, RuntimeTimeoutPolicy, RuntimeTransportPolicy,
-        RuntimeWatchdogPolicy,
+        RuntimeWatchdogPolicy, http3_execution_units_per_worker,
     },
     secrets::{
         FilesystemSecretProvider, LiteralSecretProvider, RuntimeResolvedSecret,

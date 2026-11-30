@@ -382,6 +382,15 @@ impl PingoraEdgeRequestService {
                         "Pingora ingress retry backend is no longer available",
                     );
                 };
+                if !available.try_admit_request() {
+                    route_runtime
+                        .selector
+                        .set_backend_enabled(backend_id, false);
+                    return Error::e_explain(
+                        InternalError,
+                        "Pingora ingress retry backend exhausted its probe budget",
+                    );
+                }
                 available.begin_request();
                 (
                     backend_id,
@@ -648,7 +657,7 @@ pub fn spawn_pingora_ingress_listener(
         .map(|upstream| upstream.backends.len())
         .sum::<usize>()
         .max(1);
-    let configured_idle_capacity = listener
+    let configured_total_idle_capacity = listener
         .policies
         .transport
         .backend_connections
@@ -659,8 +668,6 @@ pub fn spawn_pingora_ingress_listener(
     if total_pingora_workers == 0 {
         return Err("runtime topology has no allocated Pingora workers".to_string());
     }
-    let configured_total_idle_capacity =
-        configured_idle_capacity.saturating_mul(topology.pingora_listener_groups);
     let descriptor_idle_capacity = available_data_plane_file_descriptors()
         .map(|limit| limit / 2)
         .unwrap_or(usize::MAX);
@@ -708,11 +715,7 @@ pub fn spawn_pingora_ingress_listener(
 }
 
 fn per_worker_keepalive_capacity(fd_limited_capacity: usize, total_workers: usize) -> usize {
-    if fd_limited_capacity == 0 {
-        0
-    } else {
-        (fd_limited_capacity / total_workers.max(1)).max(1)
-    }
+    fd_limited_capacity / total_workers.max(1)
 }
 
 #[cfg(test)]
@@ -1657,8 +1660,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             .ok_or_else(|| {
                 Error::explain(InternalError, "Pingora ingress client address is missing")
             })?;
-        let downstream_request = session.req_header();
-        let traceparent = downstream_request
+        let traceparent = upstream_request
             .headers
             .get("traceparent")
             .and_then(|value| value.to_str().ok());
@@ -1690,7 +1692,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             impulse_bridge::request::RequestPolicyHeaderInput {
                 target,
                 authority: ctx.authority.as_deref(),
-                headers: &downstream_request.headers,
+                headers: &upstream_request.headers,
                 policy_header_mutations: auth_header_mutations.as_deref().unwrap_or_default(),
                 trace: impulse_bridge::request::RequestTraceContext {
                     request_id: ctx.request_id,

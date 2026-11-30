@@ -319,8 +319,9 @@ pub(crate) fn process_response(input: ResponseProcessingInput<'_>) -> ResponsePr
 
 #[cfg(test)]
 mod tests {
-    use super::{RouteDecisionHeader, apply_route_decision_header};
     use http::{HeaderMap, HeaderValue};
+
+    use super::{RouteDecisionHeader, apply_route_decision_header};
 
     #[test]
     fn route_decision_header_preserves_protected_headers() {

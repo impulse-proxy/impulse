@@ -51,6 +51,7 @@ fn runtime_config_keeps_generation_policies_normalized_and_listener_inputs_raw()
         config.performance.backend_body_total_timeout_ms = 4_000;
         config.performance.backend_total_request_timeout_ms = 5_000;
         config.performance.worker_threads = 7;
+        config.performance.worker_threads_explicit = true;
         config.performance.packet_shards_per_worker = 3;
         config.performance.reuseport = true;
         config.performance.quic_initial_max_data = 2_000_000;

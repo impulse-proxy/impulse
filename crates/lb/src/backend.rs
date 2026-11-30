@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -16,11 +16,16 @@ const FAILURE_PENALTY_LATENCY_MS: f64 = 1_000.0;
 const MIN_LATENCY_SAMPLE_MS: f64 = 1.0;
 const MAX_LATENCY_SAMPLE_MS: f64 = 60_000.0;
 const UNSAMPLED_LATENCY: u64 = u64::MAX;
+const ADMISSION_HEALTHY: u8 = 0;
+const ADMISSION_UNAVAILABLE: u8 = 1;
+const ADMISSION_PROBING: u8 = 2;
 
 #[derive(Debug)]
 pub struct BackendSelectionState {
     active_requests: AtomicUsize,
     ewma_latency_ms: AtomicU64,
+    admission_state: AtomicU8,
+    probe_permits: AtomicU32,
 }
 
 impl Default for BackendSelectionState {
@@ -28,6 +33,8 @@ impl Default for BackendSelectionState {
         Self {
             active_requests: AtomicUsize::new(0),
             ewma_latency_ms: AtomicU64::new(UNSAMPLED_LATENCY),
+            admission_state: AtomicU8::new(ADMISSION_HEALTHY),
+            probe_permits: AtomicU32::new(0),
         }
     }
 }
@@ -89,6 +96,66 @@ impl BackendSelectionState {
                     f64::from_bits(bits).max(penalty_ms).to_bits()
                 })
             });
+    }
+
+    pub fn can_admit_request(&self) -> bool {
+        loop {
+            match self.admission_state.load(Ordering::Acquire) {
+                ADMISSION_HEALTHY => return true,
+                ADMISSION_UNAVAILABLE => return false,
+                ADMISSION_PROBING => {
+                    if self.probe_permits.load(Ordering::Acquire) > 0 {
+                        return true;
+                    }
+                    if self.admission_state.load(Ordering::Acquire) == ADMISSION_PROBING {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    pub fn try_admit_request(&self) -> bool {
+        loop {
+            match self.admission_state.load(Ordering::Acquire) {
+                ADMISSION_HEALTHY => return true,
+                ADMISSION_UNAVAILABLE => return false,
+                ADMISSION_PROBING => {
+                    if self
+                        .probe_permits
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+                            remaining.checked_sub(1)
+                        })
+                        .is_ok()
+                    {
+                        return true;
+                    }
+                    if self.admission_state.load(Ordering::Acquire) == ADMISSION_PROBING {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn publish_healthy(&self) {
+        self.probe_permits.store(0, Ordering::Release);
+        self.admission_state
+            .store(ADMISSION_HEALTHY, Ordering::Release);
+    }
+
+    fn publish_unavailable(&self) {
+        self.admission_state
+            .store(ADMISSION_UNAVAILABLE, Ordering::Release);
+        self.probe_permits.store(0, Ordering::Release);
+    }
+
+    fn publish_probing(&self, permits: u32) {
+        self.probe_permits.store(permits, Ordering::Release);
+        self.admission_state
+            .store(ADMISSION_PROBING, Ordering::Release);
     }
 }
 
@@ -175,10 +242,8 @@ impl BackendState {
                 }
 
                 self.consecutive_failures = 0;
-                self.health_state = HealthState::Probing {
-                    successes: 0,
-                    remaining_budget: self.probe_budget(),
-                };
+                self.health_state = HealthState::Probing { successes: 0 };
+                self.selection_state.publish_probing(self.probe_budget());
                 self.record_probing_success(success_threshold)
             }
             HealthState::Probing { .. } => self.record_probing_success(success_threshold),
@@ -191,7 +256,8 @@ impl BackendState {
             self.health_state = HealthState::Unhealthy {
                 until: Instant::now() + self.cooldown_duration(),
             };
-            return None;
+            self.selection_state.publish_unavailable();
+            return Some(HealthTransition::ProbeReejected);
         }
 
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
@@ -206,6 +272,7 @@ impl BackendState {
         self.health_state = HealthState::Unhealthy {
             until: Instant::now() + self.cooldown_duration(),
         };
+        self.selection_state.publish_unavailable();
         Some(HealthTransition::BecameUnhealthy)
     }
 
@@ -219,33 +286,20 @@ impl BackendState {
     }
 
     /// Move an ejected backend into probing once its cooldown has elapsed.
-    /// Returns true when the backend becomes probe-eligible.
-    pub fn readmit_if_expired(&mut self, now: Instant) -> bool {
+    pub fn readmit_if_expired(&mut self, now: Instant) -> Option<HealthTransition> {
         if let HealthState::Unhealthy { until } = self.health_state
             && now >= until
         {
             self.consecutive_failures = 0;
-            self.health_state = HealthState::Probing {
-                successes: 0,
-                remaining_budget: self.probe_budget(),
-            };
-            return true;
+            self.health_state = HealthState::Probing { successes: 0 };
+            self.selection_state.publish_probing(self.probe_budget());
+            return Some(HealthTransition::BecameProbeEligible);
         }
-        false
+        None
     }
 
     pub fn try_acquire_probe_permit(&mut self) -> bool {
-        match &mut self.health_state {
-            HealthState::Probing {
-                remaining_budget, ..
-            } if *remaining_budget > 0 => {
-                *remaining_budget -= 1;
-                true
-            }
-            HealthState::Healthy | HealthState::Unhealthy { .. } | HealthState::Probing { .. } => {
-                false
-            }
-        }
+        self.is_probing() && self.selection_state.try_admit_request()
     }
 
     fn cooldown_duration(&self) -> Duration {
@@ -260,11 +314,8 @@ impl BackendState {
     }
 
     fn record_probing_success(&mut self, success_threshold: u32) -> Option<HealthTransition> {
-        let (successes, remaining_budget) = match &self.health_state {
-            HealthState::Probing {
-                successes,
-                remaining_budget,
-            } => (*successes, *remaining_budget),
+        let successes = match &self.health_state {
+            HealthState::Probing { successes } => *successes,
             HealthState::Healthy | HealthState::Unhealthy { .. } => return None,
         };
 
@@ -272,14 +323,14 @@ impl BackendState {
         if next_successes >= success_threshold {
             self.consecutive_failures = 0;
             self.health_state = HealthState::Healthy;
+            self.selection_state.publish_healthy();
             return Some(HealthTransition::BecameHealthy);
         }
 
         self.health_state = HealthState::Probing {
             successes: next_successes,
-            remaining_budget,
         };
-        None
+        Some(HealthTransition::ProbeSucceeded)
     }
 }
 
@@ -289,11 +340,6 @@ enum HealthState {
     // Half-open recovery state: a backend has served enough cooldown time to
     // be probe-eligible, but it is not healthy again until probe successes
     // reach the configured threshold.
-    Probing {
-        successes: u32,
-        remaining_budget: u32,
-    },
-    Unhealthy {
-        until: Instant,
-    },
+    Probing { successes: u32 },
+    Unhealthy { until: Instant },
 }

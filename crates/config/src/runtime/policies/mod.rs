@@ -44,7 +44,7 @@ pub use self::{
     timeouts::RuntimeTimeoutPolicy,
     transport::{
         RuntimeBackendConnectionPolicy, RuntimeConnectionLimits, RuntimeDataPlaneTopology,
-        RuntimeListenerWorkerAllocation, RuntimeTransportPolicy,
+        RuntimeListenerWorkerAllocation, RuntimeTransportPolicy, http3_execution_units_per_worker,
     },
     watchdog::RuntimeWatchdogPolicy,
 };

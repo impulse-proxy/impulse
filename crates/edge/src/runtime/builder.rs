@@ -8,6 +8,7 @@ use std::{
 
 use impulse_config::runtime::{
     ListenerRuntimeConfig, RuntimeBackendAddressKind, RuntimeConfig, RuntimeUpstreamPolicy,
+    http3_execution_units_per_worker,
 };
 use impulse_contracts::PluginKind;
 use impulse_errors::ProxyError;
@@ -119,8 +120,11 @@ impl RuntimeBuilder {
         let transport_policy = &config.policies.transport;
         let timeout_policy = &config.policies.timeouts;
         let shard_count = transport_policy.packet_shards_per_worker.max(1);
+        let http3_execution_units = http3_execution_units_per_worker(shard_count);
         let topology = &transport_policy.topology;
-        let quic_worker_slots = topology.http3_worker_count().saturating_mul(shard_count);
+        let quic_worker_slots = topology
+            .http3_worker_count()
+            .saturating_mul(http3_execution_units);
         let pingora_worker_slots = topology.pingora_worker_count();
         let worker_slots = quic_worker_slots
             .saturating_add(pingora_worker_slots)
@@ -134,10 +138,20 @@ impl RuntimeBuilder {
             );
             let protocol = listener.listen.listen.protocol.trim().to_ascii_lowercase();
             for worker in 0..listener.http3_worker_count {
+                let worker_slot_base = listener
+                    .http3_worker_slot_base
+                    .saturating_add(worker.saturating_mul(http3_execution_units));
+                if shard_count > 1 {
+                    worker_identities.push(crate::WorkerMetricIdentity {
+                        slot: worker_slot_base,
+                        listener: listener_identity.clone(),
+                        protocol: protocol.clone(),
+                        worker: format!("worker-{worker}-dispatcher"),
+                    });
+                }
                 for shard in 0..shard_count {
-                    let slot = listener
-                        .http3_worker_slot_base
-                        .saturating_add(worker.saturating_mul(shard_count))
+                    let slot = worker_slot_base
+                        .saturating_add(usize::from(shard_count > 1))
                         .saturating_add(shard);
                     worker_identities.push(crate::WorkerMetricIdentity {
                         slot,

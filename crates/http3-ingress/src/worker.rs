@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use impulse_config::config::pin_data_plane_thread;
+use impulse_config::{config::pin_data_plane_thread, runtime::http3_execution_units_per_worker};
 use log::error;
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
@@ -94,12 +94,17 @@ where
     let factory = Arc::new(factory);
     let mut worker_handles = Vec::with_capacity(sockets.len());
     let shard_count = config.shard_count.max(1);
+    let execution_units_per_worker = http3_execution_units_per_worker(shard_count);
     for (socket_idx, socket) in sockets.into_iter().enumerate() {
         let worker_slot_base = config
             .worker_slot_base
-            .saturating_add(socket_idx.saturating_mul(shard_count));
-        let worker_idx = worker_slot_base / shard_count;
-        let thread_name = format!("impulse-data-plane-{worker_idx}");
+            .saturating_add(socket_idx.saturating_mul(execution_units_per_worker));
+        let worker_idx = worker_slot_base / execution_units_per_worker;
+        let thread_name = if shard_count > 1 {
+            format!("impulse-data-plane-{worker_idx}-dispatcher")
+        } else {
+            format!("impulse-data-plane-{worker_idx}")
+        };
         let worker_runtime = WorkerThreadRuntime {
             worker_idx,
             worker_slot_base,
@@ -159,7 +164,10 @@ where
         let factory = Arc::clone(&runtime.factory);
         let observer = Arc::clone(&runtime.observer);
         let shutdown = runtime.shutdown.clone();
-        let worker_slot = runtime.worker_slot_base.saturating_add(shard_idx);
+        let worker_slot = runtime
+            .worker_slot_base
+            .saturating_add(1)
+            .saturating_add(shard_idx);
         let queue_bytes = Arc::new(AtomicUsize::new(0));
         shard_queue_bytes.push(Arc::clone(&queue_bytes));
         let (sender, receiver) = mpsc::sync_channel(config.shard_queue_capacity);
