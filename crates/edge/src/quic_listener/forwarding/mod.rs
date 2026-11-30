@@ -101,7 +101,7 @@ impl H3RequestHandlingConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::time::UNIX_EPOCH;
+    use std::{sync::atomic::Ordering, time::UNIX_EPOCH};
 
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use boring::{
@@ -128,6 +128,24 @@ mod tests {
     use crate::runtime::connection::{
         auth::PendingHeaderMutation, request::PendingForward, stream::BackendFailureReason,
     };
+
+    #[test]
+    fn early_data_metrics_count_policy_admissions_and_rejections() {
+        let metrics = crate::Metrics::default();
+
+        assert!(orchestration::record_early_data_policy_decision(
+            &metrics, true, true
+        ));
+        assert!(!orchestration::record_early_data_policy_decision(
+            &metrics, true, false
+        ));
+        assert!(orchestration::record_early_data_policy_decision(
+            &metrics, false, false
+        ));
+
+        assert_eq!(metrics.early_data_accepted.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.early_data_rejected.load(Ordering::Relaxed), 1);
+    }
 
     fn sample_pending_forward(headers: Vec<quiche::h3::Header>) -> PendingForward {
         PendingForward {

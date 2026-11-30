@@ -9,7 +9,8 @@ use std::{
     time::Duration,
 };
 
-use log::{error, warn};
+use impulse_config::config::pin_data_plane_thread;
+use log::error;
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
@@ -38,8 +39,8 @@ pub struct ListenerWorkerGroupConfig {
     pub shard_count: usize,
     pub shard_queue_capacity: usize,
     pub shard_queue_max_bytes: usize,
-    pub pin_workers: bool,
-    pub worker_index_base: usize,
+    pub pin_http3_workers: bool,
+    pub worker_slot_base: usize,
 }
 
 pub trait PacketWorker: 'static {
@@ -64,7 +65,8 @@ struct IngressPacket {
 
 struct WorkerThreadRuntime<F, O> {
     worker_idx: usize,
-    pin_workers: bool,
+    worker_slot_base: usize,
+    pin_http3_workers: bool,
     socket: UdpSocket,
     factory: Arc<F>,
     observer: Arc<O>,
@@ -91,12 +93,17 @@ where
 {
     let factory = Arc::new(factory);
     let mut worker_handles = Vec::with_capacity(sockets.len());
+    let shard_count = config.shard_count.max(1);
     for (socket_idx, socket) in sockets.into_iter().enumerate() {
-        let worker_idx = config.worker_index_base.saturating_add(socket_idx);
+        let worker_slot_base = config
+            .worker_slot_base
+            .saturating_add(socket_idx.saturating_mul(shard_count));
+        let worker_idx = worker_slot_base / shard_count;
         let thread_name = format!("impulse-data-plane-{worker_idx}");
         let worker_runtime = WorkerThreadRuntime {
             worker_idx,
-            pin_workers: config.pin_workers,
+            worker_slot_base,
+            pin_http3_workers: config.pin_http3_workers,
             socket,
             factory: Arc::clone(&factory),
             observer: Arc::clone(&observer),
@@ -131,9 +138,8 @@ where
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
-    maybe_pin_worker(runtime.worker_idx, runtime.pin_workers);
-    let dispatcher_slot = runtime.worker_idx.saturating_mul(config.shard_count);
-    runtime.observer.bind_worker_slot(dispatcher_slot);
+    maybe_pin_worker(runtime.worker_slot_base, runtime.pin_http3_workers);
+    runtime.observer.bind_worker_slot(runtime.worker_slot_base);
     let local_addr = runtime
         .socket
         .local_addr()
@@ -153,22 +159,19 @@ where
         let factory = Arc::clone(&runtime.factory);
         let observer = Arc::clone(&runtime.observer);
         let shutdown = runtime.shutdown.clone();
-        let shard_thread_idx = runtime
-            .worker_idx
-            .saturating_mul(config.shard_count)
-            .saturating_add(shard_idx);
+        let worker_slot = runtime.worker_slot_base.saturating_add(shard_idx);
         let queue_bytes = Arc::new(AtomicUsize::new(0));
         shard_queue_bytes.push(Arc::clone(&queue_bytes));
         let (sender, receiver) = mpsc::sync_channel(config.shard_queue_capacity);
         shard_senders.push(sender);
         let worker_idx = runtime.worker_idx;
-        let pin_workers = runtime.pin_workers;
+        let pin_http3_workers = runtime.pin_http3_workers;
 
         let handle = thread::Builder::new()
             .name(format!("impulse-data-plane-{worker_idx}-shard-{shard_idx}"))
             .spawn(move || -> Result<(), String> {
-                maybe_pin_worker(shard_thread_idx, pin_workers);
-                observer.bind_worker_slot(shard_thread_idx);
+                maybe_pin_worker(worker_slot, pin_http3_workers);
+                observer.bind_worker_slot(worker_slot);
                 let mut worker = factory(shard_socket).map_err(|error| {
                     format!("worker {worker_idx} shard {shard_idx} init failed: {error}")
                 })?;
@@ -293,8 +296,9 @@ where
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
-    maybe_pin_worker(runtime.worker_idx, runtime.pin_workers);
-    runtime.observer.bind_worker_slot(runtime.worker_idx);
+    let worker_slot = runtime.worker_slot_base;
+    maybe_pin_worker(worker_slot, runtime.pin_http3_workers);
+    runtime.observer.bind_worker_slot(worker_slot);
     let mut worker = (runtime.factory)(runtime.socket)?;
     while !runtime.shutdown.load(Ordering::Relaxed) {
         worker.poll();
@@ -377,20 +381,9 @@ fn stable_hash64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn maybe_pin_worker(worker_idx: usize, pin_workers: bool) {
-    if !pin_workers {
+fn maybe_pin_worker(worker_slot: usize, pin_http3_workers: bool) {
+    if !pin_http3_workers {
         return;
     }
-    let Some(core_ids) = core_affinity::get_core_ids() else {
-        warn!("Worker pinning requested but core list is unavailable");
-        return;
-    };
-    if core_ids.is_empty() {
-        warn!("Worker pinning requested but no cores were reported");
-        return;
-    }
-    let core_id = core_ids[worker_idx % core_ids.len()];
-    if !core_affinity::set_for_current(core_id) {
-        warn!("Failed to pin worker {} to core {}", worker_idx, core_id.id);
-    }
+    pin_data_plane_thread(worker_slot);
 }

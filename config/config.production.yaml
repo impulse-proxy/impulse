@@ -8,15 +8,16 @@ listen:
     cert: "/etc/impulse/certs/fullchain.pem"
     key: "/etc/impulse/certs/privkey.pem"
 
-# listeners: optional multi-listener block; overrides the top-level listen block when set.
-# Use this to bind multiple independent listeners with separate TLS identities.
+# Optional multi-listener setup. When present, this list replaces the top-level `listen`.
+# Each `http3` entry serves HTTP/1.1 + HTTP/2 over TCP and HTTP/3 over QUIC on the
+# configured address and port, using that entry's TLS identity.
 # listeners:
 #   - protocol: http3
 #     address: "0.0.0.0"
 #     port: 9889
 #     tls:
-#       cert: "/etc/impulse/certs/public-fullchain.pem"
-#       key: "/etc/impulse/certs/public-privkey.pem"
+#       cert: "/etc/impulse/certs/api-fullchain.pem"
+#       key: "/etc/impulse/certs/api-privkey.pem"
 #   - protocol: http3
 #     address: "10.0.0.1"
 #     port: 9890
@@ -24,8 +25,11 @@ listen:
 #       cert: "/etc/impulse/certs/internal-fullchain.pem"
 #       key: "/etc/impulse/certs/internal-privkey.pem"
 
+# `performance.worker_threads` is a global budget shared across all configured
+# listeners and protocol groups. Leave it unset for CPU-based automatic sizing.
+
 # secrets: file-backed secret provider used by *_ref fields below (JWT secret_ref,
-# OIDC client_secret_ref, control-plane auth_token_ref, upstream mTLS cert/key refs).
+# OIDC client_secret_ref, control API bearer-token refs, upstream mTLS cert/key refs).
 # Prefer *_ref fields over plaintext in production; plaintext siblings remain
 # supported for compatibility but are considered lower-assurance.
 secrets:
@@ -87,17 +91,14 @@ observability:
         mode: required
         ca_file: "/etc/impulse/pki/admin-ca.pem"
     auth:
-      # Prefer file-backed refs over inline bearer tokens in production.
-      # bearer_tokens:
-      #   - token_ref:
-      #       ref: "file:///etc/impulse/secrets/control-api/operator-token"
-      #     role: operator
-      #     actor_id: "ops-automation"
+      # Provision these files through the deployment secret manager.
       bearer_tokens:
-        - token: "replace-with-operator-token"
+        - token_ref:
+            ref: "file://control-api/operator-token"
           role: operator
           actor_id: "ops-automation"
-        - token: "replace-with-admin-token"
+        - token_ref:
+            ref: "file://control-api/admin-token"
           role: admin
           actor_id: "platform-admin"
       identity_source:

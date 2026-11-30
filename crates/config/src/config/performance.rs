@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::OnceLock;
 
 #[cfg(target_os = "linux")]
 const CGROUP_V2_CPU_MAX: &str = "/sys/fs/cgroup/cpu.max";
@@ -7,7 +8,31 @@ const CGROUP_V1_CPU_QUOTA: &str = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us";
 #[cfg(target_os = "linux")]
 const CGROUP_V1_CPU_PERIOD: &str = "/sys/fs/cgroup/cpu/cpu.cfs_period_us";
 
+static AVAILABLE_DATA_PLANE_CPUS: OnceLock<usize> = OnceLock::new();
+static AVAILABLE_DATA_PLANE_FILE_DESCRIPTORS: OnceLock<Option<usize>> = OnceLock::new();
+static DATA_PLANE_CORE_IDS: OnceLock<Option<Vec<core_affinity::CoreId>>> = OnceLock::new();
+
 pub fn available_data_plane_cpus() -> usize {
+    *AVAILABLE_DATA_PLANE_CPUS.get_or_init(detect_available_data_plane_cpus)
+}
+
+pub fn pin_data_plane_thread(worker_slot: usize) {
+    let core_ids = DATA_PLANE_CORE_IDS.get_or_init(core_affinity::get_core_ids);
+    let Some(core_ids) = core_ids.as_ref().filter(|core_ids| !core_ids.is_empty()) else {
+        log::warn!("Worker pinning requested but no core is available");
+        return;
+    };
+    let core_id = core_ids[worker_slot % core_ids.len()];
+    if !core_affinity::set_for_current(core_id) {
+        log::warn!(
+            "Failed to pin worker slot {} to core {}",
+            worker_slot,
+            core_id.id
+        );
+    }
+}
+
+fn detect_available_data_plane_cpus() -> usize {
     let affinity_limit = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1);
@@ -15,6 +40,30 @@ pub fn available_data_plane_cpus() -> usize {
     cgroup_cpu_limit()
         .map_or(affinity_limit, |limit| affinity_limit.min(limit))
         .max(1)
+}
+
+pub fn available_data_plane_file_descriptors() -> Option<usize> {
+    *AVAILABLE_DATA_PLANE_FILE_DESCRIPTORS.get_or_init(detect_file_descriptor_limit)
+}
+
+#[cfg(unix)]
+fn detect_file_descriptor_limit() -> Option<usize> {
+    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+    // SAFETY: `getrlimit` initializes the provided `rlimit` on success.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: the successful call above initialized `limit`.
+    let limit = unsafe { limit.assume_init() }.rlim_cur;
+    if limit == libc::RLIM_INFINITY {
+        return None;
+    }
+    usize::try_from(limit).ok()
+}
+
+#[cfg(not(unix))]
+fn detect_file_descriptor_limit() -> Option<usize> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -158,12 +207,16 @@ impl Default for LogFile {
 #[serde(deny_unknown_fields)]
 pub struct Performance {
     pub worker_threads: usize,
+    /// Whether `worker_threads` was set in the source configuration.
+    #[serde(skip)]
+    pub worker_threads_explicit: bool,
     pub control_plane_threads: usize,
     pub packet_shards_per_worker: usize,
     pub packet_shard_queue_capacity: usize,
     pub packet_shard_queue_max_bytes: usize,
     pub reuseport: bool,
-    pub pin_workers: bool,
+    #[serde(alias = "pin_workers")]
+    pub pin_http3_workers: bool,
     pub global_inflight_limit: usize,
     pub per_upstream_inflight_limit: usize,
     pub inflight_acquire_wait_ms: u64,
@@ -203,12 +256,13 @@ impl Default for Performance {
     fn default() -> Self {
         Self {
             worker_threads: available_data_plane_cpus(),
+            worker_threads_explicit: false,
             control_plane_threads: 2,
             packet_shards_per_worker: 1,
             packet_shard_queue_capacity: 2048,
             packet_shard_queue_max_bytes: 64 * 1024 * 1024,
             reuseport: true,
-            pin_workers: false,
+            pin_http3_workers: false,
             global_inflight_limit: 4096,
             per_upstream_inflight_limit: 1024,
             inflight_acquire_wait_ms: 0,

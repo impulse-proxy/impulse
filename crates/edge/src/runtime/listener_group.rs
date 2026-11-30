@@ -26,11 +26,14 @@ use crate::runtime::{
 struct ListenerGroupSignature {
     label: String,
     listener_index: usize,
+    http3_worker_slot_base: usize,
+    pingora_worker_slot_base: usize,
     worker_count: usize,
+    pingora_worker_count: usize,
     shard_count: usize,
     shard_queue_capacity: usize,
     shard_queue_max_bytes: usize,
-    pin_workers: bool,
+    pin_http3_workers: bool,
     reuseport: bool,
     udp_recv_buffer_bytes: usize,
     udp_send_buffer_bytes: usize,
@@ -52,7 +55,6 @@ pub(crate) struct IngressServiceHandles {
     pingora: PingoraServiceHandle,
     http3: Http3ServiceHandle,
     signature: ListenerGroupSignature,
-    worker_index_base: usize,
     failed_activation_generation: Option<u64>,
     drain_timeout: Duration,
     drain_deadline: Option<Instant>,
@@ -164,11 +166,14 @@ fn listener_group_signature(config: &ListenerRuntimeConfig) -> ListenerGroupSign
     ListenerGroupSignature {
         label: listener_label(config),
         listener_index: config.listen.index,
-        worker_count: config.performance.worker_threads.max(1),
+        http3_worker_slot_base: config.http3_worker_slot_base,
+        pingora_worker_slot_base: config.pingora_worker_slot_base,
+        worker_count: config.http3_worker_count.max(1),
+        pingora_worker_count: config.pingora_worker_count.max(1),
         shard_count: config.performance.packet_shards_per_worker.max(1),
         shard_queue_capacity: config.performance.packet_shard_queue_capacity.max(1),
         shard_queue_max_bytes: config.performance.packet_shard_queue_max_bytes.max(1),
-        pin_workers: config.performance.pin_workers,
+        pin_http3_workers: config.performance.pin_http3_workers,
         reuseport: config.performance.reuseport,
         udp_recv_buffer_bytes: config.performance.udp_recv_buffer_bytes,
         udp_send_buffer_bytes: config.performance.udp_send_buffer_bytes,
@@ -182,7 +187,6 @@ pub(crate) async fn start_ingress_service_handles(
     listener_config: ListenerRuntimeConfig,
     worker_shared: Arc<SharedRuntimeState>,
     runtime_bundle: Arc<RuntimeBundleHandle>,
-    worker_index_base: usize,
 ) -> Result<IngressServiceHandles, String> {
     let signature = listener_group_signature(&listener_config);
     let shutdown = ShutdownSignal::new();
@@ -198,8 +202,8 @@ pub(crate) async fn start_ingress_service_handles(
             shard_count: signature.shard_count,
             shard_queue_capacity: signature.shard_queue_capacity,
             shard_queue_max_bytes: signature.shard_queue_max_bytes,
-            pin_workers: signature.pin_workers,
-            worker_index_base,
+            pin_http3_workers: signature.pin_http3_workers,
+            worker_slot_base: listener_config.http3_worker_slot_base,
         },
         ListenerWorkerRuntimeState {
             listener_config: listener_config.clone(),
@@ -218,40 +222,10 @@ pub(crate) async fn start_ingress_service_handles(
             worker_handles,
         },
         signature,
-        worker_index_base,
         failed_activation_generation: None,
         drain_timeout,
         drain_deadline: None,
     })
-}
-
-/// First-fit allocation of a worker-index range of `worker_count` slots that
-/// does not overlap any live group's range. Ranges freed when groups retire are
-/// reused, so indices stay bounded across reloads instead of growing without
-/// limit (which would push worker/metrics slots past the metrics capacity).
-pub(crate) fn allocate_worker_index_base(
-    groups: &[IngressServiceHandles],
-    worker_count: usize,
-) -> usize {
-    let mut ranges: Vec<(usize, usize)> = groups
-        .iter()
-        .map(|g| {
-            (
-                g.worker_index_base,
-                g.worker_index_base.saturating_add(g.signature.worker_count),
-            )
-        })
-        .collect();
-    ranges.sort_unstable();
-
-    let mut base = 0usize;
-    for (start, end) in ranges {
-        if base.saturating_add(worker_count) <= start {
-            return base; // fits in the gap before this range
-        }
-        base = base.max(end);
-    }
-    base
 }
 
 pub(super) async fn reconcile_listener_groups(
@@ -286,7 +260,6 @@ pub(super) async fn reconcile_listener_groups(
             continue;
         }
 
-        let worker_index_base = groups[group_index].worker_index_base;
         info!(
             "Staging replacement listener group {} for activated runtime generation {}",
             signature.label, runtime.generation
@@ -296,7 +269,6 @@ pub(super) async fn reconcile_listener_groups(
             listener_config.clone(),
             Arc::clone(&runtime.shared_state),
             Arc::clone(runtime_bundle),
-            worker_index_base,
         )
         .await
         {
@@ -332,12 +304,10 @@ pub(super) async fn reconcile_listener_groups(
             continue;
         }
 
-        let worker_index_base = allocate_worker_index_base(groups, signature.worker_count);
         match start_ingress_service_handles(
             listener_config.clone(),
             Arc::clone(&runtime.shared_state),
             Arc::clone(runtime_bundle),
-            worker_index_base,
         )
         .await
         {
@@ -435,11 +405,36 @@ pub(crate) fn log_listener_startup(
     let shard_count = runtime_config.performance.packet_shards_per_worker.max(1);
     info!("Impulse startup phase=begin");
     info!(
-        "Impulse listener topology listeners={} packet_shards_per_worker={} reuseport={} pin_workers={}",
+        "Impulse listener topology listeners={} configured_worker_threads={} worker_threads_explicit={} automatic_worker_budget={} file_descriptor_worker_capacity={:?} effective_worker_budget={} packet_shards_per_worker={} reuseport={} pin_http3_workers={}",
         runtime_config.listeners.len(),
+        runtime_config
+            .policies
+            .transport
+            .topology
+            .configured_worker_threads,
+        runtime_config
+            .policies
+            .transport
+            .topology
+            .worker_threads_explicit,
+        runtime_config
+            .policies
+            .transport
+            .topology
+            .automatic_worker_budget,
+        runtime_config
+            .policies
+            .transport
+            .topology
+            .file_descriptor_worker_capacity,
+        runtime_config
+            .policies
+            .transport
+            .topology
+            .effective_worker_budget,
         shard_count,
         runtime_config.performance.reuseport,
-        runtime_config.performance.pin_workers
+        runtime_config.performance.pin_http3_workers
     );
     for listener in &runtime_config.listeners {
         info!(
@@ -456,29 +451,14 @@ pub(crate) fn log_listener_startup(
         );
     }
     for group in listener_groups {
-        let listener_shards = if group.signature.reuseport {
-            group.signature.worker_count
-        } else {
-            1
-        };
         info!(
-            "Listener {} effective data_plane_workers={} packet_shards_per_worker={} pingora_listener_shards={}",
+            "Listener {} effective http3_workers={} pingora_workers={} packet_shards_per_worker={}",
             group.signature.label,
             group.signature.worker_count,
+            group.signature.pingora_worker_count,
             group.signature.shard_count,
-            listener_shards,
         );
     }
-    info!(
-        "Impulse data-plane workers={} packet_shards_per_worker={} reuseport={} pin_workers={}",
-        listener_groups
-            .iter()
-            .map(group_signature_worker_count)
-            .sum::<usize>(),
-        shard_count,
-        runtime_config.performance.reuseport,
-        runtime_config.performance.pin_workers
-    );
     let access_log_mode = match log_config.access.mode {
         AccessLogMode::ErrorsOnly => "errors_only",
         AccessLogMode::Sampled => "sampled",
@@ -488,10 +468,6 @@ pub(crate) fn log_listener_startup(
         "Impulse logging level={} access_log_mode={} access_log_sample_ratio={}",
         log_config.level, access_log_mode, log_config.access.sample_ratio,
     );
-}
-
-fn group_signature_worker_count(group: &IngressServiceHandles) -> usize {
-    group.signature.worker_count
 }
 
 fn panic_payload_message(payload: &(dyn Any + Send + 'static)) -> String {

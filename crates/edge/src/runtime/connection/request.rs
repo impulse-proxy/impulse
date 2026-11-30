@@ -60,6 +60,8 @@ pub struct RequestEnvelope {
     pub upstream_pool: Option<Arc<RwLock<UpstreamPool>>>,
     pub routing_transparency_enabled: bool,
     pub routing_transparency_include_reason: bool,
+    pub routing_transparency_expose_header: bool,
+    pub routing_transparency_header_name: String,
     pub access_log: AccessLog,
     pub response_status: Option<u16>,
     pub start: Instant,
@@ -149,11 +151,14 @@ impl RequestEnvelope {
         self.terminal_overload_reason = reason;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_dispatch_ready_state(
         state: DispatchReadyState,
         upstream_pool: Arc<RwLock<UpstreamPool>>,
         routing_transparency_enabled: bool,
         routing_transparency_include_reason: bool,
+        routing_transparency_expose_header: bool,
+        routing_transparency_header_name: String,
         access_log: AccessLog,
         retry_count: u8,
         error_kind: Option<&'static str>,
@@ -183,6 +188,8 @@ impl RequestEnvelope {
             upstream_pool: Some(upstream_pool),
             routing_transparency_enabled,
             routing_transparency_include_reason,
+            routing_transparency_expose_header,
+            routing_transparency_header_name,
             access_log,
             response_status: None,
             start: context.start,
@@ -201,11 +208,14 @@ impl RequestEnvelope {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_awaiting_auth_state(
         state: AwaitingAuthState,
         upstream_pool: Arc<RwLock<UpstreamPool>>,
         routing_transparency_enabled: bool,
         routing_transparency_include_reason: bool,
+        routing_transparency_expose_header: bool,
+        routing_transparency_header_name: String,
         access_log: AccessLog,
         retry_count: u8,
         error_kind: Option<&'static str>,
@@ -240,6 +250,8 @@ impl RequestEnvelope {
             upstream_pool: Some(upstream_pool),
             routing_transparency_enabled,
             routing_transparency_include_reason,
+            routing_transparency_expose_header,
+            routing_transparency_header_name,
             access_log,
             response_status: None,
             start: context.start,
@@ -1285,6 +1297,8 @@ mod tests {
             upstream_pool: None,
             routing_transparency_enabled: false,
             routing_transparency_include_reason: false,
+            routing_transparency_expose_header: false,
+            routing_transparency_header_name: "x-impulse-route-decision".to_string(),
             access_log: Default::default(),
             response_status: None,
             start,
@@ -1436,6 +1450,8 @@ mod tests {
             upstream_pool: None,
             routing_transparency_enabled: false,
             routing_transparency_include_reason: false,
+            routing_transparency_expose_header: false,
+            routing_transparency_header_name: "x-impulse-route-decision".to_string(),
             access_log: Default::default(),
             response_status: None,
             start,

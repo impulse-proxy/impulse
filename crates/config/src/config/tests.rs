@@ -39,6 +39,46 @@ upstream:
 }
 
 #[test]
+fn explicit_listeners_do_not_require_legacy_listen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+        .expect("self-signed cert");
+    let cert_path = dir.path().join("cert.pem");
+    let key_path = dir.path().join("key.pem");
+    std::fs::write(&cert_path, cert.serialize_pem().expect("serialize cert")).expect("write cert");
+    std::fs::write(&key_path, cert.serialize_private_key_pem()).expect("write key");
+    let yaml = format!(
+        r#"
+listeners:
+  - protocol: http3
+    port: 9443
+    address: "127.0.0.1"
+    tls:
+      cert: "{}"
+      key: "{}"
+upstream:
+  api:
+    route:
+      path_prefix: /
+    backends:
+      - id: backend1
+        address: "http://127.0.0.1:7001"
+"#,
+        cert_path.display(),
+        key_path.display()
+    );
+
+    let config: Config =
+        serde_yaml::from_str(&yaml).expect("explicit listener config should parse");
+    let listeners = super::effective_listens(&config);
+    crate::validator::validate(&config).expect("explicit listener config should validate");
+
+    assert_eq!(listeners.len(), 1);
+    assert_eq!(listeners[0].port, 9443);
+    assert_eq!(config.listen.port, Listen::default().port);
+}
+
+#[test]
 fn bearer_token_default_uses_least_privileged_role() {
     assert_eq!(ControlApiRole::default(), ControlApiRole::Viewer);
     assert_eq!(

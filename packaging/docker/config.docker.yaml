@@ -28,13 +28,13 @@ upstream_tls:
   ca_dir: null
 
 performance:
-  worker_threads: 1
+  worker_threads: 2
   control_plane_threads: 2
   packet_shards_per_worker: 1
   packet_shard_queue_capacity: 2048
   packet_shard_queue_max_bytes: 67108864
   reuseport: true
-  pin_workers: false
+  pin_http3_workers: false
 
 observability:
   metrics:
@@ -54,7 +54,6 @@ observability:
     ready_path: "/ready"
     runtime_path: "/admin/runtime"
     restart_path: "/admin/runtime/restart"
-    auth_token: null
     ip_allowlist:
       cidrs: ["127.0.0.0/8"]
     max_connections: 128

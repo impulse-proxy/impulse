@@ -118,26 +118,57 @@ impl RuntimeBuilder {
         );
         let transport_policy = &config.policies.transport;
         let timeout_policy = &config.policies.timeouts;
-        let worker_threads = transport_policy.worker_threads.max(1);
         let shard_count = transport_policy.packet_shards_per_worker.max(1);
-        let quic_worker_slots = worker_threads
-            .saturating_mul(shard_count)
-            .saturating_mul(config.listeners.len())
-            .max(1);
-        let pingora_worker_slots = transport_policy.control_plane_threads.max(1);
-        let worker_slots = quic_worker_slots.saturating_add(pingora_worker_slots);
+        let topology = &transport_policy.topology;
+        let quic_worker_slots = topology.http3_worker_count().saturating_mul(shard_count);
+        let pingora_worker_slots = topology.pingora_worker_count();
+        let worker_slots = quic_worker_slots
+            .saturating_add(pingora_worker_slots)
+            .saturating_add(1);
+        let control_worker_slot = worker_slots - 1;
+        let mut worker_identities = Vec::with_capacity(control_worker_slot);
+        for listener in config.listener_runtime_configs() {
+            let listener_identity = format!(
+                "listener-{}@{}:{}",
+                listener.listen.index, listener.listen.listen.address, listener.listen.listen.port
+            );
+            let protocol = listener.listen.listen.protocol.trim().to_ascii_lowercase();
+            for worker in 0..listener.http3_worker_count {
+                for shard in 0..shard_count {
+                    let slot = listener
+                        .http3_worker_slot_base
+                        .saturating_add(worker.saturating_mul(shard_count))
+                        .saturating_add(shard);
+                    worker_identities.push(crate::WorkerMetricIdentity {
+                        slot,
+                        listener: listener_identity.clone(),
+                        protocol: protocol.clone(),
+                        worker: format!("worker-{worker}-shard-{shard}"),
+                    });
+                }
+            }
+            for worker in 0..listener.pingora_worker_count {
+                let slot = listener.pingora_worker_slot_base.saturating_add(worker);
+                worker_identities.push(crate::WorkerMetricIdentity {
+                    slot,
+                    listener: listener_identity.clone(),
+                    protocol: "http1+http2".to_string(),
+                    worker: format!("worker-{worker}"),
+                });
+            }
+        }
         let per_upstream_limit = transport_policy
             .connection_limits
             .per_upstream_inflight
             .max(1);
         let global_inflight_limit = transport_policy.connection_limits.global_inflight.max(1);
         info!(
-            "Runtime performance concurrency worker_threads={} control_plane_threads={} packet_shards_per_worker={} reuseport={} pin_workers={}",
-            worker_threads,
+            "Runtime performance concurrency effective_worker_budget={} control_plane_threads={} packet_shards_per_worker={} reuseport={} pin_http3_workers={}",
+            topology.effective_worker_budget,
             transport_policy.control_plane_threads.max(1),
             shard_count,
             transport_policy.reuseport,
-            transport_policy.pin_workers,
+            transport_policy.pin_http3_workers,
         );
         info!(
             "Runtime performance inflight_limits global_inflight_limit={} per_upstream_inflight_limit={} per_backend_inflight_limit={} max_active_connections={}",
@@ -264,10 +295,10 @@ impl RuntimeBuilder {
         route_labels.push("unrouted".to_string());
         let routing_index = Arc::new(RouteIndex::from_runtime_upstreams(&config.upstreams));
         let metrics = Arc::new(
-            crate::Metrics::new_with_runtime_labels_and_automatic_worker_slots(
+            crate::Metrics::new_with_runtime_labels_and_worker_identities(
                 worker_slots,
-                quic_worker_slots,
-                pingora_worker_slots,
+                control_worker_slot,
+                worker_identities,
                 route_labels,
                 identities.backend_names().map(str::to_string),
                 config.observability.metrics.detailed_plugin_timing,

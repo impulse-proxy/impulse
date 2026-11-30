@@ -2126,6 +2126,8 @@ fn make_dispatch_ready_envelope(
         upstream_pool: None,
         routing_transparency_enabled: false,
         routing_transparency_include_reason: false,
+        routing_transparency_expose_header: false,
+        routing_transparency_header_name: "x-impulse-route-decision".to_string(),
         access_log: Default::default(),
         response_status: None,
         start: context.start,

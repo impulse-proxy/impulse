@@ -1,11 +1,12 @@
 #[cfg(feature = "response-cache")]
 use std::time::SystemTime;
 
-use http::{HeaderMap, StatusCode};
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use impulse_bridge::response::{
     ResponseBodyMode, ResponseBodyPolicy, ResponseNormalizationInput, ResponseProtocolConstraints,
     UpstreamResponseView, normalize_upstream_response,
 };
+use impulse_config::config::is_protected_routing_header_name;
 #[cfg(any(feature = "response-cache", feature = "response-compression"))]
 use impulse_contracts::PluginRequestView;
 #[cfg(any(feature = "response-cache", feature = "response-compression"))]
@@ -40,6 +41,52 @@ pub(crate) struct ResponseProcessingResult {
     pub(crate) compression: ResponseCompressionEvaluation,
     #[cfg(feature = "response-cache")]
     pub(crate) cache: CachePluginFillDecision,
+}
+
+pub(crate) struct RouteDecisionHeader<'a> {
+    pub(crate) enabled: bool,
+    pub(crate) expose_header: bool,
+    pub(crate) header_name: &'a str,
+    pub(crate) include_reason: bool,
+    pub(crate) upstream_name: Option<&'a str>,
+    pub(crate) route_path_len: Option<usize>,
+    pub(crate) route_host_specific: Option<bool>,
+    pub(crate) route_reason: Option<&'a crate::routing::decision::RouteDecisionReason>,
+    pub(crate) backend_lb: Option<&'a str>,
+}
+
+pub(crate) fn apply_route_decision_header(
+    headers: &mut HeaderMap,
+    decision: RouteDecisionHeader<'_>,
+) {
+    let Ok(header_name) = HeaderName::from_bytes(decision.header_name.trim().as_bytes()) else {
+        return;
+    };
+    if is_protected_routing_header_name(header_name.as_str()) {
+        return;
+    }
+    headers.remove(&header_name);
+    if !decision.enabled || !decision.expose_header {
+        return;
+    }
+    let Some(upstream_name) = decision.upstream_name else {
+        return;
+    };
+
+    let reason = if decision.include_reason {
+        decision.route_reason.map_or("-", |reason| reason.as_str())
+    } else {
+        "-"
+    };
+    let value = format!(
+        "upstream={upstream_name};path_len={};host_specific={};reason={reason};lb={}",
+        decision.route_path_len.unwrap_or_default(),
+        decision.route_host_specific.unwrap_or(false),
+        decision.backend_lb.unwrap_or("-")
+    );
+    if let Ok(value) = HeaderValue::from_str(&value) {
+        headers.insert(header_name, value);
+    }
 }
 
 pub(crate) struct ResponseProcessingInput<'a> {
@@ -267,6 +314,40 @@ pub(crate) fn process_response(input: ResponseProcessingInput<'_>) -> ResponsePr
         compression,
         #[cfg(feature = "response-cache")]
         cache,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RouteDecisionHeader, apply_route_decision_header};
+    use http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn route_decision_header_preserves_protected_headers() {
+        for header_name in ["content-length", "transfer-encoding", "connection", "host"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header_name, HeaderValue::from_static("original"));
+
+            apply_route_decision_header(
+                &mut headers,
+                RouteDecisionHeader {
+                    enabled: true,
+                    expose_header: true,
+                    header_name,
+                    include_reason: false,
+                    upstream_name: Some("selected"),
+                    route_path_len: Some(4),
+                    route_host_specific: Some(false),
+                    route_reason: None,
+                    backend_lb: Some("round-robin"),
+                },
+            );
+
+            assert_eq!(
+                headers.get(header_name),
+                Some(&HeaderValue::from_static("original"))
+            );
+        }
     }
 }
 

@@ -30,6 +30,23 @@ use crate::{
     },
 };
 
+pub(super) fn record_early_data_policy_decision(
+    metrics: &crate::Metrics,
+    in_early_data: bool,
+    allowed: bool,
+) -> bool {
+    if !in_early_data {
+        return true;
+    }
+
+    if allowed {
+        metrics.ingress_observations().inc_early_data_accepted();
+    } else {
+        metrics.ingress_observations().inc_early_data_rejected();
+    }
+    allowed
+}
+
 #[cfg(feature = "quota")]
 fn execute_deferred_quota_plugin(
     pending_forward: &PendingForward,
@@ -594,6 +611,11 @@ impl Http3Service {
         let routing_transparency_enabled = request_finalization.routing_transparency_enabled;
         let routing_transparency_include_reason =
             request_finalization.routing_transparency_include_reason;
+        let routing_transparency_expose_header =
+            request_finalization.routing_transparency_expose_header;
+        let routing_transparency_header_name = request_finalization
+            .routing_transparency_header_name
+            .clone();
         let access_log = request_finalization.access_log;
         let backend_total_request_timeout = request_finalization.backend_total_request_timeout;
         let tracing_enabled = request_config.tracing_enabled;
@@ -625,6 +647,11 @@ impl Http3Service {
                     let request = match validate_request_headers(&list, resilience) {
                         Ok(request) => request,
                         Err((status, body, is_policy)) => {
+                            record_early_data_policy_decision(
+                                metrics,
+                                connection.quic.is_in_early_data(),
+                                false,
+                            );
                             metrics
                                 .request_observations()
                                 .inc_request_validation_reject();
@@ -661,30 +688,29 @@ impl Http3Service {
                     metrics.request_observations().inc_total();
                     let request_start = Instant::now();
 
-                    if connection.quic.is_in_early_data() {
-                        if resilience.early_data_allowed_for(request_head.method) {
-                            metrics.ingress_observations().inc_early_data_accepted();
-                        } else {
-                            metrics.ingress_observations().inc_early_data_rejected();
-                            metrics.policy_observations().inc_policy_denied();
-                            let _ = observe_proxy_error_outcome(
-                                metrics,
-                                RouteOutcomeTarget::UNROUTED,
-                                None,
-                                request_start.elapsed(),
-                                Some(http::StatusCode::TOO_EARLY),
-                                &ProxyError::RequestTransport(RequestFailure::EarlyDataRejected),
-                                None,
-                            );
-                            Self::send_simple_response(
-                                h3,
-                                &mut connection.quic,
-                                stream_id,
-                                http::StatusCode::TOO_EARLY,
-                                b"request blocked by early-data policy\n",
-                            )?;
-                            continue;
-                        }
+                    if !record_early_data_policy_decision(
+                        metrics,
+                        connection.quic.is_in_early_data(),
+                        resilience.early_data_allowed_for(request_head.method),
+                    ) {
+                        metrics.policy_observations().inc_policy_denied();
+                        let _ = observe_proxy_error_outcome(
+                            metrics,
+                            RouteOutcomeTarget::UNROUTED,
+                            None,
+                            request_start.elapsed(),
+                            Some(http::StatusCode::TOO_EARLY),
+                            &ProxyError::RequestTransport(RequestFailure::EarlyDataRejected),
+                            None,
+                        );
+                        Self::send_simple_response(
+                            h3,
+                            &mut connection.quic,
+                            stream_id,
+                            http::StatusCode::TOO_EARLY,
+                            b"request blocked by early-data policy\n",
+                        )?;
+                        continue;
                     }
 
                     if connection.streams.len() >= max_streams_per_connection {
@@ -740,6 +766,9 @@ impl Http3Service {
                         RequestFinalizationConfig {
                             routing_transparency_enabled,
                             routing_transparency_include_reason,
+                            routing_transparency_expose_header,
+                            routing_transparency_header_name: routing_transparency_header_name
+                                .clone(),
                             access_log,
                             backend_total_request_timeout,
                         },

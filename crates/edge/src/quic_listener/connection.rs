@@ -175,7 +175,9 @@ impl Http3Service {
             return Some(primary);
         }
 
-        if let Some(primary) = self.take_connection_by_peer(peer) {
+        if uses_peer_route_fallback(packet_type)
+            && let Some(primary) = self.take_connection_by_peer(peer)
+        {
             return Some(primary);
         }
 
@@ -255,7 +257,7 @@ impl Http3Service {
         }
 
         if has_token {
-            debug!("Received 0-RTT attempt, will negotiate fresh connection");
+            debug!("Received QUIC Initial with token; accepting fresh connection");
         }
 
         let mut scid_bytes = [0u8; DEFAULT_SCID_LEN_BYTES];
@@ -284,6 +286,7 @@ impl Http3Service {
             peer_address: peer,
             last_activity: Instant::now(),
             primary_scid: Arc::from(&scid_bytes[..]),
+            original_dcid: (packet_type == quiche::Type::Initial).then(|| Arc::from(dcid)),
             routing_scids: HashSet::from([Arc::from(&scid_bytes[..])]),
             packets_since_rotation: 0,
             last_scid_rotation: Instant::now(),
@@ -322,20 +325,18 @@ impl Http3Service {
         dcid: &[u8],
         peer: std::net::SocketAddr,
     ) -> Option<(crate::runtime::connection::quic::QuicConnection, Arc<[u8]>)> {
-        if dcid.len() <= MIN_SCID_LEN_BYTES {
-            return None;
-        }
-
         let primary = if let Some(primary) = self.cid_routes.get(dcid).cloned() {
-            Some(primary)
-        } else {
+            primary
+        } else if dcid.len() > MIN_SCID_LEN_BYTES {
             resolve_primary_from_radix_prefix(
                 dcid,
                 &self.connections,
                 &mut self.cid_routes,
                 &mut self.cid_radix,
-            )
-        }?;
+            )?
+        } else {
+            return None;
+        };
 
         debug!(
             "Found connection via SCID alias/prefix {} -> {}",
@@ -400,6 +401,12 @@ impl Http3Service {
             active_scids.insert(Arc::clone(&connection.primary_scid));
         }
 
+        add_early_data_dcid_route(
+            &mut active_scids,
+            connection.original_dcid.as_ref(),
+            connection.quic.is_established(),
+        );
+
         let active_source_id: Arc<[u8]> = Arc::from(connection.quic.source_id().as_ref());
         let primary = if active_scids.contains(&active_source_id) {
             active_source_id
@@ -448,6 +455,20 @@ impl Http3Service {
         self.metrics
             .ingress_observations()
             .set_active_connections(self.connections.len());
+    }
+}
+
+fn uses_peer_route_fallback(packet_type: quiche::Type) -> bool {
+    packet_type == quiche::Type::Short
+}
+
+fn add_early_data_dcid_route(
+    active_scids: &mut HashSet<Arc<[u8]>>,
+    original_dcid: Option<&Arc<[u8]>>,
+    handshake_complete: bool,
+) {
+    if !handshake_complete && let Some(original_dcid) = original_dcid {
+        active_scids.insert(Arc::clone(original_dcid));
     }
 }
 
@@ -534,4 +555,31 @@ where
         }
     }
     removed
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashSet, sync::Arc};
+
+    use super::{add_early_data_dcid_route, uses_peer_route_fallback};
+
+    #[test]
+    fn peer_route_fallback_only_applies_to_short_header_packets() {
+        assert!(uses_peer_route_fallback(quiche::Type::Short));
+        assert!(!uses_peer_route_fallback(quiche::Type::Initial));
+        assert!(!uses_peer_route_fallback(quiche::Type::ZeroRTT));
+    }
+
+    #[test]
+    fn original_dcid_is_routable_only_until_handshake_completes() {
+        let original_dcid: Arc<[u8]> = Arc::from([1, 2, 3, 4]);
+        let mut active_scids = HashSet::new();
+
+        add_early_data_dcid_route(&mut active_scids, Some(&original_dcid), false);
+        assert!(active_scids.contains(&original_dcid));
+
+        active_scids.clear();
+        add_early_data_dcid_route(&mut active_scids, Some(&original_dcid), true);
+        assert!(!active_scids.contains(&original_dcid));
+    }
 }

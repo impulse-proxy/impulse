@@ -226,7 +226,7 @@ upstream:
         64 * 1024 * 1024
     );
     assert!(cfg.performance.reuseport);
-    assert!(!cfg.performance.pin_workers);
+    assert!(!cfg.performance.pin_http3_workers);
     assert_eq!(cfg.performance.global_inflight_limit, 4096);
     assert_eq!(cfg.performance.per_upstream_inflight_limit, 1024);
     assert_eq!(cfg.performance.backend_timeout_ms, 2000);
@@ -780,6 +780,30 @@ fn rejects_invalid_performance_and_observability_values() {
     cfg.observability.routing.expose_header = true;
     cfg.observability.routing.header_name = "   ".to_string();
     assert!(validate(&cfg).is_err());
+
+    for header_name in [
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "host",
+        "upgrade",
+        "te",
+        "trailer",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "proxy-connection",
+        "http2-settings",
+    ] {
+        cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.observability.routing.expose_header = true;
+        cfg.observability.routing.header_name = header_name.to_string();
+        let err = validate(&cfg).expect_err("protected response header must be rejected");
+        assert!(
+            err.to_string().contains("framing or hop-by-hop header"),
+            "unexpected validation error for {header_name}: {err}"
+        );
+    }
 }
 
 #[test]
@@ -900,7 +924,7 @@ fn accepts_valid_metrics_and_performance_configuration() {
     cfg.performance.packet_shard_queue_capacity = 1024;
     cfg.performance.packet_shard_queue_max_bytes = 16 * 1024 * 1024;
     cfg.performance.reuseport = true;
-    cfg.performance.pin_workers = true;
+    cfg.performance.pin_http3_workers = true;
     cfg.performance.global_inflight_limit = 10_000;
     cfg.performance.per_upstream_inflight_limit = 2_000;
     cfg.performance.backend_connect_timeout_ms = 300;

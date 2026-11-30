@@ -98,7 +98,10 @@ pub(crate) fn main_entry() {
     }
 
     let control_plane_threads = runtime_config.performance.control_plane_threads.max(1);
-    RuntimeSupervisor::configure_async_runtime(control_plane_threads);
+    RuntimeSupervisor::configure_async_runtime(
+        control_plane_threads,
+        runtime_config.performance.pin_http3_workers,
+    );
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -146,9 +149,14 @@ async fn run(
         tracing_config.sample_ratio,
     );
 
-    let worker_count = runtime_config.performance.worker_threads.max(1);
     let shard_count = runtime_config.performance.packet_shards_per_worker.max(1);
-    let effective_worker_count = worker_count.saturating_mul(shard_count);
+    let effective_worker_count = runtime_config
+        .policies
+        .transport
+        .topology
+        .http3_worker_count()
+        .saturating_mul(shard_count)
+        .max(1);
     let supervisor = match RuntimeSupervisor::start(config_path, log_config, &runtime_config) {
         Ok(supervisor) => supervisor,
         Err(err) => {

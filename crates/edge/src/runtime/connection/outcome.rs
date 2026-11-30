@@ -431,6 +431,37 @@ pub(crate) fn observe_request_outcome(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn observe_route_decision(
+    enabled: bool,
+    request_id: impulse_contracts::RequestId,
+    upstream_name: Option<&str>,
+    route_path_len: Option<usize>,
+    route_host_specific: Option<bool>,
+    route_reason: Option<&crate::routing::decision::RouteDecisionReason>,
+    backend_lb: Option<&str>,
+    include_reason: bool,
+) {
+    if !enabled {
+        return;
+    }
+
+    let reason = if include_reason {
+        route_reason.map_or("-", |reason| reason.as_str())
+    } else {
+        "-"
+    };
+    info!(
+        "request_id={} route_upstream={} route_path_len={} route_host_specific={} route_reason={} lb={}",
+        request_id,
+        upstream_name.unwrap_or("-"),
+        route_path_len.unwrap_or_default(),
+        route_host_specific.unwrap_or(false),
+        reason,
+        backend_lb.unwrap_or("-")
+    );
+}
+
 fn observe_request_outcome_with_runtime_ids(
     metrics: &Metrics,
     runtime_ids: (

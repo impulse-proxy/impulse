@@ -1,7 +1,12 @@
 use std::time::Duration;
 
 use super::{RuntimeBackendDnsPolicy, config_invalid};
-use crate::{config::Performance, runtime::RuntimeConfigError};
+use crate::{
+    config::{
+        Listen, Performance, available_data_plane_cpus, available_data_plane_file_descriptors,
+    },
+    runtime::RuntimeConfigError,
+};
 
 fn require_nonzero_u64(name: &str, value: u64) -> Result<(), RuntimeConfigError> {
     if value == 0 {
@@ -29,12 +34,14 @@ const H2_MAX_WINDOW_BYTES: u32 = (1 << 31) - 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeTransportPolicy {
     pub worker_threads: usize,
+    pub worker_threads_explicit: bool,
+    pub topology: RuntimeDataPlaneTopology,
     pub control_plane_threads: usize,
     pub packet_shards_per_worker: usize,
     pub packet_shard_queue_capacity: usize,
     pub packet_shard_queue_max_bytes: usize,
     pub reuseport: bool,
-    pub pin_workers: bool,
+    pub pin_http3_workers: bool,
     pub udp_recv_buffer_bytes: usize,
     pub udp_send_buffer_bytes: usize,
     pub connection_rate_limit_enabled: bool,
@@ -52,6 +59,157 @@ pub struct RuntimeTransportPolicy {
     pub connection_limits: RuntimeConnectionLimits,
     pub backend_connections: RuntimeBackendConnectionPolicy,
     pub backend_dns: RuntimeBackendDnsPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeDataPlaneTopology {
+    pub cpu_capacity: usize,
+    pub listener_count: usize,
+    pub pingora_listener_groups: usize,
+    pub http3_listener_groups: usize,
+    pub configured_worker_threads: usize,
+    pub worker_threads_explicit: bool,
+    pub automatic_worker_budget: usize,
+    pub worker_budget: usize,
+    pub file_descriptor_worker_capacity: Option<usize>,
+    pub effective_worker_budget: usize,
+    pub listener_workers: Vec<RuntimeListenerWorkerAllocation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeListenerWorkerAllocation {
+    pub listener_index: usize,
+    pub pingora_workers: usize,
+    pub http3_workers: usize,
+    pub http3_worker_slot_base: usize,
+    pub pingora_worker_slot_base: usize,
+}
+
+impl RuntimeDataPlaneTopology {
+    pub fn pingora_worker_count(&self) -> usize {
+        self.listener_workers
+            .iter()
+            .map(|listener| listener.pingora_workers)
+            .sum()
+    }
+
+    pub fn http3_worker_count(&self) -> usize {
+        self.listener_workers
+            .iter()
+            .map(|listener| listener.http3_workers)
+            .sum()
+    }
+
+    fn calculate(
+        performance: &Performance,
+        listeners: &[Listen],
+    ) -> Result<Self, RuntimeConfigError> {
+        let cpu_capacity = available_data_plane_cpus();
+        let mut listener_workers = listeners
+            .iter()
+            .enumerate()
+            .map(|(listener_index, _)| RuntimeListenerWorkerAllocation {
+                listener_index,
+                pingora_workers: 0,
+                http3_workers: 0,
+                http3_worker_slot_base: 0,
+                pingora_worker_slot_base: 0,
+            })
+            .collect::<Vec<_>>();
+        let mut groups = Vec::new();
+        for (listener_index, listener) in listeners.iter().enumerate() {
+            if matches!(listener.protocol.as_str(), "http1" | "http2" | "http3") {
+                groups.push((listener_index, false));
+            }
+            if listener.protocol == "http3" {
+                groups.push((listener_index, true));
+            }
+        }
+        let pingora_listener_groups = groups.iter().filter(|(_, http3)| !http3).count();
+        let http3_listener_groups = groups.len() - pingora_listener_groups;
+        let worker_threads_explicit = performance.worker_threads_explicit;
+        let automatic_worker_budget = cpu_capacity;
+        let worker_budget = if worker_threads_explicit {
+            performance.worker_threads
+        } else {
+            automatic_worker_budget
+        };
+        if worker_threads_explicit && worker_budget < groups.len() {
+            return Err(config_invalid(format!(
+                "performance.worker_threads={} is below the minimum of {} required by configured listener/protocol groups",
+                worker_budget,
+                groups.len()
+            )));
+        }
+        // Reserve half the soft descriptor table for listener and connection
+        // descriptors; bound worker allocation with the other half.
+        let file_descriptor_worker_capacity =
+            available_data_plane_file_descriptors().map(|limit| limit / 2);
+        let resource_limited_worker_budget =
+            worker_budget.min(file_descriptor_worker_capacity.unwrap_or(usize::MAX));
+        if resource_limited_worker_budget < groups.len() {
+            let limit_description = if file_descriptor_worker_capacity
+                .is_some_and(|capacity| capacity < groups.len())
+            {
+                format!(
+                    "file descriptor limit allows {resource_limited_worker_budget} data-plane workers"
+                )
+            } else {
+                format!(
+                    "available CPU capacity allows {resource_limited_worker_budget} data-plane workers"
+                )
+            };
+            return Err(config_invalid(format!(
+                "{limit_description}, fewer than the {} configured listener/protocol groups",
+                groups.len()
+            )));
+        }
+        let effective_worker_budget = resource_limited_worker_budget;
+        if !groups.is_empty() {
+            let workers_per_group = effective_worker_budget / groups.len();
+            let extra_workers = effective_worker_budget % groups.len();
+            for (group_index, (listener_index, http3)) in groups.into_iter().enumerate() {
+                let workers = workers_per_group + usize::from(group_index < extra_workers);
+                let allocation = &mut listener_workers[listener_index];
+                if http3 {
+                    allocation.http3_workers = workers;
+                } else {
+                    allocation.pingora_workers = workers;
+                }
+            }
+        }
+
+        let packet_shards_per_worker = performance.packet_shards_per_worker.max(1);
+        let mut http3_worker_slot_base = 0usize;
+        for allocation in &mut listener_workers {
+            allocation.http3_worker_slot_base = http3_worker_slot_base;
+            http3_worker_slot_base = http3_worker_slot_base.saturating_add(
+                allocation
+                    .http3_workers
+                    .saturating_mul(packet_shards_per_worker),
+            );
+        }
+        let mut pingora_worker_slot_base = http3_worker_slot_base;
+        for allocation in &mut listener_workers {
+            allocation.pingora_worker_slot_base = pingora_worker_slot_base;
+            pingora_worker_slot_base =
+                pingora_worker_slot_base.saturating_add(allocation.pingora_workers);
+        }
+
+        Ok(Self {
+            cpu_capacity,
+            listener_count: listeners.len(),
+            pingora_listener_groups,
+            http3_listener_groups,
+            configured_worker_threads: performance.worker_threads,
+            worker_threads_explicit,
+            automatic_worker_budget,
+            worker_budget,
+            file_descriptor_worker_capacity,
+            effective_worker_budget,
+            listener_workers,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +232,10 @@ pub struct RuntimeBackendConnectionPolicy {
 }
 
 impl RuntimeTransportPolicy {
-    pub(crate) fn normalize(performance: &Performance) -> Result<Self, RuntimeConfigError> {
+    pub(crate) fn normalize(
+        performance: &Performance,
+        listeners: &[Listen],
+    ) -> Result<Self, RuntimeConfigError> {
         require_nonzero_usize("performance.worker_threads", performance.worker_threads)?;
         if performance.worker_threads > 1024 {
             return Err(config_invalid(format!(
@@ -234,12 +395,14 @@ impl RuntimeTransportPolicy {
 
         Ok(Self {
             worker_threads: performance.worker_threads,
+            worker_threads_explicit: performance.worker_threads_explicit,
+            topology: RuntimeDataPlaneTopology::calculate(performance, listeners)?,
             control_plane_threads: performance.control_plane_threads,
             packet_shards_per_worker: performance.packet_shards_per_worker,
             packet_shard_queue_capacity: performance.packet_shard_queue_capacity,
             packet_shard_queue_max_bytes: performance.packet_shard_queue_max_bytes,
             reuseport: performance.reuseport,
-            pin_workers: performance.pin_workers,
+            pin_http3_workers: performance.pin_http3_workers,
             udp_recv_buffer_bytes: performance.udp_recv_buffer_bytes,
             udp_send_buffer_bytes: performance.udp_send_buffer_bytes,
             connection_rate_limit_enabled: performance.connection_rate_limit_enabled,
@@ -294,13 +457,34 @@ mod tests {
         performance.packet_shards_per_worker = 2;
         performance.reuseport = true;
 
-        let policy =
-            RuntimeTransportPolicy::normalize(&performance).expect("normalization must succeed");
+        let policy = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect("normalization must succeed");
 
         assert_eq!(policy.worker_threads, 8);
         assert_eq!(policy.control_plane_threads, 3);
         assert_eq!(policy.packet_shards_per_worker, 2);
         assert!(policy.reuseport);
+    }
+
+    #[test]
+    fn topology_rejects_explicit_worker_budget_below_listener_group_minimum() {
+        let performance = Performance {
+            worker_threads: 1,
+            worker_threads_explicit: true,
+            ..Performance::default()
+        };
+        let listeners = [crate::config::Listen {
+            protocol: "http3".to_string(),
+            ..crate::config::Listen::default()
+        }];
+
+        let err = RuntimeDataPlaneTopology::calculate(&performance, &listeners)
+            .expect_err("one http3 listener requires Pingora and HTTP/3 workers");
+
+        assert_eq!(
+            err.to_string(),
+            "config_invalid: performance.worker_threads=1 is below the minimum of 2 required by configured listener/protocol groups"
+        );
     }
 
     #[test]
@@ -310,8 +494,8 @@ mod tests {
         performance.packet_shard_queue_capacity = 512;
         performance.packet_shard_queue_max_bytes = 2 * 1024 * 1024;
 
-        let policy =
-            RuntimeTransportPolicy::normalize(&performance).expect("normalization must succeed");
+        let policy = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect("normalization must succeed");
 
         assert_eq!(policy.packet_shards_per_worker, 4);
         assert_eq!(policy.packet_shard_queue_capacity, 512);
@@ -328,8 +512,8 @@ mod tests {
         performance.per_backend_inflight_limit = 32;
         performance.max_active_connections = 4096;
 
-        let policy =
-            RuntimeTransportPolicy::normalize(&performance).expect("normalization must succeed");
+        let policy = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect("normalization must succeed");
 
         assert_eq!(policy.connection_limits.global_inflight, 1000);
         assert_eq!(policy.connection_limits.per_upstream_inflight, 250);
@@ -344,8 +528,8 @@ mod tests {
         performance.udp_recv_buffer_bytes = 4 * 1024 * 1024;
         performance.udp_send_buffer_bytes = 2 * 1024 * 1024;
 
-        let policy =
-            RuntimeTransportPolicy::normalize(&performance).expect("normalization must succeed");
+        let policy = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect("normalization must succeed");
 
         assert_eq!(policy.udp_recv_buffer_bytes, 4 * 1024 * 1024);
         assert_eq!(policy.udp_send_buffer_bytes, 2 * 1024 * 1024);
@@ -362,8 +546,8 @@ mod tests {
         performance.backend_connect_timeout_ms = 600;
         performance.backend_timeout_ms = 2_500;
 
-        let policy =
-            RuntimeTransportPolicy::normalize(&performance).expect("normalization must succeed");
+        let policy = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect("normalization must succeed");
 
         assert_eq!(policy.backend_connections.max_inflight, 60);
         assert_eq!(policy.backend_connections.max_idle_per_backend, 11);
@@ -387,8 +571,8 @@ mod tests {
         performance.worker_threads = 2;
         performance.reuseport = false;
 
-        let err =
-            RuntimeTransportPolicy::normalize(&performance).expect_err("normalization must fail");
+        let err = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect_err("normalization must fail");
 
         assert_eq!(err.category(), "config_invalid");
         assert_eq!(
@@ -426,7 +610,7 @@ mod tests {
             let mut performance = valid_performance();
             mutate(&mut performance);
 
-            let err = RuntimeTransportPolicy::normalize(&performance).expect_err(expected);
+            let err = RuntimeTransportPolicy::normalize(&performance, &[]).expect_err(expected);
 
             assert_eq!(err.category(), "config_invalid");
             assert_eq!(err.to_string(), format!("config_invalid: {expected}"));
@@ -457,7 +641,7 @@ mod tests {
                 performance.reuseport = true;
             }
 
-            let err = RuntimeTransportPolicy::normalize(&performance).expect_err(expected);
+            let err = RuntimeTransportPolicy::normalize(&performance, &[]).expect_err(expected);
 
             assert_eq!(err.to_string(), expected);
         }
@@ -503,8 +687,8 @@ mod tests {
             ..Performance::default()
         };
 
-        let err =
-            RuntimeTransportPolicy::normalize(&performance).expect_err("normalization must fail");
+        let err = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect_err("normalization must fail");
 
         assert!(
             err.to_string().contains(
@@ -522,8 +706,8 @@ mod tests {
             ..Performance::default()
         };
 
-        let err =
-            RuntimeTransportPolicy::normalize(&performance).expect_err("normalization must fail");
+        let err = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect_err("normalization must fail");
 
         assert!(
             err.to_string().contains(
@@ -541,8 +725,8 @@ mod tests {
             ..Performance::default()
         };
 
-        let err =
-            RuntimeTransportPolicy::normalize(&performance).expect_err("normalization must fail");
+        let err = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect_err("normalization must fail");
 
         assert!(
             err.to_string().contains(
@@ -565,8 +749,8 @@ mod tests {
             ..Performance::default()
         };
 
-        let policy =
-            RuntimeTransportPolicy::normalize(&performance).expect("normalization must succeed");
+        let policy = RuntimeTransportPolicy::normalize(&performance, &[])
+            .expect("normalization must succeed");
 
         assert_eq!(policy.max_request_body_bytes, 16_384);
         assert_eq!(policy.request_buffer_global_cap_bytes, 20_000);

@@ -1,6 +1,6 @@
 use super::{orchestration_service::ForwardingOrchestrationService, *};
 use crate::runtime::connection::{
-    outcome::{BackendOutcomeTarget, RouteOutcomeTarget},
+    outcome::{BackendOutcomeTarget, RouteOutcomeTarget, observe_route_decision},
     request::RequestEnvelope,
     stream::{BackendFailureReason, RejectionReason, StreamPhase, TerminalReason},
 };
@@ -54,24 +54,16 @@ impl Http3Service {
             return;
         }
 
-        if req.routing_transparency_enabled {
-            let reason = if req.routing_transparency_include_reason {
-                req.route_reason
-                    .as_ref()
-                    .map_or("-", |reason| reason.as_str())
-            } else {
-                "-"
-            };
-            info!(
-                "request_id={} route_upstream={} route_path_len={} route_host_specific={} route_reason={} lb={}",
-                req.request_id,
-                req.upstream_name.as_deref().unwrap_or("-"),
-                req.route_path_len.unwrap_or_default(),
-                req.route_host_specific.unwrap_or(false),
-                reason,
-                req.backend_lb.as_deref().unwrap_or("-")
-            );
-        }
+        observe_route_decision(
+            req.routing_transparency_enabled,
+            req.request_id,
+            req.upstream_name.as_deref(),
+            req.route_path_len,
+            req.route_host_specific,
+            req.route_reason.as_ref(),
+            req.backend_lb.as_deref(),
+            req.routing_transparency_include_reason,
+        );
 
         if !should_log_access {
             return;

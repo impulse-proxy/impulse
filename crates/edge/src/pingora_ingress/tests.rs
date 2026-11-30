@@ -18,12 +18,15 @@ use impulse_config::{
 use impulse_pingora_ingress::ConnectionAdmission;
 use impulse_plugins::RouteExecutionClass;
 use pingora_core::{server::configuration::ServerConf, services::Service as PingoraService};
+use pingora_proxy::ProxyHttp;
 
 use super::{
-    PingoraListenerTask, PingoraRuntimeConnectionAdmission, pingora_ingress_services,
+    PingoraEdgeRequestService, PingoraListenerTask, PingoraRuntimeConnectionAdmission,
+    PingoraWorkerSlots, per_worker_keepalive_capacity, pingora_ingress_services,
     spawn_pingora_ingress_listener,
 };
 use crate::runtime::{bundle::RuntimeBundleHandle, listener::Http3Service};
+use impulse_pingora_ingress::PingoraDrainState;
 
 #[path = "../../tests/support/mod.rs"]
 mod support;
@@ -110,6 +113,30 @@ impl Drop for PingoraTestService {
     }
 }
 
+struct TestCertPair {
+    cert: String,
+    key: String,
+    _dir: tempfile::TempDir,
+}
+
+impl TestCertPair {
+    fn generate() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("self-signed cert");
+        let cert = dir.path().join("cert.pem");
+        let key = dir.path().join("key.pem");
+        std::fs::write(&cert, generated.serialize_pem().expect("serialize cert"))
+            .expect("write cert");
+        std::fs::write(&key, generated.serialize_private_key_pem()).expect("write key");
+        Self {
+            cert: cert.display().to_string(),
+            key: key.display().to_string(),
+            _dir: dir,
+        }
+    }
+}
+
 fn pingora_listener_runtime(config: Config) -> (Arc<RuntimeBundleHandle>, ListenerRuntimeConfig) {
     validate(&config).expect("validate Pingora listener config");
     let runtime_config = RuntimeConfig::from_config(&config).expect("build runtime config");
@@ -171,6 +198,16 @@ fn test_connection_filter(
             "{}:{}",
             listener.listen.listen.address, listener.listen.listen.port
         ),
+        pingora_worker_slots: Arc::new(PingoraWorkerSlots::new(
+            listener.pingora_worker_slot_base,
+            listener.pingora_worker_count,
+            runtime
+                .current()
+                .shared_state
+                .shared_services()
+                .metrics
+                .control_worker_slot(),
+        )),
     }
 }
 
@@ -202,6 +239,128 @@ fn pingora_connection_filter_matches_http3_global_and_per_source_admission() {
     assert!(test_runtime.block_on(global_filter.should_accept(None)));
     assert!(test_runtime.block_on(global_filter.should_accept(None)));
     assert!(!test_runtime.block_on(global_filter.should_accept(None)));
+}
+
+#[test]
+fn pingora_worker_threads_use_worker_metric_slots_without_control_fallback() {
+    let metrics = Arc::new(crate::Metrics::new(2, [String::from("route")]));
+    let slots = Arc::new(PingoraWorkerSlots::new(0, 2, metrics.control_worker_slot()));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("impulse-pingora-worker")
+        .build()
+        .expect("build Pingora worker runtime");
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+
+    let mut assigned_slots = runtime.block_on(async {
+        let first_slots = Arc::clone(&slots);
+        let first_metrics = Arc::clone(&metrics);
+        let first_barrier = Arc::clone(&barrier);
+        let first = tokio::spawn(async move {
+            first_barrier.wait();
+            first_slots.bind_current_thread(&first_metrics)
+        });
+        let second = tokio::spawn(async move {
+            barrier.wait();
+            slots.bind_current_thread(&metrics)
+        });
+        let (first, second) = tokio::join!(first, second);
+        [first.unwrap(), second.unwrap()]
+    });
+    assigned_slots.sort_unstable();
+
+    assert_eq!(assigned_slots, [0, 1]);
+}
+
+#[test]
+fn pingora_request_context_increments_total_request_metrics() {
+    let certs = TestCertPair::generate();
+    let config = support::base_quic_test_config(
+        9889,
+        &certs.cert,
+        &certs.key,
+        HashMap::from([(
+            "api".to_string(),
+            make_upstream(
+                "/",
+                vec![make_backend("backend-a", "127.0.0.1:9".to_string())],
+                None,
+                "round-robin",
+            ),
+        )]),
+    );
+    let (runtime, listener) = pingora_listener_runtime(config);
+    let metrics = Arc::clone(&runtime.current().shared_state.shared_services().metrics);
+    let service = PingoraEdgeRequestService {
+        runtime: runtime.as_ref().clone(),
+        drain: Arc::new(PingoraDrainState::default()),
+        pingora_worker_slots: Arc::new(PingoraWorkerSlots::new(
+            listener.pingora_worker_slot_base,
+            listener.pingora_worker_count,
+            metrics.control_worker_slot(),
+        )),
+    };
+
+    let context = service.new_ctx();
+    let rendered = metrics.render_prometheus();
+
+    assert!(rendered.contains("impulse_requests_total 1\n"));
+    assert!(rendered.contains(&format!(
+        "impulse_worker_requests_total{{worker=\"worker-0\",listener=\"listener-{}@{}:{}\",protocol=\"http1+http2\"}} 1\n",
+        listener.listen.index,
+        listener.listen.listen.address,
+        listener.listen.listen.port,
+    )));
+    drop(context);
+}
+
+#[test]
+fn worker_metric_protocol_labels_match_pingora_and_http3_workers() {
+    let certs = TestCertPair::generate();
+    let config = support::base_quic_test_config(
+        9889,
+        &certs.cert,
+        &certs.key,
+        HashMap::from([(
+            "api".to_string(),
+            make_upstream(
+                "/",
+                vec![make_backend("backend-a", "127.0.0.1:9".to_string())],
+                None,
+                "round-robin",
+            ),
+        )]),
+    );
+    let (runtime, listener) = pingora_listener_runtime(config);
+    let metrics = runtime
+        .current()
+        .shared_state
+        .shared_services()
+        .metrics
+        .render_prometheus();
+    let listener_identity = format!(
+        "listener-{}@{}:{}",
+        listener.listen.index, listener.listen.listen.address, listener.listen.listen.port
+    );
+
+    assert!(
+        metrics.contains(&format!(
+            "worker=\"worker-0\",listener=\"{listener_identity}\",protocol=\"http1+http2\""
+        )),
+        "Pingora worker identity has the wrong protocol: {metrics}"
+    );
+    assert!(
+        metrics.contains(&format!(
+            "worker=\"worker-0-shard-0\",listener=\"{listener_identity}\",protocol=\"http3\""
+        )),
+        "HTTP/3 worker identity has the wrong protocol: {metrics}"
+    );
+}
+
+#[test]
+fn pingora_keepalive_pool_keeps_one_slot_per_worker_when_capacity_is_small() {
+    assert_eq!(per_worker_keepalive_capacity(1, 2), 1);
+    assert_eq!(per_worker_keepalive_capacity(0, 2), 0);
 }
 
 #[test]
@@ -449,6 +608,97 @@ fn pingora_and_http3_share_request_contracts() {
             selected_response_headers: &[],
         },
     );
+}
+
+fn route_decision_header_values(enabled: bool, expose_header: bool) -> [Option<String>; 3] {
+    let mut harness = ProtocolParityHarness::new();
+    let backend_addr = harness.start_h1_backend(|_request| async move {
+        Ok::<_, std::convert::Infallible>(
+            hyper::Response::builder()
+                .status(http::StatusCode::OK)
+                .header("x-impulse-route-decision", "backend-spoof")
+                .body(http_body_util::Full::new(bytes::Bytes::from_static(
+                    b"ok\n",
+                )))
+                .expect("backend response"),
+        )
+    });
+    let upstream = make_upstream(
+        "/api",
+        vec![make_backend("backend-a", backend_addr.to_string())],
+        None,
+        "round-robin",
+    );
+    let mut config = harness.make_config(HashMap::from([("api".to_string(), upstream)]));
+    config.observability.routing.enabled = enabled;
+    config.observability.routing.expose_header = expose_header;
+    let mut pingora_config = config.clone();
+    pingora_config.listen.port = reserve_unused_listener_port();
+    let (_pingora, pingora_addr) =
+        PingoraTestService::start(pingora_config).expect("start Pingora ingress");
+    harness
+        .start_listener(config)
+        .expect("start HTTP/3 ingress");
+
+    let request = HttpRequestSpec {
+        method: "GET",
+        authority: "localhost",
+        path: "/api/item",
+        headers: &[],
+        body: None,
+        user_agent: "impulse-route-decision-header-test",
+    };
+    let h1 = run_http1_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/1 response")
+        .header("x-impulse-route-decision")
+        .map(str::to_owned);
+    let h2 = run_http2_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/2 response")
+        .header("x-impulse-route-decision")
+        .map(str::to_owned);
+    let h3 = harness
+        .run_quic(ParityRequestSpec {
+            method: request.method,
+            authority: request.authority,
+            path: request.path,
+            headers: request.headers,
+            body: request.body,
+            user_agent: request.user_agent,
+            selected_response_headers: &["x-impulse-route-decision"],
+        })
+        .expect("HTTP/3 response");
+    [
+        h1,
+        h2,
+        selected_header(&h3.response, "x-impulse-route-decision").map(str::to_owned),
+    ]
+}
+
+#[test]
+fn route_decision_header_is_protected_and_suppressed_across_protocols() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let exposed = route_decision_header_values(true, true);
+    assert!(exposed.iter().all(Option::is_some), "{exposed:?}");
+    assert!(
+        exposed
+            .iter()
+            .all(|value| value.as_deref() != Some("backend-spoof")),
+        "backend value overrode the route decision: {exposed:?}"
+    );
+    assert_eq!(exposed[0], exposed[1], "HTTP/1 and HTTP/2 differ");
+    assert_eq!(exposed[1], exposed[2], "HTTP/2 and HTTP/3 differ");
+
+    for (enabled, expose_header) in [(false, true), (true, false)] {
+        let suppressed = route_decision_header_values(enabled, expose_header);
+        assert_eq!(
+            suppressed,
+            [None, None, None],
+            "enabled={enabled}, expose_header={expose_header}"
+        );
+    }
 }
 
 #[test]

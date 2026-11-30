@@ -1,11 +1,16 @@
 use std::{net::UdpSocket, sync::atomic::Ordering, time::Instant};
 
-use log::{error, info, warn};
+use impulse_errors::ProxyError;
+use log::{debug, error, info, warn};
 
 use crate::{
     constants::MAX_DATAGRAM_SIZE_BYTES,
     runtime::{connection::quic::QuicConnection, listener::Http3Service},
 };
+
+fn is_runtime_listener_retirement(error: &ProxyError) -> bool {
+    matches!(error, ProxyError::Transport(message) if message.starts_with("runtime reload dropped listener '"))
+}
 
 impl Http3Service {
     pub fn start_draining(&mut self) {
@@ -79,10 +84,14 @@ impl Http3Service {
 
     fn sync_runtime_before_poll(&mut self) {
         if let Err(err) = self.sync_runtime_bundle_if_needed() {
-            error!(
-                "Failed to refresh runtime configuration for listener {}: {}",
-                self.listener_label, err
-            );
+            if is_runtime_listener_retirement(&err) {
+                debug!("Listener {} retired by runtime reload", self.listener_label);
+            } else {
+                error!(
+                    "Failed to refresh runtime configuration for listener {}: {}",
+                    self.listener_label, err
+                );
+            }
         }
     }
 
@@ -123,5 +132,22 @@ impl Http3Service {
     ) {
         let _ = connection.quic.close(true, 0x0, b"draining");
         Self::flush_send(socket, send_buf, connection);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use impulse_errors::ProxyError;
+
+    use super::is_runtime_listener_retirement;
+
+    #[test]
+    fn only_missing_listener_from_reload_is_a_retirement() {
+        assert!(is_runtime_listener_retirement(&ProxyError::Transport(
+            "runtime reload dropped listener '127.0.0.1:19895'".to_string()
+        )));
+        assert!(!is_runtime_listener_retirement(&ProxyError::Transport(
+            "failed to rebuild TLS settings".to_string()
+        )));
     }
 }

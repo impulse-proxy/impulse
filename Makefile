@@ -6,7 +6,7 @@ CA_CONF := $(CERTS_DIR)/ca.conf
 
 run:
 	make build
-	./target/release/impulse --config config/config.yaml
+	./target/release/impulse --config config/config.development.yaml
 
 build:
 	cargo build --release

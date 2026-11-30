@@ -105,7 +105,7 @@ impl RuntimeSwapHarness {
             control_api_initial_cert_pem,
             config_path: config_dir.path().join("impulse-runtime-swap.yaml"),
             config_dir,
-            listen_port: reserve_udp_port(),
+            listen_port: reserve_listen_port(&[metrics_port, control_api_port]),
             metrics_port,
             metrics_port_reservation: Some(metrics_port_reservation),
             control_api_port,
@@ -702,12 +702,20 @@ fn reserve_tcp_port() -> StdTcpListener {
     StdTcpListener::bind(("127.0.0.1", 0)).expect("reserve tcp port")
 }
 
-fn reserve_udp_port() -> u16 {
-    StdUdpSocket::bind(("127.0.0.1", 0))
-        .expect("reserve udp port")
-        .local_addr()
-        .expect("udp local addr")
-        .port()
+/// Picks a port that is free for both UDP (HTTP/3) and TCP (Pingora) and that differs from
+/// the already reserved operational ports, because config validation rejects equal numbers
+/// regardless of protocol.
+fn reserve_listen_port(reserved: &[u16]) -> u16 {
+    loop {
+        let port = StdUdpSocket::bind(("127.0.0.1", 0))
+            .expect("reserve udp port")
+            .local_addr()
+            .expect("udp local addr")
+            .port();
+        if !reserved.contains(&port) && StdTcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn add_pem_certs_to_root_store(roots: &mut RootCertStore, pem: &str) -> Result<(), String> {

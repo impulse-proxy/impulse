@@ -1,11 +1,12 @@
 version: 1
 
-# Hetzner benchmark profile (validated against host audit on 2026-05-30):
+# Hetzner benchmark configuration (validated against host audit on 2026-05-30):
 # - Intel Xeon E5-1620 v2
 # - 4 physical cores / 8 logical CPUs
 # - 32 GiB RAM
 #
-# This profile is tuned for benchmark/load-matrix runs on Hetzner.
+# This configuration is tuned for benchmark/load-matrix runs on Hetzner,
+# not a portable production preset.
 # It is safe for same-host or remote load generation.
 
 listen:
@@ -38,7 +39,7 @@ upstream:
         weight: 100
 
 upstream_tls:
-  # Upstream is http:// in this benchmark profile.
+  # Upstreams use cleartext HTTP in this benchmark configuration.
   verify_certificates: false
   strict_sni: false
   ca_file: null
@@ -62,7 +63,7 @@ performance:
   packet_shard_queue_max_bytes: 134217728
 
   reuseport: true
-  pin_workers: false
+  pin_http3_workers: false
 
   # Balanced defaults for 4 physical cores.
   global_inflight_limit: 4096
@@ -117,7 +118,6 @@ observability:
     ready_path: "/ready"
     runtime_path: "/admin/runtime"
     restart_path: "/admin/runtime/restart"
-    auth_token: "change-me"
     max_connections: 256
     connection_timeout_ms: 30000
   tracing:

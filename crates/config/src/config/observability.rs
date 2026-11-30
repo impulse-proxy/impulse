@@ -327,6 +327,25 @@ pub struct RoutingTransparency {
     pub header_name: String,
 }
 
+pub fn is_protected_routing_header_name(name: &str) -> bool {
+    [
+        "content-length",
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "host",
+        "http2-settings",
+    ]
+    .iter()
+    .any(|protected| name.eq_ignore_ascii_case(protected))
+}
+
 impl Default for RoutingTransparency {
     fn default() -> Self {
         Self {

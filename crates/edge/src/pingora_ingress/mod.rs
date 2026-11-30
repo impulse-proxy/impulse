@@ -1,7 +1,9 @@
 use std::{
     any::Any,
+    collections::HashMap,
     fmt,
     sync::{Arc, RwLock, atomic::Ordering},
+    thread::{self, ThreadId},
     time::{Duration, Instant},
 };
 
@@ -11,7 +13,10 @@ use impulse_bridge::response::{
     ResponseBodyMode, ResponseNormalizationProtocol, ResponseProtocolConstraints,
     normalize_response_trailers,
 };
-use impulse_config::{backend_endpoint::BackendEndpoint, runtime::ListenerRuntimeConfig};
+use impulse_config::{
+    backend_endpoint::BackendEndpoint, config::available_data_plane_file_descriptors,
+    runtime::ListenerRuntimeConfig,
+};
 use impulse_contracts::{
     AlternateBackendFailureReason, HealthFailureReason, IngressProtocol,
     PluginExecutionObservation, PluginExecutionOutcome, PluginHeaderMutation, PluginKind,
@@ -105,7 +110,8 @@ use crate::{
         },
         request_validation::validate_http_request_parts,
         response_processing::{
-            ResponseProcessingInput, ResponseProcessingResult, process_response,
+            ResponseProcessingInput, ResponseProcessingResult, RouteDecisionHeader,
+            apply_route_decision_header, process_response,
         },
         retry::RetryCoordinator,
     },
@@ -121,7 +127,8 @@ use crate::{
                 ClassifiedBackendFailureInput, RouteOutcomeTarget, observe_admission_outcome,
                 observe_backend_response_status_and_log,
                 observe_classified_backend_failure_and_log, observe_proxy_error_outcome,
-                observe_status_outcome, publish_passive_readiness_transition,
+                observe_route_decision, observe_status_outcome,
+                publish_passive_readiness_transition,
             },
         },
         listener::Http3Service,
@@ -161,6 +168,7 @@ pub(crate) struct PingoraEdgeRequestState {
     retry_transport_identity: Option<BackendEndpoint>,
     plugin_execution: AsyncRequestPluginExecutionGuard,
     drain: Arc<PingoraDrainState>,
+    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +179,11 @@ struct PingoraTunnelState {
 pub(crate) type PingoraRequestContext = IngressRequestContext<PingoraEdgeRequestState>;
 
 impl PingoraEdgeRequestState {
+    fn worker_slot(&self) -> usize {
+        self.pingora_worker_slots
+            .bind_current_thread(&self.runtime.shared_state.shared_services().metrics)
+    }
+
     fn tunnel_response_established(&self, method: &str, status: http::StatusCode) -> bool {
         self.tunnel
             .is_some_and(|tunnel| tunnel_response_established(tunnel.mode, method, status))
@@ -220,6 +233,7 @@ impl Drop for PingoraSelectedBackend {
 pub(crate) struct PingoraEdgeRequestService {
     runtime: RuntimeBundleHandle,
     drain: Arc<PingoraDrainState>,
+    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 impl PingoraEdgeRequestService {
@@ -267,12 +281,7 @@ impl PingoraEdgeRequestService {
             Some(PluginRequestView {
                 request_id: ctx.request_id,
                 generation: plugin_plan.generation(),
-                worker_slot: ctx
-                    .runtime
-                    .shared_state
-                    .shared_services()
-                    .metrics
-                    .current_worker_slot(),
+                worker_slot: ctx.worker_slot(),
                 runtime_route_id: route.route_id,
                 route_id: Some(route.upstream_name.as_ref()),
                 upstream_name: route.upstream_name.as_ref(),
@@ -414,12 +423,7 @@ impl PingoraEdgeRequestService {
                     SelectionScope {
                         generation: ctx.runtime.generation,
                         begin_request: true,
-                        worker_slot: ctx
-                            .runtime
-                            .shared_state
-                            .shared_services()
-                            .metrics
-                            .current_worker_slot(),
+                        worker_slot: ctx.worker_slot(),
                     },
                     ctx.runtime.shared_state.shared_services().metrics.as_ref(),
                 )
@@ -454,11 +458,59 @@ pub(crate) struct PingoraConnectionLimitedApp {
     runtime: RuntimeBundleHandle,
     listener_label: String,
     drain: Arc<PingoraDrainState>,
+    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 pub(crate) struct PingoraRuntimeConnectionAdmission {
     runtime: RuntimeBundleHandle,
     listener_label: String,
+    pingora_worker_slots: Arc<PingoraWorkerSlots>,
+}
+
+struct PingoraWorkerSlots {
+    base: usize,
+    count: usize,
+    control_slot: usize,
+    next: std::sync::atomic::AtomicUsize,
+    by_thread: RwLock<HashMap<ThreadId, usize>>,
+}
+
+impl PingoraWorkerSlots {
+    fn new(base: usize, count: usize, control_slot: usize) -> Self {
+        Self {
+            base,
+            count,
+            control_slot,
+            next: std::sync::atomic::AtomicUsize::new(0),
+            by_thread: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn bind_current_thread(&self, metrics: &crate::Metrics) -> usize {
+        let thread_id = thread::current().id();
+        let bound = self
+            .by_thread
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&thread_id)
+            .copied();
+        let slot = bound.unwrap_or_else(|| {
+            let mut by_thread = self
+                .by_thread
+                .write()
+                .unwrap_or_else(|error| error.into_inner());
+            *by_thread.entry(thread_id).or_insert_with(|| {
+                let offset = self.next.fetch_add(1, Ordering::Relaxed);
+                if offset < self.count {
+                    self.base + offset
+                } else {
+                    self.control_slot
+                }
+            })
+        });
+        metrics.bind_worker_slot(slot);
+        slot
+    }
 }
 
 impl std::fmt::Debug for PingoraRuntimeConnectionAdmission {
@@ -474,6 +526,7 @@ impl ConnectionAdmission for PingoraRuntimeConnectionAdmission {
     async fn should_accept(&self, addr: Option<&std::net::SocketAddr>) -> bool {
         let current = self.runtime.current();
         let metrics = &current.shared_state.shared_services().metrics;
+        let worker_slot = self.pingora_worker_slots.bind_current_thread(metrics);
         if current
             .listener_runtime_config(&self.listener_label)
             .is_none()
@@ -491,7 +544,7 @@ impl ConnectionAdmission for PingoraRuntimeConnectionAdmission {
             current.generation,
             &self.listener_label,
             addr.copied(),
-            metrics.current_worker_slot(),
+            worker_slot,
             metrics,
         )
         .is_ok();
@@ -512,8 +565,9 @@ impl ServerApp for PingoraConnectionLimitedApp {
         shutdown: &ShutdownWatch,
     ) -> Option<Stream> {
         let current = self.runtime.current();
-        let listener = current.listener_runtime_config(&self.listener_label)?;
         let metrics = Arc::clone(&current.shared_state.shared_services().metrics);
+        self.pingora_worker_slots.bind_current_thread(&metrics);
+        let listener = current.listener_runtime_config(&self.listener_label)?;
         let permit = self.drain.try_acquire_connection(
             listener
                 .policies
@@ -567,26 +621,6 @@ impl ResolvesServerCert for RotatingServerCertResolver {
     }
 }
 
-#[cfg(unix)]
-fn file_descriptor_limit() -> Option<usize> {
-    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-    // SAFETY: `getrlimit` initializes the provided `rlimit` on success.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: the successful call above initialized `limit`.
-    let limit = unsafe { limit.assume_init() }.rlim_cur;
-    if limit == libc::RLIM_INFINITY {
-        return None;
-    }
-    usize::try_from(limit).ok()
-}
-
-#[cfg(not(unix))]
-fn file_descriptor_limit() -> Option<usize> {
-    None
-}
-
 pub fn spawn_pingora_ingress_listener(
     runtime: Arc<RuntimeBundleHandle>,
     listener: ListenerRuntimeConfig,
@@ -595,7 +629,12 @@ pub fn spawn_pingora_ingress_listener(
         "{}:{}",
         listener.listen.listen.address, listener.listen.listen.port
     );
-    let worker_count = listener.policies.transport.worker_threads.max(1);
+    let worker_count = listener.pingora_worker_count;
+    if worker_count == 0 {
+        return Err(format!(
+            "Pingora listener {address} has no allocated workers"
+        ));
+    }
     let socket_shards = if listener.performance.reuseport {
         worker_count
     } else {
@@ -615,22 +654,65 @@ pub fn spawn_pingora_ingress_listener(
         .backend_connections
         .max_idle_per_backend
         .saturating_mul(backend_count);
-    let descriptor_idle_capacity = file_descriptor_limit()
-        .map(|limit| limit / 2 / current.runtime_config.listeners.len().max(1))
-        .unwrap_or(usize::MAX)
-        .max(1);
-    let total_idle_capacity = configured_idle_capacity.min(descriptor_idle_capacity);
+    let topology = &current.runtime_config.policies.transport.topology;
+    let total_pingora_workers = topology.pingora_worker_count();
+    if total_pingora_workers == 0 {
+        return Err("runtime topology has no allocated Pingora workers".to_string());
+    }
+    let configured_total_idle_capacity =
+        configured_idle_capacity.saturating_mul(topology.pingora_listener_groups);
+    let descriptor_idle_capacity = available_data_plane_file_descriptors()
+        .map(|limit| limit / 2)
+        .unwrap_or(usize::MAX);
+    let fd_limited_idle_capacity = configured_total_idle_capacity.min(descriptor_idle_capacity);
     let per_worker_idle_capacity =
-        total_idle_capacity / worker_count + usize::from(total_idle_capacity % worker_count != 0);
+        per_worker_keepalive_capacity(fd_limited_idle_capacity, total_pingora_workers);
+    let total_idle_capacity = per_worker_idle_capacity * total_pingora_workers;
+    let first_pingora_listener = topology
+        .listener_workers
+        .iter()
+        .find(|allocation| allocation.pingora_workers > 0)
+        .is_some_and(|allocation| allocation.listener_index == listener.listen.index);
+    if first_pingora_listener {
+        log::info!(
+            "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={} per_worker_capacity={}",
+            total_pingora_workers,
+            configured_total_idle_capacity,
+            fd_limited_idle_capacity,
+            total_idle_capacity,
+            per_worker_idle_capacity,
+        );
+    }
+    log::info!(
+        "Pingora keepalive capacity scope=listener listener={} listener_workers={} total_capacity={} per_worker_capacity={}",
+        address,
+        worker_count,
+        per_worker_idle_capacity * worker_count,
+        per_worker_idle_capacity,
+    );
     let configuration = Arc::new(ServerConf {
         threads: worker_count,
-        upstream_keepalive_pool_size: per_worker_idle_capacity.max(1),
+        upstream_keepalive_pool_size: per_worker_idle_capacity,
         ..ServerConf::default()
     });
     let (service, drain) =
         pingora_ingress_service_for_listener(&configuration, runtime.as_ref().clone(), listener)
             .map_err(|error| format!("Failed to create Pingora listener {address}: {error}"))?;
-    Ok(spawn_listener(address, service, drain, socket_shards))
+    Ok(spawn_listener(
+        address,
+        service,
+        drain,
+        worker_count,
+        socket_shards,
+    ))
+}
+
+fn per_worker_keepalive_capacity(fd_limited_capacity: usize, total_workers: usize) -> usize {
+    if fd_limited_capacity == 0 {
+        0
+    } else {
+        (fd_limited_capacity / total_workers.max(1)).max(1)
+    }
 }
 
 #[cfg(test)]
@@ -666,9 +748,19 @@ fn pingora_ingress_service_for_listener(
     );
     let current = runtime.current();
     let tls_store = Arc::clone(&current.shared_state.shared_services().listener_tls_store);
+    let pingora_worker_slots = Arc::new(PingoraWorkerSlots::new(
+        listener.pingora_worker_slot_base,
+        listener.pingora_worker_count,
+        current
+            .shared_state
+            .shared_services()
+            .metrics
+            .control_worker_slot(),
+    ));
     let connection_admission = Arc::new(PingoraRuntimeConnectionAdmission {
         runtime: runtime.clone(),
         listener_label: listener_label.clone(),
+        pingora_worker_slots: Arc::clone(&pingora_worker_slots),
     });
     let tls_state = Http3Service::build_listener_tls_reload_state(&listener).map_err(|error| {
         Error::because(
@@ -717,6 +809,7 @@ fn pingora_ingress_service_for_listener(
         PingoraEdgeRequestService {
             runtime: runtime.clone(),
             drain: Arc::clone(&drain),
+            pingora_worker_slots: Arc::clone(&pingora_worker_slots),
         },
     );
     configure_tunnel_proxy(&mut proxy);
@@ -726,6 +819,7 @@ fn pingora_ingress_service_for_listener(
             runtime,
             listener_label: listener_label.clone(),
             drain: Arc::clone(&drain),
+            pingora_worker_slots,
         },
         listener_config,
         connection_admission,
@@ -740,6 +834,9 @@ impl ProxyHttp for PingoraEdgeRequestService {
     fn new_ctx(&self) -> Self::CTX {
         self.drain.request_started();
         let runtime = self.runtime.current();
+        let metrics = &runtime.shared_state.shared_services().metrics;
+        self.pingora_worker_slots.bind_current_thread(metrics);
+        metrics.request_observations().inc_total();
         IngressRequestContext::new(
             PingoraEdgeRequestState {
                 runtime,
@@ -759,6 +856,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 retry_transport_identity: None,
                 plugin_execution: AsyncRequestPluginExecutionGuard::default(),
                 drain: Arc::clone(&self.drain),
+                pingora_worker_slots: Arc::clone(&self.pingora_worker_slots),
             },
             REQUEST_ID_COUNTER.fetch_add(1, Ordering::Relaxed),
         )
@@ -1249,12 +1347,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             plugin_request: PluginRequestView {
                 request_id: ctx.request_id,
                 generation: plugin_plan.generation(),
-                worker_slot: ctx
-                    .runtime
-                    .shared_state
-                    .shared_services()
-                    .metrics
-                    .current_worker_slot(),
+                worker_slot: ctx.worker_slot(),
                 runtime_route_id: route.route_id,
                 route_id: Some(route.upstream_name.as_ref()),
                 upstream_name: route.upstream_name.as_ref(),
@@ -1760,6 +1853,29 @@ impl ProxyHttp for PingoraEdgeRequestService {
             return Error::e_explain(HTTPStatus(503), "upstream response body too large");
         }
 
+        let routing = &ctx.runtime.runtime_config.observability.routing;
+        let route = ctx.route.as_ref();
+        let load_balancer = route.and_then(|route| {
+            ctx.runtime
+                .runtime_config
+                .upstreams
+                .get(route.upstream_name.as_ref())
+                .map(|upstream| upstream.load_balancing.strategy.canonical_name())
+        });
+        apply_route_decision_header(
+            &mut processed.headers,
+            RouteDecisionHeader {
+                enabled: routing.enabled,
+                expose_header: routing.expose_header,
+                header_name: &routing.header_name,
+                include_reason: routing.include_reason,
+                upstream_name: route.map(|route| route.upstream_name.as_ref()),
+                route_path_len: route.map(|route| route.matched_path_len),
+                route_host_specific: route.map(|route| route.host_specific),
+                route_reason: route.map(|route| &route.reason),
+                backend_lb: load_balancer,
+            },
+        );
         apply_normalized_response_headers(upstream_response, &processed.headers)?;
         ctx.response_body_bytes_received = 0;
         ctx.response_body_started_at = Some(now);
@@ -2064,6 +2180,26 @@ impl ProxyHttp for PingoraEdgeRequestService {
             }
         }
 
+        let routing_transparency = &ctx.runtime.runtime_config.observability.routing;
+        if let Some(route) = ctx.route.as_ref() {
+            let load_balancer = ctx
+                .runtime
+                .runtime_config
+                .upstreams
+                .get(route.upstream_name.as_ref())
+                .map(|upstream| upstream.load_balancing.strategy.canonical_name());
+            observe_route_decision(
+                routing_transparency.enabled,
+                ctx.request_id,
+                Some(route.upstream_name.as_ref()),
+                Some(route.matched_path_len),
+                Some(route.host_specific),
+                Some(&route.reason),
+                load_balancer,
+                routing_transparency.include_reason,
+            );
+        }
+
         if should_log_access {
             log::info!(
                 "request_id={} method={} path={} status={} backend={} upstream={} latency_ms={} retries={} error={}",
@@ -2160,7 +2296,7 @@ fn handle_pingora_proxy_failure(
             &[selected.id],
             false,
         )
-        .with_worker_slot(metrics.current_worker_slot()),
+        .with_worker_slot(ctx.worker_slot()),
         metrics,
     );
     let (retry_backend, retry_transport_identity, alternate_failure) = match selection {

@@ -241,6 +241,7 @@ pub fn spawn_listener<A>(
     address: String,
     mut service: Service<A>,
     drain: Arc<PingoraDrainState>,
+    worker_threads: usize,
     socket_shards: usize,
 ) -> PingoraListenerTask
 where
@@ -251,19 +252,28 @@ where
     let listen_fds: ListenFds = Arc::new(Fds::new().into());
     #[cfg(unix)]
     let service_listen_fds = Arc::clone(&listen_fds);
-    let task = tokio::spawn(async move {
-        #[cfg(unix)]
-        service
-            .start_service(
-                Some(service_listen_fds),
-                shutdown_watch,
-                socket_shards.max(1),
-            )
-            .await;
-        #[cfg(not(unix))]
-        service
-            .start_service(shutdown_watch, socket_shards.max(1))
-            .await;
+    let task = tokio::task::spawn_blocking(move || {
+        let runtime = match pingora_worker_runtime(worker_threads) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("failed to build Pingora worker runtime: {error}");
+                return;
+            }
+        };
+        runtime.block_on(async move {
+            #[cfg(unix)]
+            service
+                .start_service(
+                    Some(service_listen_fds),
+                    shutdown_watch,
+                    socket_shards.max(1),
+                )
+                .await;
+            #[cfg(not(unix))]
+            service
+                .start_service(shutdown_watch, socket_shards.max(1))
+                .await;
+        });
     });
     PingoraListenerTask {
         address,
@@ -273,5 +283,43 @@ where
         task: Some(task),
         drain,
         forced_drained: false,
+    }
+}
+
+fn pingora_worker_runtime(worker_threads: usize) -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(worker_threads.max(1))
+        .thread_name("impulse-pingora-worker")
+        .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, thread};
+
+    use super::pingora_worker_runtime;
+
+    #[test]
+    fn pingora_runtime_uses_the_configured_worker_count() {
+        let runtime = pingora_worker_runtime(2).expect("build Pingora runtime");
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+
+        let names = runtime.block_on(async {
+            let first_barrier = Arc::clone(&barrier);
+            let first = tokio::spawn(async move {
+                first_barrier.wait();
+                thread::current().name().unwrap_or_default().to_string()
+            });
+            let second = tokio::spawn(async move {
+                barrier.wait();
+                thread::current().name().unwrap_or_default().to_string()
+            });
+            let (first, second) = tokio::join!(first, second);
+            [first.unwrap(), second.unwrap()]
+        });
+
+        assert_eq!(names.len(), 2);
+        assert!(names.iter().all(|name| name == "impulse-pingora-worker"));
     }
 }

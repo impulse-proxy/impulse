@@ -54,9 +54,8 @@ observability:
   control_api:
     # Disabled by default: the control API exposes runtime mutation and restart,
     # so it must not come up on a fresh install with a placeholder credential.
-    # To enable it, set a real token below (openssl rand -hex 32) and flip
-    # enabled to true. Prefer auth.bearer_tokens over the legacy auth_token
-    # field — the latter maps to a single admin-scoped identity with no RBAC.
+    # To enable it, create a secret file with `openssl rand -hex 32` and flip
+    # enabled to true. Prefer role-scoped auth.bearer_tokens over legacy auth_token.
     enabled: false
     required: false
     address: "127.0.0.1"
@@ -65,7 +64,8 @@ observability:
     ready_path: "/ready"
     # auth:
     #   bearer_tokens:
-    #     - token: "GENERATE-ME"
+    #     - token_ref:
+    #         ref: "file:///etc/impulse/secrets/control-api/admin-token"
     #       role: admin
     #       actor_id: "platform-admin"
     # ip_allowlist:

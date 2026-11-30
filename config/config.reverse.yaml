@@ -84,7 +84,7 @@ performance:
     packet_shard_queue_capacity: 4096
     packet_shard_queue_max_bytes: 67108864
     reuseport: true
-    pin_workers: false
+    pin_http3_workers: false
     global_inflight_limit: 8192
     per_upstream_inflight_limit: 2048
     per_backend_inflight_limit: 128
@@ -132,7 +132,13 @@ observability:
         ready_path: "/ready"
         runtime_path: "/admin/runtime"
         restart_path: "/admin/runtime/restart"
-        auth_token: "replace-with-a-strong-random-token"
+        auth:
+            # Create this file with a unique secret before starting the control API.
+            bearer_tokens:
+                - token_ref:
+                    ref: "file:///etc/impulse/secrets/control-api/admin-token"
+                  role: admin
+                  actor_id: platform-admin
         max_connections: 256
         connection_timeout_ms: 30000
     tracing:

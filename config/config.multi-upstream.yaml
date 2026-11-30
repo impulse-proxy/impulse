@@ -208,7 +208,7 @@ performance:
 # ---------------------------------------------------------------------------
 # observability — metrics scrape endpoint and control API
 # Both bind only on loopback; expose via an authenticated sidecar if remote access
-# is needed. auth_token for the control API should be a 256-bit random value.
+# is needed. Role-scoped bearer credentials are loaded from the secrets provider.
 # ---------------------------------------------------------------------------
 observability:
   metrics:
@@ -229,9 +229,12 @@ observability:
     ready_path: "/ready"
     runtime_path: "/admin/runtime"
     restart_path: "/admin/runtime/restart"
-    # Generate with: openssl rand -hex 32
-    # Store in a secrets manager and inject via environment substitution or a mounted secret.
-    auth_token: "change-me-use-openssl-rand-hex-32"
+    auth:
+      bearer_tokens:
+        - token_ref:
+            ref: "file://control-api/admin-token"
+          role: admin
+          actor_id: platform-admin
     max_connections: 256
     connection_timeout_ms: 30000
 

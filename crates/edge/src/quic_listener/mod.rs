@@ -451,6 +451,13 @@ impl Http3Service {
                     .observability
                     .routing
                     .include_reason,
+                routing_transparency_expose_header: self.config.observability.routing.expose_header,
+                routing_transparency_header_name: self
+                    .config
+                    .observability
+                    .routing
+                    .header_name
+                    .clone(),
                 access_log,
                 backend_total_request_timeout: self.backend_total_request_timeout,
             },
