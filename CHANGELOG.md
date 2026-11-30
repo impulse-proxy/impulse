@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-11-30
+
+### Added
+
+- HTTP/3 early data is enforced end to end. With `resilience.protocol.allow_0rtt: true`, requests that arrive in early data are admitted only for the methods in `early_data_safe_methods` (uppercase `GET` and `HEAD` only) and answered `425 Too Early` otherwise. `impulse_early_data_accepted` and `impulse_early_data_rejected` count the decisions.
+- The route decision header (`observability.routing.expose_header` and `header_name`) and the route decision log line are produced the same way on HTTP/1.1, HTTP/2 and HTTP/3, including the load balancer name. A same-named header from the upstream is replaced.
+- Startup logs report the effective data-plane topology and the effective Pingora keep-alive pool capacity, globally and per listener.
+
+### Changed
+
+- **`performance.worker_threads` is now one global budget** shared by all listener groups instead of a per-listener count. Each listener has a Pingora group (HTTP/1.1 and HTTP/2) and, for `protocol: http3`, an HTTP/3 group. When `worker_threads` is not set, the budget follows the available CPUs, capped by the file descriptor limit.
+- Pingora listeners run on dedicated worker runtimes sized from that budget, so HTTP/1.1 and HTTP/2 traffic is no longer served by the control-plane threads.
+- The Pingora upstream keep-alive pool is sized from one global capacity (the configured `h2_pool_max_idle_per_backend`, limited to half of the soft file descriptor limit) and divided across all Pingora workers, with at least one slot per worker.
+- CPU pinning covers HTTP/3 workers only and assigns cores by global worker slot, so listeners no longer collide on the same cores. With `packet_shards_per_worker` above 1 the dispatcher and shard threads are pinned too, while the fallback runtime keeps full CPU affinity. Pingora workers are no longer pinned.
+- `performance.pin_workers` is renamed `performance.pin_http3_workers`. The old name still loads.
+- `impulse_worker_*` metrics now carry `worker`, `listener` and `protocol` labels (`http3` or `http1+http2`), and Pingora workers get their own series. Requests no longer pile up on the `control` series.
+- `impulse_requests_total` now counts HTTP/1.1 and HTTP/2 requests as well as HTTP/3.
+- Configuration with only `listeners:` no longer needs the legacy `listen` block.
+- Control API files that hold bearer tokens (`file://` secrets) have trailing whitespace and newlines trimmed, so `openssl rand -hex 32 > file` works.
+- The deprecated YAML parser was replaced and its error reporting restored: type errors name the value and expected type, unknown fields list the valid ones, and errors carry line and column.
+- Pingora was updated to 0.9.1. The shipped sample and development configs, the README and the control API examples were modernized, and `make run` uses `config/config.development.yaml`.
+- A listener retired by a reload replacement is logged at debug level instead of as an error. Unexpected refresh failures still log as errors.
+
+### Fixed
+
+- `observability.routing.header_name` can no longer be a framing or hop-by-hop header (`content-length`, `transfer-encoding`, `connection`, `host`, `upgrade`, `te`, `trailer` and similar). Before, `content-length` overwrote the real length and broke HTTP/1.1 and HTTP/2 responses. Such a value is now rejected at load and skipped when applying the header.
+- HTTP/3 0-RTT packets are routed to their connection by the client's original destination connection ID. They used to be dropped, so early data never took effect.
+- A `worker_threads` value smaller than the number of listener/protocol groups now fails with a message that names `performance.worker_threads` and the required minimum, not a misleading file descriptor error. The shipped development and Docker configs use 2.
+- The Pingora keep-alive pool no longer rounds down to zero per worker.
+- The HTTP/3 fallback runtime no longer inherits the CPU affinity of the pinned worker that created it.
+- HTTP/3 worker identities no longer collide, and packet workers are accounted for in the topology.
+- Policy headers are derived from the sanitized request, and passive backend health recovers again after failures.
+- New HTTP/3 connections no longer reuse a stale peer route, which removes occasional failures under parallel load.
+- `h3_client` submits requests before waiting for packets, so `--requests N` completes all requests, and it no longer fails on a zero socket timeout.
+- A failure to build a Pingora worker runtime is reported instead of panicking.
+- The validation success log no longer ends with a literal `\n`.
+
+### Compatibility
+
+- **Check `performance.worker_threads`.** It is now a global budget and must be at least the number of listener/protocol groups; an `http3` listener counts as two. Smaller explicit values fail at startup. Leave it unset for the automatic budget.
+- **Update dashboards and alerts that use `impulse_worker_*` series.** Queries that match or aggregate only by `worker` now see additional `listener` and `protocol` labels, and the Pingora workers appear as new series.
+- **`allow_0rtt: true` now processes early data.** Methods outside `early_data_safe_methods` receive `425` while the connection is in early data. Clients that cannot retry should not rely on it for unsafe methods.
+- Configurations that set `observability.routing.header_name` to a framing or hop-by-hop header are now rejected.
+- `pin_workers` keeps working as an alias for `pin_http3_workers`. No other configuration key was removed or renamed.
+
 ## [0.7.6] - 2026-11-28
 
 ### Changed
