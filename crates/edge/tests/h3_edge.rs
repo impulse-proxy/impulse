@@ -840,3 +840,7 @@ fn stress_close_gracefully(socket: &UdpSocket, conn: &mut quiche::Connection) {
 
 #[path = "h3_edge/lifecycle.rs"]
 mod lifecycle;
+
+#[cfg(feature = "quota")]
+#[path = "h3_edge/quota.rs"]
+mod quota;

@@ -2340,6 +2340,84 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
             .is_err()
     );
 }
+
+#[cfg(feature = "quota")]
+#[test]
+fn abort_stream_waiting_for_quota_cancels_task_and_releases_capacity() {
+    let metrics = crate::Metrics::default();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let capacity = Arc::new(Semaphore::new(1));
+    let task_permit = Arc::clone(&capacity)
+        .try_acquire_owned()
+        .expect("policy task permit");
+    let (started_tx, started_rx) = oneshot::channel();
+    let task = runtime.spawn(async move {
+        let _task_permit = task_permit;
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    runtime.block_on(started_rx).expect("policy task started");
+
+    let (quota_tx, quota_rx) =
+        oneshot::channel::<Option<crate::edge_core::request_execution::QuotaRejectedDecision>>();
+    let start = Instant::now();
+    let mut req = make_dispatch_ready_envelope(start, "GET", true);
+    req.transition_dispatch_ready_to_awaiting_quota(
+        quota_rx,
+        task.abort_handle(),
+        start,
+        start + Duration::from_secs(1),
+    )
+    .expect("dispatch ready to awaiting quota");
+
+    terminalize_stream(
+        &mut req,
+        TerminalReason::Cancelled(CancellationReason::ClientReset),
+        &metrics,
+    );
+
+    let join_error = runtime
+        .block_on(task)
+        .expect_err("cancelled quota task should stop");
+    assert!(join_error.is_cancelled());
+    assert_eq!(capacity.available_permits(), 1);
+    assert!(quota_tx.send(None).is_err());
+}
+
+#[cfg(feature = "quota")]
+#[test]
+fn awaiting_quota_deadline_is_reported_as_quota_timeout() {
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(1);
+    let (_quota_tx, quota_rx) =
+        oneshot::channel::<Option<crate::edge_core::request_execution::QuotaRejectedDecision>>();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let quota_task = runtime.spawn(std::future::pending::<()>());
+    let mut req = make_dispatch_ready_envelope(start, "GET", true);
+    req.transition_dispatch_ready_to_awaiting_quota(
+        quota_rx,
+        quota_task.abort_handle(),
+        start,
+        deadline,
+    )
+    .expect("dispatch ready to awaiting quota");
+
+    assert!(matches!(
+        req.poll_awaiting_quota_non_blocking(deadline),
+        Some((_, Err(impulse_errors::ProxyError::Timeout)))
+    ));
+    assert_eq!(req.total_request_timeout_reason(), TimeoutReason::Quota);
+    terminalize_stream(
+        &mut req,
+        TerminalReason::TimedOut(TimeoutReason::Quota),
+        &crate::Metrics::default(),
+    );
+    let join_error = runtime
+        .block_on(quota_task)
+        .expect_err("quota timeout should cancel task");
+    assert!(join_error.is_cancelled());
+}
+
 /// Path A (variant): client reset while awaiting upstream response.
 /// Dropping upstream_result_rx cancels the oneshot — the upstream task's
 /// send will return Err and it will exit.

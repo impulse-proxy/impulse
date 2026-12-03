@@ -229,3 +229,86 @@ fn async_request_decision_outcome(decision: &AsyncRequestPluginDecision) -> Plug
         AsyncRequestPluginDecision::Reject(rejection) => rejection_outcome(rejection.reason()),
     }
 }
+
+#[cfg(all(test, feature = "external-auth"))]
+mod tests {
+    use std::{
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    use impulse_contracts::{IngressProtocol, PluginRequestView, RouteId};
+
+    use super::*;
+    use crate::{ExternalAuthFailureModeInput, ExternalAuthInput, RouteExecutionClass};
+
+    #[tokio::test]
+    async fn async_request_plugins_execute_once_per_guard() {
+        let plan = CompiledPluginPlan::new(
+            RouteExecutionClass::AsynchronousPolicy,
+            vec![],
+            vec![CompiledAsyncRequestPlugin::ExternalAuth(
+                ExternalAuthInput::Http {
+                    endpoint: "http://127.0.0.1:1/auth".to_string(),
+                    request_headers: Box::default(),
+                    response_header_allowlist: Box::default(),
+                    timeout: Duration::from_secs(1),
+                    failure_mode: ExternalAuthFailureModeInput::FailClosed,
+                },
+            )],
+            vec![],
+            vec![],
+        );
+        let request = PluginRequestView {
+            request_id: 1,
+            generation: 1,
+            worker_slot: 0,
+            runtime_route_id: RouteId::new(0),
+            route_id: Some("api"),
+            upstream_name: "api",
+            method: "GET",
+            path: "/",
+            authority: Some("api.example.com"),
+            peer_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345),
+            headers: None,
+            has_body: false,
+            body_replayable: true,
+            ingress_protocol: IngressProtocol::Http3,
+        };
+        let evaluations = AtomicUsize::new(0);
+        let mut guard = AsyncRequestPluginExecutionGuard::default();
+
+        let first = execute_async_request_plugins(
+            &mut guard,
+            &plan,
+            request,
+            false,
+            |_| {},
+            |_, _| {
+                evaluations.fetch_add(1, Ordering::Relaxed);
+                std::future::ready(AsyncRequestPluginDecision::Continue)
+            },
+        )
+        .await;
+        let retry = execute_async_request_plugins(
+            &mut guard,
+            &plan,
+            request,
+            false,
+            |_| {},
+            |_, _| {
+                evaluations.fetch_add(1, Ordering::Relaxed);
+                std::future::ready(AsyncRequestPluginDecision::Continue)
+            },
+        )
+        .await;
+
+        assert!(matches!(
+            first,
+            AsyncRequestPluginExecution::Continue { .. }
+        ));
+        assert_eq!(retry, AsyncRequestPluginExecution::AlreadyExecuted);
+        assert_eq!(evaluations.load(Ordering::Relaxed), 1);
+    }
+}
