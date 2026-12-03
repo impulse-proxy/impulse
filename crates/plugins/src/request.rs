@@ -233,8 +233,10 @@ fn async_request_decision_outcome(decision: &AsyncRequestPluginDecision) -> Plug
 #[cfg(all(test, feature = "external-auth"))]
 mod tests {
     use std::{
+        future::Future,
         net::{IpAddr, Ipv4Addr, SocketAddr},
         sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll, Wake, Waker},
         time::Duration,
     };
 
@@ -243,8 +245,24 @@ mod tests {
     use super::*;
     use crate::{ExternalAuthFailureModeInput, ExternalAuthInput, RouteExecutionClass};
 
-    #[tokio::test]
-    async fn async_request_plugins_execute_once_per_guard() {
+    fn run_ready<F: Future>(future: F) -> F::Output {
+        struct NoopWake;
+
+        impl Wake for NoopWake {
+            fn wake(self: std::sync::Arc<Self>) {}
+        }
+
+        let waker = Waker::from(std::sync::Arc::new(NoopWake));
+        let mut context = Context::from_waker(&waker);
+        let mut future = std::pin::pin!(future);
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("test future should complete without yielding"),
+        }
+    }
+
+    #[test]
+    fn async_request_plugins_execute_once_per_guard() {
         let plan = CompiledPluginPlan::new(
             RouteExecutionClass::AsynchronousPolicy,
             vec![],
@@ -279,7 +297,7 @@ mod tests {
         let evaluations = AtomicUsize::new(0);
         let mut guard = AsyncRequestPluginExecutionGuard::default();
 
-        let first = execute_async_request_plugins(
+        let first = run_ready(execute_async_request_plugins(
             &mut guard,
             &plan,
             request,
@@ -289,9 +307,8 @@ mod tests {
                 evaluations.fetch_add(1, Ordering::Relaxed);
                 std::future::ready(AsyncRequestPluginDecision::Continue)
             },
-        )
-        .await;
-        let retry = execute_async_request_plugins(
+        ));
+        let retry = run_ready(execute_async_request_plugins(
             &mut guard,
             &plan,
             request,
@@ -301,8 +318,7 @@ mod tests {
                 evaluations.fetch_add(1, Ordering::Relaxed);
                 std::future::ready(AsyncRequestPluginDecision::Continue)
             },
-        )
-        .await;
+        ));
 
         assert!(matches!(
             first,
