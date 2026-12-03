@@ -654,9 +654,18 @@ pub fn spawn_pingora_ingress_listener(
         return Err("runtime topology has no allocated Pingora workers".to_string());
     }
     let fd_limited_idle_capacity = current.runtime_config.fd_limited_pingora_idle_capacity;
-    let per_worker_idle_capacity =
-        per_worker_keepalive_capacity(fd_limited_idle_capacity, total_pingora_workers);
-    let total_idle_capacity = per_worker_idle_capacity * total_pingora_workers;
+    let per_worker_idle_capacity = current
+        .runtime_config
+        .pingora_idle_capacity_per_worker_by_listener
+        .get(listener.listen.index)
+        .copied()
+        .ok_or_else(|| {
+            format!(
+                "runtime topology has no Pingora pool allocation for listener {}",
+                listener.listen.index
+            )
+        })?;
+    let total_idle_capacity = current.runtime_config.effective_pingora_idle_capacity;
     let first_pingora_listener = topology
         .listener_workers
         .iter()
@@ -664,12 +673,11 @@ pub fn spawn_pingora_ingress_listener(
         .is_some_and(|allocation| allocation.listener_index == listener.listen.index);
     if first_pingora_listener {
         log::info!(
-            "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={} per_worker_capacity={}",
+            "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={}",
             total_pingora_workers,
             configured_total_idle_capacity,
             fd_limited_idle_capacity,
             total_idle_capacity,
-            per_worker_idle_capacity,
         );
     }
     log::info!(
@@ -694,10 +702,6 @@ pub fn spawn_pingora_ingress_listener(
         worker_count,
         socket_shards,
     ))
-}
-
-fn per_worker_keepalive_capacity(fd_limited_capacity: usize, total_workers: usize) -> usize {
-    fd_limited_capacity / total_workers.max(1)
 }
 
 #[cfg(test)]

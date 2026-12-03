@@ -56,6 +56,8 @@ pub struct RuntimeConfig {
     pub upstreams: HashMap<String, RuntimeUpstream>,
     pub configured_pingora_idle_capacity: usize,
     pub fd_limited_pingora_idle_capacity: usize,
+    pub effective_pingora_idle_capacity: usize,
+    pub pingora_idle_capacity_per_worker_by_listener: Vec<usize>,
     pub secrets: Secrets,
     pub policies: RuntimePolicySet,
     pub performance: Performance,
@@ -86,12 +88,19 @@ impl RuntimeConfig {
             &policies,
             &resolved_config,
         );
+        let (effective_pingora_idle_capacity, pingora_idle_capacity_per_worker_by_listener) =
+            policies
+                .transport
+                .topology
+                .distribute_pingora_idle_capacity(fd_limited_pingora_idle_capacity);
         Ok(Self {
             version: resolved_config.version,
             listeners,
             upstreams,
             configured_pingora_idle_capacity,
             fd_limited_pingora_idle_capacity,
+            effective_pingora_idle_capacity,
+            pingora_idle_capacity_per_worker_by_listener,
             secrets: resolved_config.secrets.clone(),
             policies,
             performance: resolved_config.performance.clone(),

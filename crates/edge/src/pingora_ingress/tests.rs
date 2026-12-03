@@ -12,7 +12,10 @@ use std::{
 use http_body_util::BodyExt;
 use impulse_config::{
     config::{ApiKeyAuth, Config, ResponseCache, ResponseCompression, RouteAuth},
-    runtime::{ListenerRuntimeConfig, RuntimeConfig},
+    runtime::{
+        ListenerRuntimeConfig, RuntimeConfig, RuntimeDataPlaneTopology,
+        RuntimeListenerWorkerAllocation,
+    },
     validator::validate,
 };
 use impulse_pingora_ingress::{ConnectionAdmission, PingoraDrainState};
@@ -22,8 +25,7 @@ use pingora_proxy::ProxyHttp;
 
 use super::{
     PingoraEdgeRequestService, PingoraListenerTask, PingoraRuntimeConnectionAdmission,
-    PingoraWorkerSlots, per_worker_keepalive_capacity, pingora_ingress_services,
-    spawn_pingora_ingress_listener,
+    PingoraWorkerSlots, pingora_ingress_services, spawn_pingora_ingress_listener,
 };
 use crate::runtime::{bundle::RuntimeBundleHandle, listener::Http3Service};
 
@@ -373,19 +375,45 @@ fn worker_metric_protocol_labels_distinguish_sharded_http3_execution_units() {
 
 #[test]
 fn pingora_keepalive_pool_does_not_exceed_global_capacity() {
-    assert_eq!(per_worker_keepalive_capacity(5, 2), 2);
-    assert_eq!(per_worker_keepalive_capacity(1, 2), 0);
-    assert_eq!(per_worker_keepalive_capacity(0, 2), 0);
+    let topology = RuntimeDataPlaneTopology {
+        cpu_capacity: 4,
+        listener_count: 2,
+        pingora_listener_groups: 2,
+        http3_listener_groups: 0,
+        configured_worker_threads: 4,
+        worker_threads_explicit: true,
+        automatic_worker_budget: 4,
+        worker_budget: 4,
+        file_descriptor_worker_capacity: None,
+        effective_worker_budget: 4,
+        listener_workers: [2usize, 2]
+            .into_iter()
+            .enumerate()
+            .map(
+                |(listener_index, pingora_workers)| RuntimeListenerWorkerAllocation {
+                    listener_index,
+                    pingora_workers,
+                    http3_workers: 0,
+                    http3_worker_slot_base: 0,
+                    pingora_worker_slot_base: listener_index * 2,
+                },
+            )
+            .collect(),
+    };
 
-    let listener_workers = [2usize, 2];
-    let total_workers = listener_workers.iter().sum::<usize>();
-    let per_worker = per_worker_keepalive_capacity(3, total_workers);
-    let allocated = listener_workers
-        .iter()
-        .map(|workers| *workers * per_worker)
-        .sum::<usize>();
-    assert_eq!(per_worker, 0);
-    assert!(allocated <= 3);
+    let (effective, per_worker) = topology.distribute_pingora_idle_capacity(3);
+    assert_eq!(per_worker, vec![1, 0]);
+    assert_eq!(effective, 2);
+    assert!(effective <= 3);
+
+    let (effective, per_worker) = topology.distribute_pingora_idle_capacity(7);
+    assert_eq!(per_worker, vec![2, 1]);
+    assert_eq!(effective, 6);
+    assert!(effective <= 7);
+
+    let (effective, per_worker) = topology.distribute_pingora_idle_capacity(1);
+    assert_eq!(per_worker, vec![0, 0]);
+    assert_eq!(effective, 0);
 }
 
 #[test]

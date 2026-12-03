@@ -107,6 +107,53 @@ impl RuntimeDataPlaneTopology {
             .sum()
     }
 
+    /// Returns the effective total and each listener's per-worker pool capacity.
+    pub fn distribute_pingora_idle_capacity(&self, limited_capacity: usize) -> (usize, Vec<usize>) {
+        let mut per_worker_by_listener = vec![0; self.listener_workers.len()];
+        let total_workers = self.pingora_worker_count();
+        if limited_capacity == 0 || total_workers == 0 {
+            return (0, per_worker_by_listener);
+        }
+
+        if limited_capacity < total_workers {
+            if let Some(allocation) = self
+                .listener_workers
+                .iter()
+                .filter(|allocation| {
+                    allocation.pingora_workers > 0 && allocation.pingora_workers <= limited_capacity
+                })
+                .min_by_key(|allocation| allocation.pingora_workers)
+            {
+                per_worker_by_listener[allocation.listener_index] = 1;
+            }
+        } else {
+            let per_worker_capacity = limited_capacity / total_workers;
+            let mut remaining_capacity = limited_capacity % total_workers;
+            for allocation in &self.listener_workers {
+                if allocation.pingora_workers == 0 {
+                    continue;
+                }
+                let per_worker = &mut per_worker_by_listener[allocation.listener_index];
+                *per_worker = per_worker_capacity;
+                if remaining_capacity >= allocation.pingora_workers {
+                    *per_worker += 1;
+                    remaining_capacity -= allocation.pingora_workers;
+                }
+            }
+        }
+
+        let effective_capacity = self
+            .listener_workers
+            .iter()
+            .map(|allocation| {
+                allocation
+                    .pingora_workers
+                    .saturating_mul(per_worker_by_listener[allocation.listener_index])
+            })
+            .fold(0usize, usize::saturating_add);
+        (effective_capacity, per_worker_by_listener)
+    }
+
     fn calculate(
         performance: &Performance,
         listeners: &[Listen],
