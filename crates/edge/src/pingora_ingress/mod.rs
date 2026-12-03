@@ -1689,7 +1689,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             |name, value| match value {
                 Some(value) => upstream_request.insert_header(name, value),
                 None => {
-                    upstream_request.remove_header(name);
+                    upstream_request.remove_header(&name);
                     Ok(())
                 }
             },
