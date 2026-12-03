@@ -7,7 +7,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
-        mpsc::{self, SyncSender, TrySendError},
+        mpsc::{self, SyncSender},
     },
     thread,
     time::{SystemTime, UNIX_EPOCH},
@@ -206,18 +206,9 @@ impl ControlApiBufferedAuditWriter {
                 .inc_control_api_audit_event_drop();
             return;
         };
-        match sender.try_send(serialized) {
+        match sender.send(serialized) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                self.metrics
-                    .ingress_observations()
-                    .inc_control_api_audit_event_drop();
-                error!(
-                    "control API admin audit buffer for {} is full; dropping audit event",
-                    self.path
-                );
-            }
-            Err(TrySendError::Disconnected(serialized)) => {
+            Err(mpsc::SendError(serialized)) => {
                 self.metrics
                     .ingress_observations()
                     .inc_control_api_audit_write_failure();
@@ -1093,7 +1084,7 @@ mod tests {
     }
 
     #[test]
-    fn control_api_audit_buffered_writer_drops_without_blocking_when_full() {
+    fn control_api_audit_buffered_writer_waits_for_capacity_when_full() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("admin-audit.jsonl");
         let metrics = Arc::new(Metrics::default());
@@ -1108,15 +1099,24 @@ mod tests {
             thread: None,
         };
 
-        writer.emit("{\"event\":\"audit\"}".to_string());
+        let emit_thread = thread::spawn(move || {
+            writer.emit("{\"event\":\"audit\"}".to_string());
+        });
 
-        assert!(!path.exists());
+        assert_eq!(
+            receiver.recv().expect("receive buffered event"),
+            "already-buffered"
+        );
+        emit_thread.join().expect("emit audit event");
+        assert_eq!(
+            receiver.recv().expect("receive audit event"),
+            "{\"event\":\"audit\"}"
+        );
         assert_eq!(
             metrics
                 .control_api_audit_event_drops
                 .load(std::sync::atomic::Ordering::Relaxed),
-            1
+            0
         );
-        drop(receiver);
     }
 }
