@@ -4,8 +4,6 @@ use std::{
 };
 
 use impulse_contracts::{BackendId, RequestId};
-use pingora_core::Result;
-use pingora_http::RequestHeader;
 
 pub(crate) struct PingoraRequestContext<T> {
     state: T,
@@ -68,18 +66,4 @@ impl<T> DerefMut for PingoraRequestContext<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.state
     }
-}
-
-pub(super) fn apply_request_policy_header_mutations(
-    target: &mut RequestHeader,
-    mutations: &impulse_bridge::request::RequestPolicyHeaderMutationOverlay,
-) -> Result<()> {
-    for (name, value) in mutations {
-        if let Some(value) = value {
-            target.insert_header(name.clone(), value.clone())?;
-        } else {
-            target.remove_header(name);
-        }
-    }
-    Ok(())
 }

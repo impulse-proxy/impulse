@@ -65,9 +65,7 @@ use smallvec::SmallVec;
 
 use self::{
     error::{PingoraUpstreamProtocol, classify_pingora_proxy_error, pingora_peer_protocol},
-    request::{
-        PingoraRequestContext as IngressRequestContext, apply_request_policy_header_mutations,
-    },
+    request::PingoraRequestContext as IngressRequestContext,
     response::{
         apply_normalized_response_headers, build_response_header, write_downstream_response,
         write_error_response, write_local_response,
@@ -1672,7 +1670,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 })
                 .collect::<SmallVec<[_; 4]>>()
         });
-        let policy_header_mutations = impulse_bridge::request::request_policy_header_mutations(
+        impulse_bridge::request::apply_request_policy_header_mutations(
             impulse_bridge::request::RequestPolicyHeaderInput {
                 target,
                 authority: ctx.authority.as_deref(),
@@ -1688,16 +1686,25 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 include_host_header: true,
                 preserve_upgrade: false,
             },
+            |name, value| match value {
+                Some(value) => upstream_request.insert_header(name, value),
+                None => {
+                    upstream_request.remove_header(name);
+                    Ok(())
+                }
+            },
         )
-        .map_err(|error| {
-            Error::because(
-                InternalError,
-                "upstream request policy mutation failed",
-                error,
-            )
+        .map_err(|error| match error {
+            impulse_bridge::request::RequestPolicyHeaderMutationError::Policy(error) => {
+                Error::because(
+                    InternalError,
+                    "upstream request policy mutation failed",
+                    error,
+                )
+            }
+            impulse_bridge::request::RequestPolicyHeaderMutationError::Apply(error) => error,
         })?;
-
-        apply_request_policy_header_mutations(upstream_request, &policy_header_mutations)
+        Ok(())
     }
 
     async fn adjust_upstream_modules(

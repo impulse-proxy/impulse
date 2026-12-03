@@ -1,6 +1,6 @@
 //! Application-owned upstream request header policy.
 
-use std::net::SocketAddr;
+use std::{convert::Infallible, net::SocketAddr};
 
 use http::{HeaderName, HeaderValue};
 pub use impulse_contracts::HeaderMutationRef as RequestHeaderMutationRef;
@@ -54,9 +54,36 @@ pub struct RequestPolicyHeaderInput<'a> {
 pub type RequestPolicyHeaderMutationOverlay =
     smallvec::SmallVec<[(HeaderName, Option<HeaderValue>); 11]>;
 
+#[derive(Debug)]
+pub enum RequestPolicyHeaderMutationError<E> {
+    Policy(BridgeError),
+    Apply(E),
+}
+
+impl<E> From<BridgeError> for RequestPolicyHeaderMutationError<E> {
+    fn from(error: BridgeError) -> Self {
+        Self::Policy(error)
+    }
+}
+
 pub fn request_policy_header_mutations(
     input: RequestPolicyHeaderInput<'_>,
 ) -> Result<RequestPolicyHeaderMutationOverlay, BridgeError> {
+    let mut overlay = RequestPolicyHeaderMutationOverlay::new();
+    match apply_request_policy_header_mutations(input, |name, value| {
+        overlay.push((name, value));
+        Ok::<_, Infallible>(())
+    }) {
+        Ok(()) => Ok(overlay),
+        Err(RequestPolicyHeaderMutationError::Policy(error)) => Err(error),
+        Err(RequestPolicyHeaderMutationError::Apply(never)) => match never {},
+    }
+}
+
+pub fn apply_request_policy_header_mutations<E>(
+    input: RequestPolicyHeaderInput<'_>,
+    mut apply: impl FnMut(HeaderName, Option<HeaderValue>) -> Result<(), E>,
+) -> Result<(), RequestPolicyHeaderMutationError<E>> {
     let RequestPolicyHeaderInput {
         target,
         authority,
@@ -113,8 +140,6 @@ pub fn request_policy_header_mutations(
         host_value,
     )?;
 
-    let mut overlay = RequestPolicyHeaderMutationOverlay::new();
-
     for mutation in policy_header_mutations {
         let header_name =
             HeaderName::from_bytes(mutation.name).map_err(|_| BridgeError::InvalidHeader)?;
@@ -128,16 +153,17 @@ pub fn request_policy_header_mutations(
             .map(HeaderValue::from_bytes)
             .transpose()
             .map_err(|_| BridgeError::InvalidHeader)?;
-        overlay.push((header_name, header_value));
+        apply(header_name, header_value).map_err(RequestPolicyHeaderMutationError::Apply)?;
     }
 
-    overlay.push((
+    apply(
         http::header::HOST,
         include_host_header
             .then_some(HeaderValue::from_str(host_value))
             .transpose()
             .map_err(|_| BridgeError::InvalidHeader)?,
-    ));
+    )
+    .map_err(RequestPolicyHeaderMutationError::Apply)?;
 
     let effective_header_present = |name: &HeaderName| {
         policy_header_mutations
@@ -155,13 +181,14 @@ pub fn request_policy_header_mutations(
     let request_id_header = HeaderName::from_static("x-request-id");
     if !effective_header_present(&request_id_header) {
         let mut request_id = itoa::Buffer::new();
-        overlay.push((
+        apply(
             request_id_header,
             Some(
                 HeaderValue::from_str(request_id.format(trace.request_id))
                     .map_err(|_| BridgeError::InvalidHeader)?,
             ),
-        ));
+        )
+        .map_err(RequestPolicyHeaderMutationError::Apply)?;
     }
 
     let traceparent_header = HeaderName::from_static("traceparent");
@@ -180,26 +207,31 @@ pub fn request_policy_header_mutations(
             None
         };
         if let Some(traceparent) = traceparent {
-            overlay.push((traceparent_header, Some(traceparent)));
+            apply(traceparent_header, Some(traceparent))
+                .map_err(RequestPolicyHeaderMutationError::Apply)?;
         }
     }
 
-    overlay.push((
+    apply(
         HeaderName::from_static("forwarded"),
         forwarded_values.forwarded,
-    ));
-    overlay.push((
+    )
+    .map_err(RequestPolicyHeaderMutationError::Apply)?;
+    apply(
         HeaderName::from_static("x-forwarded-for"),
         forwarded_values.x_forwarded_for,
-    ));
-    overlay.push((
+    )
+    .map_err(RequestPolicyHeaderMutationError::Apply)?;
+    apply(
         HeaderName::from_static("x-forwarded-proto"),
         forwarded_values.x_forwarded_proto,
-    ));
-    overlay.push((
+    )
+    .map_err(RequestPolicyHeaderMutationError::Apply)?;
+    apply(
         HeaderName::from_static("x-forwarded-host"),
         forwarded_values.x_forwarded_host,
-    ));
+    )
+    .map_err(RequestPolicyHeaderMutationError::Apply)?;
 
-    Ok(overlay)
+    Ok(())
 }
