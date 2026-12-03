@@ -61,10 +61,8 @@ impl Metrics {
         I: IntoIterator<Item = String>,
         B: IntoIterator<Item = String>,
     {
-        let control_worker_slot = worker_slots;
-        let worker_slots = worker_slots
-            .checked_add(1)
-            .expect("worker slot count overflow");
+        let worker_slots = worker_slots.saturating_add(1);
+        let control_worker_slot = worker_slots - 1;
         Self::new_with_runtime_labels_and_control_worker_slot(
             worker_slots,
             control_worker_slot,
