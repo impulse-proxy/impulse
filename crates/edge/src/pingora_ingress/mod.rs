@@ -1642,8 +1642,23 @@ impl ProxyHttp for PingoraEdgeRequestService {
             .ok_or_else(|| {
                 Error::explain(InternalError, "Pingora ingress client address is missing")
             })?;
-        let traceparent = upstream_request
-            .headers
+        // Snapshot policy inputs so the mutation callback can borrow the request mutably.
+        let mut policy_headers = http::HeaderMap::with_capacity(7);
+        for (name, value) in &upstream_request.headers {
+            if matches!(
+                name.as_str(),
+                "host"
+                    | "forwarded"
+                    | "x-forwarded-for"
+                    | "x-forwarded-proto"
+                    | "x-forwarded-host"
+                    | "x-request-id"
+                    | "traceparent"
+            ) {
+                policy_headers.append(name.clone(), value.clone());
+            }
+        }
+        let traceparent = policy_headers
             .get("traceparent")
             .and_then(|value| value.to_str().ok());
         let target = crate::runtime::subsystem_mapping::bridge_request_target(
@@ -1674,7 +1689,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             impulse_bridge::request::RequestPolicyHeaderInput {
                 target,
                 authority: ctx.authority.as_deref(),
-                headers: &upstream_request.headers,
+                headers: &policy_headers,
                 policy_header_mutations: auth_header_mutations.as_deref().unwrap_or_default(),
                 trace: impulse_bridge::request::RequestTraceContext {
                     request_id: ctx.request_id,
