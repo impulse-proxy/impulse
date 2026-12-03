@@ -4,7 +4,7 @@ use impulse_config::{backend_endpoint::BackendEndpoint, runtime::RuntimeBackendT
 use impulse_contracts::BackendId;
 use impulse_errors::{PoolError, ProxyError, RequestFailure};
 use impulse_lb::{
-    BackendSelectionInput,
+    BackendSelectionInput, LoadBalancingStrategy,
     pingora_backend::{BackendSelectionState, GenerationSelector},
 };
 use smallvec::SmallVec;
@@ -64,12 +64,17 @@ impl ForwardingSelectionService {
         scope: SelectionScope,
         metrics: &Metrics,
     ) -> Result<BackendSelection, ProxyError> {
-        let lb_key = Http3Service::resolve_lb_key_for_runtime_request(
-            selector.lb_strategy(),
-            selector.lb_key_spec(),
-            request,
-        )
-        .value;
+        let lb_key = match selector.lb_strategy() {
+            LoadBalancingStrategy::ConsistentHash | LoadBalancingStrategy::StickyCid => {
+                Http3Service::resolve_lb_key_for_runtime_request(
+                    selector.lb_strategy(),
+                    selector.lb_key_spec(),
+                    request,
+                )
+                .value
+            }
+            _ => String::new(),
+        };
         let backend_lb = selector.lb_strategy().canonical_name().to_string();
         let Some(selected) = Self::select_backend_excluding(
             selector,
