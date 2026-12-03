@@ -203,32 +203,25 @@ fn fd_limited_pingora_idle_capacity(
                 .pingora_listener_groups
                 .saturating_add(topology.http3_listener_groups),
         );
-    let control_service_descriptors = config
-        .observability
-        .metrics
-        .enabled
-        .then_some(
-            config
-                .observability
-                .metrics
-                .max_connections
-                .saturating_add(1),
-        )
-        .unwrap_or(0)
-        .saturating_add(
-            config
-                .observability
-                .control_api
-                .enabled
-                .then_some(
-                    config
-                        .observability
-                        .control_api
-                        .max_connections
-                        .saturating_add(1),
-                )
-                .unwrap_or(0),
-        );
+    let metrics_descriptors = if config.observability.metrics.enabled {
+        config
+            .observability
+            .metrics
+            .max_connections
+            .saturating_add(1)
+    } else {
+        0
+    };
+    let control_api_descriptors = if config.observability.control_api.enabled {
+        config
+            .observability
+            .control_api
+            .max_connections
+            .saturating_add(1)
+    } else {
+        0
+    };
+    let control_service_descriptors = metrics_descriptors.saturating_add(control_api_descriptors);
     let reserved_descriptors = listener_descriptors
         .saturating_add(active_connection_descriptors)
         .saturating_add(control_service_descriptors)
