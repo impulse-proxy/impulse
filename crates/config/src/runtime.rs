@@ -51,6 +51,7 @@ pub struct RuntimeConfig {
     pub version: u32,
     pub listeners: Vec<RuntimeListener>,
     pub upstreams: HashMap<String, RuntimeUpstream>,
+    pub configured_pingora_idle_capacity: usize,
     pub secrets: Secrets,
     pub policies: RuntimePolicySet,
     pub performance: Performance,
@@ -63,10 +64,23 @@ impl RuntimeConfig {
     pub fn from_config(config: &Config) -> Result<Self, RuntimeConfigError> {
         let resolved_config = resolve_config_secrets(config)?;
         let policies = RuntimePolicySet::from_config(&resolved_config)?;
+        let listeners = listeners::runtime_listeners(&resolved_config)?;
+        let upstreams = upstreams::normalize_upstreams(&resolved_config, &policies)?;
+        let backend_count = upstreams
+            .values()
+            .map(|upstream| upstream.backends.len())
+            .sum::<usize>()
+            .max(1);
+        let configured_pingora_idle_capacity = policies
+            .transport
+            .backend_connections
+            .max_idle_per_backend
+            .saturating_mul(backend_count);
         Ok(Self {
             version: resolved_config.version,
-            listeners: listeners::runtime_listeners(&resolved_config)?,
-            upstreams: upstreams::normalize_upstreams(&resolved_config, &policies)?,
+            listeners,
+            upstreams,
+            configured_pingora_idle_capacity,
             secrets: resolved_config.secrets.clone(),
             policies,
             performance: resolved_config.performance.clone(),
@@ -386,6 +400,18 @@ mod tests {
         );
 
         config
+    }
+
+    #[test]
+    fn configured_pingora_idle_capacity_counts_backends_once_per_runtime() {
+        let mut config = sample_config();
+        config.performance.h2_pool_max_idle_per_backend = 7;
+        let upstream = config.upstream.get_mut("api").expect("api upstream");
+        upstream.backends.push(upstream.backends[0].clone());
+
+        let runtime = RuntimeConfig::from_config(&config).expect("runtime config");
+
+        assert_eq!(runtime.configured_pingora_idle_capacity, 14);
     }
 
     #[test]

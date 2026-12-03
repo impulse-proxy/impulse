@@ -650,19 +650,7 @@ pub fn spawn_pingora_ingress_listener(
         1
     };
     let current = runtime.current();
-    let backend_count = current
-        .runtime_config
-        .upstreams
-        .values()
-        .map(|upstream| upstream.backends.len())
-        .sum::<usize>()
-        .max(1);
-    let configured_total_idle_capacity = listener
-        .policies
-        .transport
-        .backend_connections
-        .max_idle_per_backend
-        .saturating_mul(backend_count);
+    let configured_total_idle_capacity = current.runtime_config.configured_pingora_idle_capacity;
     let topology = &current.runtime_config.policies.transport.topology;
     let total_pingora_workers = topology.pingora_worker_count();
     if total_pingora_workers == 0 {
