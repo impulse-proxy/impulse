@@ -12,6 +12,7 @@ use crate::config::{
     UpstreamHostPolicyMode, UpstreamTls, available_data_plane_file_descriptors,
 };
 
+mod affinity;
 mod listeners;
 mod plugins;
 mod policies;
@@ -22,6 +23,7 @@ mod upstreams;
 const PINGORA_POOL_RUNTIME_FD_RESERVE: usize = 64;
 
 pub use self::{
+    affinity::WorkerAffinity,
     plugins::RuntimePluginRequirements,
     policies::{
         RuntimeAdmissionPolicy, RuntimeAlternateBackendPolicy, RuntimeApiKeyAuth,
@@ -58,6 +60,7 @@ pub struct RuntimeConfig {
     pub fd_limited_pingora_idle_capacity: usize,
     pub effective_pingora_idle_capacity: usize,
     pub pingora_idle_capacity_per_worker_by_listener: Vec<usize>,
+    pub worker_affinity: WorkerAffinity,
     pub secrets: Secrets,
     pub policies: RuntimePolicySet,
     pub performance: Performance,
@@ -93,6 +96,10 @@ impl RuntimeConfig {
                 .transport
                 .topology
                 .distribute_pingora_idle_capacity(fd_limited_pingora_idle_capacity);
+        let worker_affinity = WorkerAffinity::from_topology(
+            &policies.transport.topology,
+            policies.transport.packet_shards_per_worker,
+        );
         Ok(Self {
             version: resolved_config.version,
             listeners,
@@ -101,6 +108,7 @@ impl RuntimeConfig {
             fd_limited_pingora_idle_capacity,
             effective_pingora_idle_capacity,
             pingora_idle_capacity_per_worker_by_listener,
+            worker_affinity,
             secrets: resolved_config.secrets.clone(),
             policies,
             performance: resolved_config.performance.clone(),
@@ -131,6 +139,7 @@ impl RuntimeConfig {
                     http3_worker_count,
                     http3_worker_slot_base,
                     pingora_worker_slot_base,
+                    worker_affinity: self.worker_affinity.clone(),
                     policies: RuntimeListenerPolicySet {
                         timeouts: self.policies.timeouts.clone(),
                         admission: self.policies.admission.clone(),
@@ -345,6 +354,7 @@ pub struct ListenerRuntimeConfig {
     pub http3_worker_count: usize,
     pub http3_worker_slot_base: usize,
     pub pingora_worker_slot_base: usize,
+    pub worker_affinity: WorkerAffinity,
     pub policies: RuntimeListenerPolicySet,
     pub performance: Performance,
     pub observability: Observability,
