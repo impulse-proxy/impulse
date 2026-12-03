@@ -21,6 +21,40 @@ pub(crate) struct CompiledStaticJwtKey {
     pub(crate) key: JwtVerificationKey<'static>,
 }
 
+trait CompiledJwtVerificationKey {
+    fn kid(&self) -> Option<&str>;
+    fn algorithm(&self) -> JwtAlgorithm;
+    fn verification_key(&self) -> &JwtVerificationKey<'static>;
+}
+
+impl CompiledJwtVerificationKey for CompiledStaticJwtKey {
+    fn kid(&self) -> Option<&str> {
+        self.kid.as_deref()
+    }
+
+    fn algorithm(&self) -> JwtAlgorithm {
+        self.algorithm
+    }
+
+    fn verification_key(&self) -> &JwtVerificationKey<'static> {
+        &self.key
+    }
+}
+
+impl CompiledJwtVerificationKey for JwtJwksCompiledKey {
+    fn kid(&self) -> Option<&str> {
+        self.kid.as_deref()
+    }
+
+    fn algorithm(&self) -> JwtAlgorithm {
+        self.algorithm
+    }
+
+    fn verification_key(&self) -> &JwtVerificationKey<'static> {
+        &self.key
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct StaticJwtKeyCompileFailure {
     pub(crate) index: usize,
@@ -232,8 +266,8 @@ impl<'a> JwtKeyResolver<'a> {
             | JwtJwksCacheState::Stale
             | JwtJwksCacheState::RefreshFailedRetained
             | JwtJwksCacheState::QuarantinedRetained => {
-                let resolution = resolve_matching_asymmetric_key(
-                    &entry.active_keys,
+                let resolution = resolve_matching_compiled_asymmetric_key(
+                    &entry.compiled_keys,
                     self.algorithm,
                     self.kid,
                     source.clone(),
@@ -334,16 +368,16 @@ pub(crate) fn compile_static_jwt_keys(
         .collect()
 }
 
-fn resolve_matching_compiled_asymmetric_key<'a>(
-    keys: &[CompiledStaticJwtKey],
+fn resolve_matching_compiled_asymmetric_key<'a, K: CompiledJwtVerificationKey>(
+    keys: &'a [K],
     algorithm: JwtAlgorithm,
     requested_kid: Option<&str>,
     source: JwtVerificationKeySource,
     cache_state: JwtJwksCacheState,
 ) -> JwtKeyResolution<'a> {
     let mut candidates = keys.iter().filter(|key| {
-        key.algorithm == algorithm
-            && requested_kid.is_none_or(|requested_kid| key.kid.as_deref() == Some(requested_kid))
+        key.algorithm() == algorithm
+            && requested_kid.is_none_or(|requested_kid| key.kid() == Some(requested_kid))
     });
     let Some(key) = candidates.next() else {
         return JwtKeyResolution::KeyNotFound { source };
@@ -356,90 +390,7 @@ fn resolve_matching_compiled_asymmetric_key<'a>(
     }
     let resolved = ResolvedJwtVerificationKey {
         source,
-        key: key.key.clone(),
-    };
-    match cache_state {
-        JwtJwksCacheState::Stale
-        | JwtJwksCacheState::RefreshFailedRetained
-        | JwtJwksCacheState::QuarantinedRetained => JwtKeyResolution::StaleButUsable(resolved),
-        _ => JwtKeyResolution::Found(resolved),
-    }
-}
-
-fn resolve_matching_asymmetric_key<'a>(
-    keys: &[RuntimeJwtVerificationKey],
-    algorithm: JwtAlgorithm,
-    requested_kid: Option<&str>,
-    source: JwtVerificationKeySource,
-    cache_state: JwtJwksCacheState,
-) -> JwtKeyResolution<'a> {
-    let mut candidates = Vec::new();
-    for key in keys {
-        let metadata = match static_key_metadata(key) {
-            Ok(metadata) => metadata,
-            Err(failure) => {
-                return JwtKeyResolution::ConfigurationInvalid {
-                    source,
-                    reason: failure.reason,
-                };
-            }
-        };
-        let effective_kid = metadata
-            .kid
-            .as_deref()
-            .or_else(|| static_key_config_kid(key));
-        // A token without a `kid` filters on algorithm alone, and is only
-        // accepted when exactly one compatible key survives; the ambiguity
-        // check below rejects the rest rather than guessing which key the
-        // issuer intended.
-        if let Some(requested_kid) = requested_kid
-            && effective_kid != Some(requested_kid)
-        {
-            continue;
-        }
-        if let Some(key_alg) = metadata.alg.or_else(|| static_key_config_alg(key))
-            && key_alg != algorithm
-        {
-            continue;
-        }
-        candidates.push(key);
-    }
-
-    if candidates.is_empty() {
-        return JwtKeyResolution::KeyNotFound { source };
-    }
-    if candidates.len() > 1 {
-        return JwtKeyResolution::ConfigurationInvalid {
-            source,
-            reason: JwtValidationFailureReason::AmbiguousVerificationKey,
-        };
-    }
-
-    // Both callers filter these states before selecting a key, so this is
-    // defensive: degrade to a rejection rather than panicking on the request
-    // path if that ever stops holding.
-    match cache_state {
-        JwtJwksCacheState::NeverFetched | JwtJwksCacheState::EmptyUnusable => {
-            return JwtKeyResolution::SourceUnavailable { source };
-        }
-        JwtJwksCacheState::Fresh
-        | JwtJwksCacheState::Stale
-        | JwtJwksCacheState::RefreshFailedRetained
-        | JwtJwksCacheState::QuarantinedRetained => {}
-    }
-
-    let resolved_key = match parse_static_verification_key(candidates[0], algorithm) {
-        Ok(key) => key,
-        Err(failure) => {
-            return JwtKeyResolution::ConfigurationInvalid {
-                source,
-                reason: failure.reason,
-            };
-        }
-    };
-    let resolved = ResolvedJwtVerificationKey {
-        source,
-        key: resolved_key,
+        key: key.verification_key().clone(),
     };
     match cache_state {
         JwtJwksCacheState::Stale
@@ -492,14 +443,6 @@ pub(super) fn static_key_metadata(
                 kid: kid.clone().or(jwk_kid),
                 alg: alg.or(jwk_alg),
             })
-        }
-    }
-}
-
-fn static_key_config_kid(key: &RuntimeJwtVerificationKey) -> Option<&str> {
-    match key {
-        RuntimeJwtVerificationKey::Pem { kid, .. } | RuntimeJwtVerificationKey::Jwk { kid, .. } => {
-            kid.as_deref()
         }
     }
 }
