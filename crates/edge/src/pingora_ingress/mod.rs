@@ -165,7 +165,6 @@ pub(crate) struct PingoraEdgeRequestState {
     retry_transport_identity: Option<BackendEndpoint>,
     plugin_execution: AsyncRequestPluginExecutionGuard,
     drain: Arc<PingoraDrainState>,
-    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 #[derive(Clone, Copy)]
@@ -177,8 +176,11 @@ pub(crate) type PingoraRequestContext = IngressRequestContext<PingoraEdgeRequest
 
 impl PingoraEdgeRequestState {
     fn worker_slot(&self) -> usize {
-        self.pingora_worker_slots
-            .bind_current_thread(&self.runtime.shared_state.shared_services().metrics)
+        self.runtime
+            .shared_state
+            .shared_services()
+            .metrics
+            .current_worker_slot()
     }
 
     fn tunnel_response_established(&self, method: &str, status: http::StatusCode) -> bool {
@@ -230,7 +232,6 @@ impl Drop for PingoraSelectedBackend {
 pub(crate) struct PingoraEdgeRequestService {
     runtime: RuntimeBundleHandle,
     drain: Arc<PingoraDrainState>,
-    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 impl PingoraEdgeRequestService {
@@ -464,13 +465,11 @@ pub(crate) struct PingoraConnectionLimitedApp {
     runtime: RuntimeBundleHandle,
     listener_label: String,
     drain: Arc<PingoraDrainState>,
-    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 pub(crate) struct PingoraRuntimeConnectionAdmission {
     runtime: RuntimeBundleHandle,
     listener_label: String,
-    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 struct PingoraWorkerSlots {
@@ -532,7 +531,7 @@ impl ConnectionAdmission for PingoraRuntimeConnectionAdmission {
     async fn should_accept(&self, addr: Option<&std::net::SocketAddr>) -> bool {
         let current = self.runtime.current();
         let metrics = &current.shared_state.shared_services().metrics;
-        let worker_slot = self.pingora_worker_slots.bind_current_thread(metrics);
+        let worker_slot = metrics.current_worker_slot();
         if current
             .listener_runtime_config(&self.listener_label)
             .is_none()
@@ -571,8 +570,6 @@ impl ServerApp for PingoraConnectionLimitedApp {
         shutdown: &ShutdownWatch,
     ) -> Option<Stream> {
         let current = self.runtime.current();
-        let metrics = Arc::clone(&current.shared_state.shared_services().metrics);
-        self.pingora_worker_slots.bind_current_thread(&metrics);
         let listener = current.listener_runtime_config(&self.listener_label)?;
         let permit = self.drain.try_acquire_connection(
             listener
@@ -692,15 +689,21 @@ pub fn spawn_pingora_ingress_listener(
         upstream_keepalive_pool_size: per_worker_idle_capacity,
         ..ServerConf::default()
     });
-    let (service, drain) =
+    let (service, drain, pingora_worker_slots) =
         pingora_ingress_service_for_listener(&configuration, runtime.as_ref().clone(), listener)
             .map_err(|error| format!("Failed to create Pingora listener {address}: {error}"))?;
+    let metrics = Arc::clone(&current.shared_state.shared_services().metrics);
+    let worker_affinity = current.runtime_config.worker_affinity.clone();
     Ok(spawn_listener(
         address,
         service,
         drain,
         worker_count,
         socket_shards,
+        move || {
+            let worker_slot = pingora_worker_slots.bind_current_thread(&metrics);
+            worker_affinity.pin_worker_slot(worker_slot);
+        },
     ))
 }
 
@@ -721,7 +724,7 @@ pub(crate) fn pingora_ingress_services(
         .into_iter()
         .map(|listener| {
             pingora_ingress_service_for_listener(configuration, runtime.clone(), listener)
-                .map(|(service, _)| service)
+                .map(|(service, _, _)| service)
         })
         .collect()
 }
@@ -730,7 +733,11 @@ fn pingora_ingress_service_for_listener(
     configuration: &Arc<ServerConf>,
     runtime: RuntimeBundleHandle,
     listener: ListenerRuntimeConfig,
-) -> Result<(Service<PingoraConnectionLimitedApp>, Arc<PingoraDrainState>)> {
+) -> Result<(
+    Service<PingoraConnectionLimitedApp>,
+    Arc<PingoraDrainState>,
+    Arc<PingoraWorkerSlots>,
+)> {
     let listener_label = format!(
         "{}:{}",
         listener.listen.listen.address, listener.listen.listen.port
@@ -749,7 +756,6 @@ fn pingora_ingress_service_for_listener(
     let connection_admission = Arc::new(PingoraRuntimeConnectionAdmission {
         runtime: runtime.clone(),
         listener_label: listener_label.clone(),
-        pingora_worker_slots: Arc::clone(&pingora_worker_slots),
     });
     let tls_state = Http3Service::build_listener_tls_reload_state(&listener).map_err(|error| {
         Error::because(
@@ -798,7 +804,6 @@ fn pingora_ingress_service_for_listener(
         PingoraEdgeRequestService {
             runtime: runtime.clone(),
             drain: Arc::clone(&drain),
-            pingora_worker_slots: Arc::clone(&pingora_worker_slots),
         },
     );
     configure_tunnel_proxy(&mut proxy);
@@ -808,12 +813,11 @@ fn pingora_ingress_service_for_listener(
             runtime,
             listener_label: listener_label.clone(),
             drain: Arc::clone(&drain),
-            pingora_worker_slots,
         },
         listener_config,
         connection_admission,
     )?;
-    Ok((service, drain))
+    Ok((service, drain, pingora_worker_slots))
 }
 
 #[async_trait]
@@ -824,7 +828,6 @@ impl ProxyHttp for PingoraEdgeRequestService {
         self.drain.request_started();
         let runtime = self.runtime.current();
         let metrics = &runtime.shared_state.shared_services().metrics;
-        self.pingora_worker_slots.bind_current_thread(metrics);
         metrics.request_observations().inc_total();
         IngressRequestContext::new(
             PingoraEdgeRequestState {
@@ -845,7 +848,6 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 retry_transport_identity: None,
                 plugin_execution: AsyncRequestPluginExecutionGuard::default(),
                 drain: Arc::clone(&self.drain),
-                pingora_worker_slots: Arc::clone(&self.pingora_worker_slots),
             },
             REQUEST_ID_COUNTER.fetch_add(1, Ordering::Relaxed),
         )

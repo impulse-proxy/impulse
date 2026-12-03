@@ -193,22 +193,18 @@ fn test_connection_filter(
     runtime: &Arc<RuntimeBundleHandle>,
     listener: &ListenerRuntimeConfig,
 ) -> PingoraRuntimeConnectionAdmission {
+    runtime
+        .current()
+        .shared_state
+        .shared_services()
+        .metrics
+        .bind_worker_slot(listener.pingora_worker_slot_base);
     PingoraRuntimeConnectionAdmission {
         runtime: runtime.as_ref().clone(),
         listener_label: format!(
             "{}:{}",
             listener.listen.listen.address, listener.listen.listen.port
         ),
-        pingora_worker_slots: Arc::new(PingoraWorkerSlots::new(
-            listener.pingora_worker_slot_base,
-            listener.pingora_worker_count,
-            runtime
-                .current()
-                .shared_state
-                .shared_services()
-                .metrics
-                .control_worker_slot(),
-        )),
     }
 }
 
@@ -292,14 +288,10 @@ fn pingora_request_context_increments_total_request_metrics() {
     );
     let (runtime, listener) = pingora_listener_runtime(config);
     let metrics = Arc::clone(&runtime.current().shared_state.shared_services().metrics);
+    metrics.bind_worker_slot(listener.pingora_worker_slot_base);
     let service = PingoraEdgeRequestService {
         runtime: runtime.as_ref().clone(),
         drain: Arc::new(PingoraDrainState::default()),
-        pingora_worker_slots: Arc::new(PingoraWorkerSlots::new(
-            listener.pingora_worker_slot_base,
-            listener.pingora_worker_count,
-            metrics.control_worker_slot(),
-        )),
     };
 
     let context = service.new_ctx();
