@@ -747,7 +747,7 @@ fn route_decision_header_is_protected_and_suppressed_across_protocols() {
 }
 
 #[test]
-fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
+fn pingora_and_http3_match_canonical_request_header_sanitization() {
     if !local_listener_bind_available() {
         return;
     }
@@ -760,10 +760,28 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
             .get("x-request-id")
             .and_then(|value| value.to_str().ok());
         let body = format!(
-            "connection={}\nkeep-alive={}\nx-secret={}\nx-keep={}\nrequest-id={}\nclient-request-id={}\ntraceparent={}\n",
+            "connection={}\n\
+             keep-alive={}\n\
+             proxy-connection={}\n\
+             proxy-authenticate={}\n\
+             proxy-authorization={}\n\
+             trailer={}\n\
+             upgrade={}\n\
+             x-secret={}\n\
+             x-canonical-hop={}\n\
+             x-keep={}\n\
+             request-id={}\n\
+             client-request-id={}\n\
+             traceparent={}\n",
             present("connection"),
             present("keep-alive"),
+            present("proxy-connection"),
+            present("proxy-authenticate"),
+            present("proxy-authorization"),
+            present("trailer"),
+            present("upgrade"),
             present("x-secret"),
+            present("x-canonical-hop"),
             present("x-keep"),
             request_id.is_some(),
             request_id == Some("client-request-id"),
@@ -791,10 +809,16 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
     let headers = &[
         (
             "connection",
-            "keep-alive, x-secret, x-request-id, traceparent",
+            "keep-alive, x-secret, x-canonical-hop, x-request-id, traceparent",
         ),
         ("keep-alive", "timeout=5"),
+        ("proxy-connection", "keep-alive"),
+        ("proxy-authenticate", "Basic realm=\"private\""),
+        ("proxy-authorization", "Basic dXNlcjpwYXNz"),
+        ("trailer", "x-checksum"),
+        ("upgrade", "websocket"),
         ("x-secret", "drop-me"),
+        ("x-canonical-hop", "drop-me-too"),
         ("x-keep", "preserve-me"),
         ("x-request-id", "client-request-id"),
         (
@@ -831,7 +855,21 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
     assert_eq!(pingora.body, http3.response.body);
     assert_eq!(
         String::from_utf8_lossy(&pingora.body),
-        "connection=false\nkeep-alive=false\nx-secret=false\nx-keep=true\nrequest-id=true\nclient-request-id=false\ntraceparent=false\n"
+        concat!(
+            "connection=false\n",
+            "keep-alive=false\n",
+            "proxy-connection=false\n",
+            "proxy-authenticate=false\n",
+            "proxy-authorization=false\n",
+            "trailer=false\n",
+            "upgrade=false\n",
+            "x-secret=false\n",
+            "x-canonical-hop=false\n",
+            "x-keep=true\n",
+            "request-id=true\n",
+            "client-request-id=false\n",
+            "traceparent=false\n",
+        )
     );
 }
 
