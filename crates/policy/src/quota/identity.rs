@@ -288,28 +288,11 @@ fn extract_cookie_key_value(
 }
 
 fn extract_query_key_value(path: &str, param: &str) -> RequestKeyExtraction {
-    let Some((_, query)) = path.split_once('?') else {
-        return RequestKeyExtraction::Missing;
-    };
-
-    for pair in query.split('&') {
-        let entry = pair.trim();
-        if entry.is_empty() {
-            continue;
-        }
-        let Some((name, value)) = entry.split_once('=') else {
-            continue;
-        };
-        if !name.eq_ignore_ascii_case(param) {
-            continue;
-        }
-        if value.is_empty() {
-            return RequestKeyExtraction::Missing;
-        }
-        return bounded_request_key_value(value);
+    match crate::query::extract_query_value(path, param) {
+        Ok(Some(value)) => bounded_request_key_value(&value),
+        Ok(None) => RequestKeyExtraction::Missing,
+        Err(_) => RequestKeyExtraction::Invalid,
     }
-
-    RequestKeyExtraction::Missing
 }
 
 fn bounded_request_key_value(value: &str) -> RequestKeyExtraction {

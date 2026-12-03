@@ -1695,6 +1695,7 @@ dependencies = [
  "impulse-errors",
  "impulse-observability",
  "log",
+ "percent-encoding",
  "redis",
  "serde_json",
  "sha2",

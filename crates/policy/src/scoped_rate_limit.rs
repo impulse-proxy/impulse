@@ -173,16 +173,11 @@ fn cookie_value(
 }
 
 fn query_value(path: &str, parameter: &str) -> ScopedRateLimitKeyExtraction {
-    let Some((_, query)) = path.split_once('?') else {
-        return ScopedRateLimitKeyExtraction::Missing;
-    };
-    query
-        .split('&')
-        .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| name.eq_ignore_ascii_case(parameter))
-        .map_or(ScopedRateLimitKeyExtraction::Missing, |(_, value)| {
-            bounded(value)
-        })
+    match crate::query::extract_query_value(path, parameter) {
+        Ok(Some(value)) => bounded(&value),
+        Ok(None) => ScopedRateLimitKeyExtraction::Missing,
+        Err(_) => ScopedRateLimitKeyExtraction::Invalid,
+    }
 }
 
 fn bounded(value: &str) -> ScopedRateLimitKeyExtraction {

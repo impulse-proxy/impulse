@@ -13,6 +13,7 @@ mod brownout;
 mod external_auth;
 pub mod jwks;
 mod jwt;
+mod query;
 pub mod quota;
 mod request;
 mod response_cache;
