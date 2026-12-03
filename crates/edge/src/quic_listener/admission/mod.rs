@@ -1,5 +1,4 @@
 use std::{
-    future::Future,
     sync::{Arc, RwLock},
     time::{Duration, Instant, SystemTime},
 };
@@ -30,13 +29,8 @@ use impulse_policy::{AdaptivePermit, evaluate_adaptive_admission};
 use serde_json::Value;
 #[cfg(test)]
 use serial_test::serial;
-use tokio::{
-    runtime::RuntimeFlavor,
-    sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError},
-    task::block_in_place,
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
-use super::runtime_handle;
 use crate::{
     OverloadShedReason, RouteOutcome,
     resilience::{
@@ -273,22 +267,6 @@ pub(super) fn try_acquire_owned_with_micro_wait(
     // Never block the synchronous QUIC worker thread: acquire immediately or
     // shed. A blocking wait here stalls every connection on the shard.
     semaphore.try_acquire_owned().map(|permit| (permit, false))
-}
-
-pub(super) fn block_on_admission_future<F>(future: F) -> Option<F::Output>
-where
-    F: Future,
-{
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        return match handle.runtime_flavor() {
-            RuntimeFlavor::MultiThread => Some(block_in_place(|| handle.block_on(future))),
-            RuntimeFlavor::CurrentThread => None,
-            _engine => None,
-        };
-    }
-
-    let handle = runtime_handle()?;
-    Some(handle.block_on(future))
 }
 
 fn overloaded(reason: OverloadDecisionReason, retry_after_seconds: u32) -> OverloadDecision {

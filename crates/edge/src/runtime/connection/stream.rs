@@ -108,8 +108,7 @@ pub struct AwaitingQuotaState {
     pub request_body: RequestBodyState,
     pub request_body_runtime: Option<RequestBodyRuntime>,
     pub pending_forward: Arc<PendingForward>,
-    pub(crate) quota_result_rx:
-        oneshot::Receiver<Result<Option<QuotaRejectedDecision>, ProxyError>>,
+    pub(crate) quota_result_rx: oneshot::Receiver<Option<QuotaRejectedDecision>>,
     pub quota_abort: AbortHandle,
     pub quota_started_at: Instant,
     pub quota_deadline: Instant,
@@ -126,7 +125,7 @@ impl AwaitingQuotaState {
         }
 
         match self.quota_result_rx.try_recv() {
-            Ok(result) => Some(result),
+            Ok(result) => Some(Ok(result)),
             Err(oneshot::error::TryRecvError::Empty) => None,
             Err(oneshot::error::TryRecvError::Closed) => Some(Err(ProxyError::Transport(
                 "quota task dropped sender".into(),

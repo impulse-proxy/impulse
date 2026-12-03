@@ -41,6 +41,11 @@ use crate::{
         },
     },
 };
+#[cfg(feature = "quota")]
+use crate::{
+    edge_core::request_execution::QuotaRejectedDecision,
+    runtime::connection::stream::AwaitingQuotaState,
+};
 
 pub struct RequestEnvelope {
     pub request_id: impulse_contracts::RequestId,
@@ -564,6 +569,25 @@ impl RequestEnvelope {
         }
     }
 
+    #[cfg(feature = "quota")]
+    pub(crate) fn poll_awaiting_quota_non_blocking(
+        &mut self,
+        now: Instant,
+    ) -> Option<(
+        Instant,
+        Result<Option<QuotaRejectedDecision>, impulse_errors::ProxyError>,
+    )> {
+        match &mut self.execution {
+            RequestExecutionState::AwaitingQuota(state) => {
+                let started_at = state.quota_started_at;
+                state
+                    .poll_non_blocking(now)
+                    .map(|result| (started_at, result))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn upstream_result_rx_mut(
         &mut self,
     ) -> Option<&mut oneshot::Receiver<UpstreamResult>> {
@@ -950,6 +974,88 @@ impl RequestEnvelope {
             pending_forward: state.pending_forward,
         });
         Ok(())
+    }
+
+    #[cfg(feature = "quota")]
+    pub(crate) fn transition_dispatch_ready_to_awaiting_quota(
+        &mut self,
+        quota_result_rx: oneshot::Receiver<Option<QuotaRejectedDecision>>,
+        quota_abort: AbortHandle,
+        quota_started_at: Instant,
+        quota_deadline: Instant,
+    ) -> Result<(), RequestStateError> {
+        let placeholder =
+            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
+                reason: CancellationReason::OperatorAbort,
+                snapshot: self.terminal_snapshot(),
+            }));
+        let state = match std::mem::replace(&mut self.execution, placeholder) {
+            RequestExecutionState::DispatchReady(state) => state,
+            other => {
+                quota_abort.abort();
+                self.execution = other;
+                return Err(RequestStateError::InvalidTransition {
+                    from: self.phase(),
+                    attempted: "transition_dispatch_ready_to_awaiting_quota",
+                });
+            }
+        };
+        self.execution = RequestExecutionState::AwaitingQuota(AwaitingQuotaState {
+            context: state.context,
+            routing: state.routing,
+            request_mode: state.request_mode,
+            request_body: state.request_body,
+            request_body_runtime: state.request_body_runtime,
+            pending_forward: state.pending_forward,
+            quota_result_rx,
+            quota_abort,
+            quota_started_at,
+            quota_deadline,
+        });
+        Ok(())
+    }
+
+    #[cfg(feature = "quota")]
+    pub(crate) fn transition_awaiting_quota_to_dispatch_ready(
+        &mut self,
+    ) -> Result<(), RequestStateError> {
+        let state = match self.take_awaiting_quota_state() {
+            Some(state) => state,
+            None => {
+                return Err(RequestStateError::InvalidTransition {
+                    from: self.phase(),
+                    attempted: "transition_awaiting_quota_to_dispatch_ready",
+                });
+            }
+        };
+        self.execution = RequestExecutionState::DispatchReady(DispatchReadyState {
+            context: state.context,
+            routing: state.routing,
+            request_mode: state.request_mode,
+            request_body: state.request_body,
+            request_body_runtime: state.request_body_runtime,
+            pending_forward: state.pending_forward,
+        });
+        Ok(())
+    }
+
+    #[cfg(feature = "quota")]
+    fn take_awaiting_quota_state(&mut self) -> Option<AwaitingQuotaState> {
+        let placeholder =
+            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
+                reason: CancellationReason::OperatorAbort,
+                snapshot: self.terminal_snapshot(),
+            }));
+        match std::mem::replace(&mut self.execution, placeholder) {
+            RequestExecutionState::AwaitingQuota(state) => {
+                state.quota_abort.abort();
+                Some(state)
+            }
+            other => {
+                self.execution = other;
+                None
+            }
+        }
     }
 
     pub(crate) fn take_awaiting_auth_state(&mut self) -> Option<AwaitingAuthState> {

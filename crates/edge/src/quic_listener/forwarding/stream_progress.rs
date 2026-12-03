@@ -382,6 +382,41 @@ impl Http3Service {
                 }
             }
 
+            #[cfg(feature = "quota")]
+            let quota_ready = streams
+                .get_mut(&stream_id)
+                .and_then(|req| req.poll_awaiting_quota_non_blocking(now));
+
+            #[cfg(feature = "quota")]
+            if let Some(quota_result) = quota_ready {
+                let keep_stream = if let Some(req) = streams.get_mut(&stream_id) {
+                    Self::materialize_forward_after_quota(
+                        stream_id,
+                        req,
+                        h3,
+                        quic,
+                        exec_ctx,
+                        shared_ctx,
+                        Some(quota_result),
+                    )?
+                } else {
+                    false
+                };
+                if !keep_stream {
+                    if let Some(req) = streams.get_mut(&stream_id)
+                        && !req.execution.is_terminal()
+                    {
+                        terminalize_stream(
+                            req,
+                            TerminalReason::Cancelled(CancellationReason::OperatorAbort),
+                            metrics,
+                        );
+                    }
+                    streams.remove(&stream_id);
+                    continue;
+                }
+            }
+
             let can_poll_upstream = streams
                 .get(&stream_id)
                 .is_some_and(can_poll_upstream_result);
