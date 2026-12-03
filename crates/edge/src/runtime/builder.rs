@@ -122,13 +122,9 @@ impl RuntimeBuilder {
         let shard_count = transport_policy.packet_shards_per_worker.max(1);
         let http3_execution_units = http3_execution_units_per_worker(shard_count);
         let topology = &transport_policy.topology;
-        let quic_worker_slots = topology
-            .http3_worker_count()
-            .saturating_mul(http3_execution_units);
+        let quic_worker_slots = topology.http3_worker_count() * http3_execution_units;
         let pingora_worker_slots = topology.pingora_worker_count();
-        let worker_slots = quic_worker_slots
-            .saturating_add(pingora_worker_slots)
-            .saturating_add(1);
+        let worker_slots = quic_worker_slots + pingora_worker_slots + 1;
         let control_worker_slot = worker_slots - 1;
         let mut worker_identities = Vec::with_capacity(control_worker_slot);
         for listener in config.listener_runtime_configs() {
@@ -138,9 +134,8 @@ impl RuntimeBuilder {
             );
             let protocol = listener.listen.listen.protocol.trim().to_ascii_lowercase();
             for worker in 0..listener.http3_worker_count {
-                let worker_slot_base = listener
-                    .http3_worker_slot_base
-                    .saturating_add(worker.saturating_mul(http3_execution_units));
+                let worker_slot_base =
+                    listener.http3_worker_slot_base + worker * http3_execution_units;
                 if shard_count > 1 {
                     worker_identities.push(crate::WorkerMetricIdentity {
                         slot: worker_slot_base,
@@ -150,9 +145,7 @@ impl RuntimeBuilder {
                     });
                 }
                 for shard in 0..shard_count {
-                    let slot = worker_slot_base
-                        .saturating_add(usize::from(shard_count > 1))
-                        .saturating_add(shard);
+                    let slot = worker_slot_base + usize::from(shard_count > 1) + shard;
                     worker_identities.push(crate::WorkerMetricIdentity {
                         slot,
                         listener: listener_identity.clone(),
@@ -162,7 +155,7 @@ impl RuntimeBuilder {
                 }
             }
             for worker in 0..listener.pingora_worker_count {
-                let slot = listener.pingora_worker_slot_base.saturating_add(worker);
+                let slot = listener.pingora_worker_slot_base + worker;
                 worker_identities.push(crate::WorkerMetricIdentity {
                     slot,
                     listener: listener_identity.clone(),
