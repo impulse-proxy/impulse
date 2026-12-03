@@ -53,7 +53,6 @@ pub(crate) fn build_h2_request_for_target(
         forwarded,
         include_host_header: !websocket_extended_connect,
         preserve_upgrade: false,
-        sanitize_transport_headers: true,
     })?;
     let builder = Request::builder().method(upstream_method.clone());
     let mut builder = copy_sanitized_request_headers(

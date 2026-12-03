@@ -49,7 +49,6 @@ pub struct RequestPolicyHeaderInput<'a> {
     pub forwarded: RequestForwardedContext,
     pub include_host_header: bool,
     pub preserve_upgrade: bool,
-    pub sanitize_transport_headers: bool,
 }
 
 pub type RequestPolicyHeaderMutationOverlay =
@@ -71,10 +70,14 @@ pub fn request_policy_header_mutations(
     input: RequestPolicyHeaderInput<'_>,
 ) -> Result<RequestPolicyHeaderMutationOverlay, BridgeError> {
     let mut overlay = RequestPolicyHeaderMutationOverlay::new();
-    match apply_request_policy_header_mutations(input, |name, value| {
-        overlay.push((name, value));
-        Ok::<_, Infallible>(())
-    }) {
+    match apply_request_policy_header_mutations_with_transport_sanitization(
+        input,
+        true,
+        |name, value| {
+            overlay.push((name, value));
+            Ok::<_, Infallible>(())
+        },
+    ) {
         Ok(()) => Ok(overlay),
         Err(RequestPolicyHeaderMutationError::Policy(error)) => Err(error),
         Err(RequestPolicyHeaderMutationError::Apply(never)) => match never {},
@@ -83,6 +86,14 @@ pub fn request_policy_header_mutations(
 
 pub fn apply_request_policy_header_mutations<E>(
     input: RequestPolicyHeaderInput<'_>,
+    apply: impl FnMut(HeaderName, Option<HeaderValue>) -> Result<(), E>,
+) -> Result<(), RequestPolicyHeaderMutationError<E>> {
+    apply_request_policy_header_mutations_with_transport_sanitization(input, false, apply)
+}
+
+fn apply_request_policy_header_mutations_with_transport_sanitization<E>(
+    input: RequestPolicyHeaderInput<'_>,
+    sanitize_transport_headers: bool,
     mut apply: impl FnMut(HeaderName, Option<HeaderValue>) -> Result<(), E>,
 ) -> Result<(), RequestPolicyHeaderMutationError<E>> {
     let RequestPolicyHeaderInput {
@@ -94,7 +105,6 @@ pub fn apply_request_policy_header_mutations<E>(
         forwarded,
         include_host_header,
         preserve_upgrade,
-        sanitize_transport_headers,
     } = input;
     let RequestBuildTarget { endpoint, policies } = target;
     let mut host_from_headers = None;

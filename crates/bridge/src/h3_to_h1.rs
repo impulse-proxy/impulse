@@ -55,7 +55,6 @@ pub(crate) fn build_h1_request(
         forwarded,
         include_host_header: true,
         preserve_upgrade,
-        sanitize_transport_headers: true,
     })?;
     let builder = Request::builder().method(method.clone());
     let mut builder = copy_sanitized_request_headers(
