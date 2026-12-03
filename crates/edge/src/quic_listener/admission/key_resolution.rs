@@ -384,7 +384,7 @@ pub(crate) fn compile_static_jwt_keys(
 }
 
 fn resolve_matching_compiled_asymmetric_key<'a, K: CompiledJwtVerificationKey>(
-    keys: &'a [K],
+    keys: &[K],
     algorithm: JwtAlgorithm,
     requested_kid: Option<&str>,
     source: JwtVerificationKeySource,
