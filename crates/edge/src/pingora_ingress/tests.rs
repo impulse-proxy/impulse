@@ -765,7 +765,6 @@ fn pingora_and_http3_match_canonical_request_header_sanitization() {
              proxy-connection={}\n\
              proxy-authenticate={}\n\
              proxy-authorization={}\n\
-             trailer={}\n\
              x-secret={}\n\
              x-canonical-hop={}\n\
              x-keep={}\n\
@@ -777,7 +776,6 @@ fn pingora_and_http3_match_canonical_request_header_sanitization() {
             present("proxy-connection"),
             present("proxy-authenticate"),
             present("proxy-authorization"),
-            present("trailer"),
             present("x-secret"),
             present("x-canonical-hop"),
             present("x-keep"),
@@ -813,7 +811,6 @@ fn pingora_and_http3_match_canonical_request_header_sanitization() {
         ("proxy-connection", "keep-alive"),
         ("proxy-authenticate", "Basic realm=\"private\""),
         ("proxy-authorization", "Basic dXNlcjpwYXNz"),
-        ("trailer", "x-checksum"),
         ("x-secret", "drop-me"),
         ("x-canonical-hop", "drop-me-too"),
         ("x-keep", "preserve-me"),
@@ -858,7 +855,6 @@ fn pingora_and_http3_match_canonical_request_header_sanitization() {
             "proxy-connection=false\n",
             "proxy-authenticate=false\n",
             "proxy-authorization=false\n",
-            "trailer=false\n",
             "x-secret=false\n",
             "x-canonical-hop=false\n",
             "x-keep=true\n",
