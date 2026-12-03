@@ -59,7 +59,6 @@ pub(crate) fn build_h2_request_for_target(
         builder,
         RequestHeaderSanitizationInput {
             headers,
-            policy_header_mutations: &policy_mutations,
             preserve_upgrade: false,
         },
     );
