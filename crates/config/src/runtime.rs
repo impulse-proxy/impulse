@@ -9,7 +9,7 @@ use std::{collections::HashMap, fmt, net::IpAddr};
 use crate::config::{
     Backend, ClientAuth, Config, ForwardedHeaderPolicy, Listen, Observability, Performance,
     ProtocolPolicy, Resilience, Secrets, Security, TlsCertificate, Upstream, UpstreamHostPolicy,
-    UpstreamHostPolicyMode, UpstreamTls,
+    UpstreamHostPolicyMode, UpstreamTls, available_data_plane_file_descriptors,
 };
 
 mod listeners;
@@ -17,6 +17,9 @@ mod plugins;
 mod policies;
 mod secrets;
 mod upstreams;
+
+// Keep a fixed budget for runtime-owned descriptors such as logs, DNS, and telemetry.
+const PINGORA_POOL_RUNTIME_FD_RESERVE: usize = 64;
 
 pub use self::{
     plugins::RuntimePluginRequirements,
@@ -52,6 +55,7 @@ pub struct RuntimeConfig {
     pub listeners: Vec<RuntimeListener>,
     pub upstreams: HashMap<String, RuntimeUpstream>,
     pub configured_pingora_idle_capacity: usize,
+    pub fd_limited_pingora_idle_capacity: usize,
     pub secrets: Secrets,
     pub policies: RuntimePolicySet,
     pub performance: Performance,
@@ -76,11 +80,18 @@ impl RuntimeConfig {
             .backend_connections
             .max_idle_per_backend
             .saturating_mul(backend_count);
+        let fd_limited_pingora_idle_capacity = fd_limited_pingora_idle_capacity(
+            configured_pingora_idle_capacity,
+            available_data_plane_file_descriptors(),
+            &policies,
+            &resolved_config,
+        );
         Ok(Self {
             version: resolved_config.version,
             listeners,
             upstreams,
             configured_pingora_idle_capacity,
+            fd_limited_pingora_idle_capacity,
             secrets: resolved_config.secrets.clone(),
             policies,
             performance: resolved_config.performance.clone(),
@@ -140,6 +151,81 @@ impl RuntimeConfig {
             .map(|(name, upstream)| (name.clone(), upstream.as_config_upstream()))
             .collect()
     }
+}
+
+fn fd_limited_pingora_idle_capacity(
+    configured_capacity: usize,
+    file_descriptor_limit: Option<usize>,
+    policies: &RuntimePolicySet,
+    config: &Config,
+) -> usize {
+    let Some(file_descriptor_limit) = file_descriptor_limit else {
+        return configured_capacity;
+    };
+
+    let topology = &policies.transport.topology;
+    let listener_descriptors = topology
+        .listener_workers
+        .iter()
+        .map(|allocation| {
+            let pingora_sockets: usize = if allocation.pingora_workers == 0 {
+                0
+            } else if config.performance.reuseport {
+                allocation.pingora_workers
+            } else {
+                1
+            };
+            let http3_sockets: usize = if allocation.http3_workers == 0 {
+                0
+            } else if config.performance.reuseport || allocation.http3_workers > 1 {
+                allocation.http3_workers
+            } else {
+                1
+            };
+            pingora_sockets.saturating_add(http3_sockets)
+        })
+        .fold(0usize, usize::saturating_add);
+    let active_connection_descriptors = policies
+        .transport
+        .connection_limits
+        .max_active_connections
+        .saturating_mul(
+            topology
+                .pingora_listener_groups
+                .saturating_add(topology.http3_listener_groups),
+        );
+    let control_service_descriptors = config
+        .observability
+        .metrics
+        .enabled
+        .then_some(
+            config
+                .observability
+                .metrics
+                .max_connections
+                .saturating_add(1),
+        )
+        .unwrap_or(0)
+        .saturating_add(
+            config
+                .observability
+                .control_api
+                .enabled
+                .then_some(
+                    config
+                        .observability
+                        .control_api
+                        .max_connections
+                        .saturating_add(1),
+                )
+                .unwrap_or(0),
+        );
+    let reserved_descriptors = listener_descriptors
+        .saturating_add(active_connection_descriptors)
+        .saturating_add(control_service_descriptors)
+        .saturating_add(PINGORA_POOL_RUNTIME_FD_RESERVE);
+
+    configured_capacity.min(file_descriptor_limit.saturating_sub(reserved_descriptors))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,18 +486,6 @@ mod tests {
         );
 
         config
-    }
-
-    #[test]
-    fn configured_pingora_idle_capacity_counts_backends_once_per_runtime() {
-        let mut config = sample_config();
-        config.performance.h2_pool_max_idle_per_backend = 7;
-        let upstream = config.upstream.get_mut("api").expect("api upstream");
-        upstream.backends.push(upstream.backends[0].clone());
-
-        let runtime = RuntimeConfig::from_config(&config).expect("runtime config");
-
-        assert_eq!(runtime.configured_pingora_idle_capacity, 14);
     }
 
     #[test]

@@ -13,10 +13,7 @@ use impulse_bridge::response::{
     ResponseBodyMode, ResponseNormalizationProtocol, ResponseProtocolConstraints,
     normalize_response_trailers,
 };
-use impulse_config::{
-    backend_endpoint::BackendEndpoint, config::available_data_plane_file_descriptors,
-    runtime::ListenerRuntimeConfig,
-};
+use impulse_config::{backend_endpoint::BackendEndpoint, runtime::ListenerRuntimeConfig};
 use impulse_contracts::{
     AlternateBackendFailureReason, HealthFailureReason, IngressProtocol,
     PluginExecutionObservation, PluginExecutionOutcome, PluginHeaderMutation, PluginKind,
@@ -656,10 +653,7 @@ pub fn spawn_pingora_ingress_listener(
     if total_pingora_workers == 0 {
         return Err("runtime topology has no allocated Pingora workers".to_string());
     }
-    let descriptor_idle_capacity = available_data_plane_file_descriptors()
-        .map(|limit| limit / 2)
-        .unwrap_or(usize::MAX);
-    let fd_limited_idle_capacity = configured_total_idle_capacity.min(descriptor_idle_capacity);
+    let fd_limited_idle_capacity = current.runtime_config.fd_limited_pingora_idle_capacity;
     let per_worker_idle_capacity =
         per_worker_keepalive_capacity(fd_limited_idle_capacity, total_pingora_workers);
     let total_idle_capacity = per_worker_idle_capacity * total_pingora_workers;
