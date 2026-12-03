@@ -597,6 +597,7 @@ impl RuntimeBuilder {
                 pingora_load_balancing,
                 upstream_inflight,
                 global_inflight: Arc::new(Semaphore::new(global_inflight_limit)),
+                async_policy_execution: Arc::new(Semaphore::new(global_inflight_limit)),
                 routing_index,
                 resilience,
                 generation_tasks: Arc::new(RuntimeTaskRegistry::new()),

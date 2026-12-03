@@ -984,6 +984,7 @@ impl Http3Service {
         quic: &mut quiche::Connection,
         request_start: Instant,
         metrics: &Metrics,
+        runtime_generation: &crate::runtime::generation::RuntimeGenerationState,
         pre_auth: PreAdmissionNextState,
         finalization: RequestFinalizationConfig,
     ) -> Result<Option<StartedRequestEnvelope>, quiche::h3::Error> {
@@ -1034,7 +1035,11 @@ impl Http3Service {
                     ExternalAuthTaskConfig::from_external_auth(&external_auth).disposition;
                 let pending_forward = Arc::clone(&request.request.state.pending_forward);
                 let auth_started_at = metrics.detailed_plugin_timing_enabled().then(Instant::now);
-                let auth_start = match start_external_auth_task(pending_forward, external_auth) {
+                let auth_start = match start_external_auth_task(
+                    pending_forward,
+                    external_auth,
+                    runtime_generation,
+                ) {
                     Ok(start) => Some(start),
                     Err(err) => {
                         observe_external_auth_plugin_completion(

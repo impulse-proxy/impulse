@@ -67,6 +67,7 @@ type QuotaCompletion = ();
 fn start_deferred_quota_plugin(
     pending_forward: Arc<PendingForward>,
     deadline: Instant,
+    generation: &crate::runtime::generation::RuntimeGenerationState,
 ) -> Result<Option<QuotaTaskStart>, ProxyError> {
     if !pending_forward
         .plugin_plan
@@ -76,9 +77,11 @@ fn start_deferred_quota_plugin(
     {
         return Ok(None);
     }
+    let task_permit = generation.try_acquire_async_policy_permit()?;
     let (tx, result_rx) = oneshot::channel();
     let task_pending_forward = Arc::clone(&pending_forward);
     let task = async move {
+        let _task_permit = task_permit;
         let header_lookup = |name: &str| task_pending_forward.policy_header(name);
         let request = impulse_contracts::PluginRequestView {
             request_id: task_pending_forward.request_id,
@@ -130,7 +133,11 @@ impl Http3Service {
     ) -> Result<bool, quiche::h3::Error> {
         #[cfg(feature = "quota")]
         if let Some(pending_forward) = req.pending_forward().cloned() {
-            match start_deferred_quota_plugin(pending_forward, req.total_request_deadline) {
+            match start_deferred_quota_plugin(
+                pending_forward,
+                req.total_request_deadline,
+                shared_ctx.runtime_generation,
+            ) {
                 Ok(Some(task)) => {
                     if let Err(state_error) = req.transition_dispatch_ready_to_awaiting_quota(
                         task.result_rx,
@@ -916,6 +923,7 @@ impl Http3Service {
                         &mut connection.quic,
                         request_start,
                         metrics,
+                        shared_ctx.runtime_generation,
                         pre_auth,
                         RequestFinalizationConfig {
                             routing_transparency_enabled,

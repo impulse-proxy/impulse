@@ -12,7 +12,7 @@ use impulse_config::{
     },
 };
 use impulse_contracts::{BackendId, ListenerId, RouteId, UpstreamId};
-use impulse_errors::ProxyError;
+use impulse_errors::{PoolError, ProxyError};
 use impulse_lb::{
     pingora_backend::{GenerationSelector, SharedPingoraLoadBalancingRuntimeState},
     upstream_pool::UpstreamPool,
@@ -20,7 +20,7 @@ use impulse_lb::{
 use impulse_operations::watchdog::WatchdogCoordinator;
 use impulse_plugins::{CompiledGenerationPluginPlans, CompiledPluginPlan, RouteExecutionClass};
 use impulse_transport::{SharedDnsResolver, UpstreamTransportPool};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     Metrics,
@@ -362,6 +362,8 @@ pub struct RuntimeGenerationState {
     pub upstream_inflight: Arc<[Arc<Semaphore>]>,
     /// Global inflight semaphore.
     pub global_inflight: Arc<Semaphore>,
+    /// Capacity bounding asynchronous external-auth and quota work.
+    pub async_policy_execution: Arc<Semaphore>,
     /// Routing index for this generation.
     pub routing_index: Arc<RouteIndex>,
     /// Resilience runtime (adaptive admission, hedging, retries).
@@ -371,6 +373,18 @@ pub struct RuntimeGenerationState {
 }
 
 impl RuntimeGenerationState {
+    pub(crate) fn try_acquire_async_policy_permit(
+        &self,
+    ) -> Result<OwnedSemaphorePermit, ProxyError> {
+        Arc::clone(&self.async_policy_execution)
+            .try_acquire_owned()
+            .map_err(|_| {
+                ProxyError::Pool(PoolError::BackendOverloaded(
+                    "asynchronous policy execution capacity exhausted".to_string(),
+                ))
+            })
+    }
+
     pub(crate) fn route_runtime(&self, upstream_id: UpstreamId) -> Option<&RouteRuntime> {
         self.route_runtimes.get(upstream_id.get() as usize)
     }
