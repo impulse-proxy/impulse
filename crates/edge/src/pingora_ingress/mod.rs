@@ -570,6 +570,7 @@ impl ServerApp for PingoraConnectionLimitedApp {
         shutdown: &ShutdownWatch,
     ) -> Option<Stream> {
         let current = self.runtime.current();
+        let metrics = &current.shared_state.shared_services().metrics;
         let listener = current.listener_runtime_config(&self.listener_label)?;
         let permit = self.drain.try_acquire_connection(
             listener
@@ -579,12 +580,7 @@ impl ServerApp for PingoraConnectionLimitedApp {
                 .max_active_connections,
         );
         let Some(_permit) = permit else {
-            current
-                .shared_state
-                .shared_services()
-                .metrics
-                .ingress_observations()
-                .inc_connection_cap_reject();
+            metrics.ingress_observations().inc_connection_cap_reject();
             return None;
         };
         metrics
