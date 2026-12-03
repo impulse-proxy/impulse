@@ -49,6 +49,7 @@ pub struct RequestPolicyHeaderInput<'a> {
     pub forwarded: RequestForwardedContext,
     pub include_host_header: bool,
     pub preserve_upgrade: bool,
+    pub sanitize_transport_headers: bool,
 }
 
 pub type RequestPolicyHeaderMutationOverlay =
@@ -93,6 +94,7 @@ pub fn apply_request_policy_header_mutations<E>(
         forwarded,
         include_host_header,
         preserve_upgrade,
+        sanitize_transport_headers,
     } = input;
     let RequestBuildTarget { endpoint, policies } = target;
     let mut host_from_headers = None;
@@ -102,7 +104,9 @@ pub fn apply_request_policy_header_mutations<E>(
     let mut x_forwarded_host_from_headers = smallvec::SmallVec::<[&[u8]; 4]>::new();
 
     for (header_name, header_value) in headers {
-        if should_strip_request_transport_header(header_name, headers, preserve_upgrade) {
+        if sanitize_transport_headers
+            && should_strip_request_transport_header(header_name, headers, preserve_upgrade)
+        {
             continue;
         }
         let name = header_name.as_str().as_bytes();
@@ -143,7 +147,7 @@ pub fn apply_request_policy_header_mutations<E>(
     for mutation in policy_header_mutations {
         let header_name =
             HeaderName::from_bytes(mutation.name).map_err(|_| BridgeError::InvalidHeader)?;
-        if should_strip_proxy_header(&header_name, preserve_upgrade)
+        if (sanitize_transport_headers && should_strip_proxy_header(&header_name, preserve_upgrade))
             || header_name == http::header::HOST
         {
             continue;
@@ -173,7 +177,12 @@ pub fn apply_request_policy_header_mutations<E>(
             .map_or_else(
                 || {
                     headers.contains_key(name)
-                        && !should_strip_request_transport_header(name, headers, preserve_upgrade)
+                        && (!sanitize_transport_headers
+                            || !should_strip_request_transport_header(
+                                name,
+                                headers,
+                                preserve_upgrade,
+                            ))
                 },
                 |mutation| mutation.value.is_some(),
             )

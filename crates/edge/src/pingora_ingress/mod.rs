@@ -1685,6 +1685,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 forwarded: impulse_bridge::request::RequestForwardedContext { client_addr },
                 include_host_header: true,
                 preserve_upgrade: false,
+                sanitize_transport_headers: false,
             },
             |name, value| match value {
                 Some(value) => upstream_request.insert_header(name, value),
