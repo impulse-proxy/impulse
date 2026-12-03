@@ -306,6 +306,8 @@ impl RequestEnvelope {
         match &self.execution {
             RequestExecutionState::Intake(state) => state.request_mode,
             RequestExecutionState::AwaitingAuth(state) => state.request_mode,
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(state) => state.request_mode,
             RequestExecutionState::DispatchReady(state) => state.request_mode,
             RequestExecutionState::Admitted(state) => state.request_mode,
             RequestExecutionState::AwaitingUpstream(state) => state.request_mode,
@@ -318,6 +320,8 @@ impl RequestEnvelope {
         match &self.execution {
             RequestExecutionState::Intake(state) => state.request_body,
             RequestExecutionState::AwaitingAuth(state) => state.request_body,
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(state) => state.request_body,
             RequestExecutionState::DispatchReady(state) => state.request_body,
             RequestExecutionState::Admitted(state) => state.request_body,
             RequestExecutionState::AwaitingUpstream(state) => state.request_body,
@@ -337,6 +341,8 @@ impl RequestEnvelope {
         match &mut self.execution {
             RequestExecutionState::Intake(state) => state.request_body = next,
             RequestExecutionState::AwaitingAuth(state) => state.request_body = next,
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(state) => state.request_body = next,
             RequestExecutionState::DispatchReady(state) => state.request_body = next,
             RequestExecutionState::Admitted(state) => state.request_body = next,
             RequestExecutionState::AwaitingUpstream(state) => state.request_body = next,
@@ -397,6 +403,8 @@ impl RequestEnvelope {
     pub fn total_request_timeout_reason(&self) -> TimeoutReason {
         match &self.execution {
             RequestExecutionState::AwaitingAuth(_) => TimeoutReason::ExternalAuth,
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(_) => TimeoutReason::Quota,
             RequestExecutionState::StreamingResponse(_) => TimeoutReason::ResponseBodyTotal,
             RequestExecutionState::AwaitingUpstream(state) => {
                 Self::pre_response_timeout_reason(state.request_mode, state.request_body)
@@ -436,6 +444,8 @@ impl RequestEnvelope {
             | RequestExecutionState::DispatchReady(_)
             | RequestExecutionState::Admitted(_)
             | RequestExecutionState::AwaitingAuth(_) => TimeoutReason::AwaitingUpstream,
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(_) => TimeoutReason::Quota,
             RequestExecutionState::Intake(_) | RequestExecutionState::Terminal(_) => {
                 TimeoutReason::AwaitingUpstream
             }
@@ -519,6 +529,8 @@ impl RequestEnvelope {
     pub fn pending_forward(&self) -> Option<&Arc<PendingForward>> {
         match &self.execution {
             RequestExecutionState::AwaitingAuth(state) => Some(&state.pending_forward),
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(state) => Some(&state.pending_forward),
             RequestExecutionState::DispatchReady(state) => Some(&state.pending_forward),
             RequestExecutionState::Admitted(state) => Some(&state.pending_forward),
             RequestExecutionState::AwaitingUpstream(state) => Some(&state.pending_forward),
@@ -531,6 +543,8 @@ impl RequestEnvelope {
     pub fn pending_forward_mut(&mut self) -> Option<&mut Arc<PendingForward>> {
         match &mut self.execution {
             RequestExecutionState::AwaitingAuth(state) => Some(&mut state.pending_forward),
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(state) => Some(&mut state.pending_forward),
             RequestExecutionState::DispatchReady(state) => Some(&mut state.pending_forward),
             RequestExecutionState::Admitted(state) => Some(&mut state.pending_forward),
             RequestExecutionState::AwaitingUpstream(state) => Some(&mut state.pending_forward),
@@ -877,10 +891,14 @@ impl RequestEnvelope {
             &mut self.execution,
             RequestExecutionState::Terminal(terminal),
         );
-        if let RequestExecutionState::StreamingResponse(state) = prior_execution
-            && let Some(abort) = state.response_body_pump_abort
+        if let RequestExecutionState::StreamingResponse(state) = &prior_execution
+            && let Some(abort) = &state.response_body_pump_abort
         {
             abort.abort();
+        }
+        #[cfg(feature = "quota")]
+        if let RequestExecutionState::AwaitingQuota(state) = &prior_execution {
+            state.quota_abort.abort();
         }
     }
 
@@ -984,6 +1002,10 @@ impl RequestEnvelope {
         if let RequestExecutionState::AwaitingAuth(state) = &prior_execution {
             state.auth_abort.abort();
         }
+        #[cfg(feature = "quota")]
+        if let RequestExecutionState::AwaitingQuota(state) = &prior_execution {
+            state.quota_abort.abort();
+        }
         if let RequestExecutionState::StreamingResponse(state) = &prior_execution
             && let Some(abort) = &state.response_body_pump_abort
         {
@@ -1037,6 +1059,8 @@ impl RequestEnvelope {
         match &self.execution {
             RequestExecutionState::Intake(_) | RequestExecutionState::Terminal(_) => None,
             RequestExecutionState::AwaitingAuth(state) => state.request_body_runtime.as_ref(),
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(state) => state.request_body_runtime.as_ref(),
             RequestExecutionState::DispatchReady(state) => state.request_body_runtime.as_ref(),
             RequestExecutionState::Admitted(state) => state.request_body_runtime.as_ref(),
             RequestExecutionState::AwaitingUpstream(state) => state.request_body_runtime.as_ref(),
@@ -1048,6 +1072,8 @@ impl RequestEnvelope {
         match &mut self.execution {
             RequestExecutionState::Intake(_) | RequestExecutionState::Terminal(_) => None,
             RequestExecutionState::AwaitingAuth(state) => state.request_body_runtime.as_mut(),
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(state) => state.request_body_runtime.as_mut(),
             RequestExecutionState::DispatchReady(state) => state.request_body_runtime.as_mut(),
             RequestExecutionState::Admitted(state) => state.request_body_runtime.as_mut(),
             RequestExecutionState::AwaitingUpstream(state) => state.request_body_runtime.as_mut(),
@@ -1058,6 +1084,11 @@ impl RequestEnvelope {
     fn buffered_request_body_bytes(execution: &RequestExecutionState) -> usize {
         match execution {
             RequestExecutionState::AwaitingAuth(state) => state
+                .request_body_runtime
+                .as_ref()
+                .map_or(0, |runtime| runtime.body_buf_bytes),
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(state) => state
                 .request_body_runtime
                 .as_ref()
                 .map_or(0, |runtime| runtime.body_buf_bytes),
@@ -1084,6 +1115,8 @@ impl RequestEnvelope {
     fn terminal_snapshot(&self) -> TerminalSnapshot {
         let routing = match &self.execution {
             RequestExecutionState::AwaitingAuth(state) => Some(state.routing.clone()),
+            #[cfg(feature = "quota")]
+            RequestExecutionState::AwaitingQuota(state) => Some(state.routing.clone()),
             RequestExecutionState::DispatchReady(state) => Some(state.routing.clone()),
             RequestExecutionState::Admitted(state) => Some(state.routing.clone()),
             RequestExecutionState::AwaitingUpstream(state) => Some(state.routing.clone()),

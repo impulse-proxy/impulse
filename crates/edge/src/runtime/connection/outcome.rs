@@ -609,6 +609,7 @@ fn infer_terminal_status(state: &TerminalState) -> Option<StatusCode> {
                 | TimeoutReason::RequestBodyTotal
                 | TimeoutReason::TotalRequest => StatusCode::REQUEST_TIMEOUT,
                 TimeoutReason::ExternalAuth
+                | TimeoutReason::Quota
                 | TimeoutReason::AwaitingUpstream
                 | TimeoutReason::ResponseBodyIdle
                 | TimeoutReason::ResponseBodyTotal => StatusCode::GATEWAY_TIMEOUT,

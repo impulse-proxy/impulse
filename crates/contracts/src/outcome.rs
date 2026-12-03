@@ -66,6 +66,7 @@ pub enum TimeoutReason {
     RequestBodyIdle,
     RequestBodyTotal,
     ExternalAuth,
+    Quota,
     TotalRequest,
     AwaitingUpstream,
     ResponseBodyIdle,
