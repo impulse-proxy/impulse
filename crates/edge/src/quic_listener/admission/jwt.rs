@@ -32,12 +32,15 @@ pub(crate) fn validate_jwt_token(
     jwt: &RuntimeJwtAuth,
     now: SystemTime,
 ) -> Result<ValidatedJwt, JwtValidationFailure> {
-    validate_jwt_token_for_generation(token, jwt, 0, now)
+    let static_keys = compile_static_jwt_keys(jwt)
+        .map_err(|failure| JwtValidationFailure::new(failure.reason))?;
+    validate_jwt_token_for_generation_with_static_keys(token, jwt, &static_keys, 0, now)
 }
 
-pub(crate) fn validate_jwt_token_for_generation(
+pub(crate) fn validate_jwt_token_for_generation_with_static_keys(
     token: &str,
     jwt: &RuntimeJwtAuth,
+    static_keys: &[CompiledStaticJwtKey],
     generation: u64,
     now: SystemTime,
 ) -> Result<ValidatedJwt, JwtValidationFailure> {
@@ -47,7 +50,9 @@ pub(crate) fn validate_jwt_token_for_generation(
     )?;
     let algorithm = config_algorithm(parsed.algorithm());
     let kid = parsed.kid().map(str::to_owned);
-    let key = match JwtKeyResolver::new(jwt, algorithm, kid.as_deref(), generation).resolve() {
+    let key = match JwtKeyResolver::new(jwt, static_keys, algorithm, kid.as_deref(), generation)
+        .resolve()
+    {
         JwtKeyResolution::Found(resolved) | JwtKeyResolution::StaleButUsable(resolved) => {
             resolved.key
         }

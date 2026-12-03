@@ -73,10 +73,12 @@ pub(super) use self::jwt::validated_hs256_jwt_claims;
 #[cfg(feature = "jwt-auth")]
 pub(crate) use self::jwt::{
     JwtValidationFailure, JwtValidationFailureReason, log_jwt_validation_rejection,
-    observe_jwt_validation_failure, validate_jwt_token_for_generation,
+    observe_jwt_validation_failure, validate_jwt_token_for_generation_with_static_keys,
 };
 #[cfg(all(test, feature = "jwt-auth"))]
 pub(super) use self::jwt::{jwt_claims_satisfy_rbac, validate_jwt_token};
+#[cfg(feature = "jwt-auth")]
+pub(crate) use self::key_resolution::{CompiledStaticJwtKey, compile_static_jwt_keys};
 #[cfg(feature = "jwt-auth")]
 use self::{jwt::*, key_resolution::*};
 

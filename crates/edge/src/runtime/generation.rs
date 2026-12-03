@@ -352,6 +352,10 @@ pub struct RuntimeGenerationState {
     pub(crate) observation_flags: Arc<RuntimeObservationFlags>,
     /// Immutable connection and per-upstream plugin plans compiled for this generation.
     pub plugin_plans: Arc<CompiledGenerationPluginPlans>,
+    /// Parsed static JWT verification keys indexed by upstream identity.
+    #[cfg(feature = "jwt-auth")]
+    pub(crate) jwt_static_verification_keys:
+        Arc<[Arc<[crate::quic_listener::CompiledStaticJwtKey]>]>,
     /// Precompiled route execution classes owned by this runtime generation.
     pub route_execution_classes: Arc<[RouteExecutionClass]>,
     /// Fully compiled route execution state, indexed by upstream identity.

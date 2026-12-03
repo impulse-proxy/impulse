@@ -169,7 +169,13 @@ impl<'a> EdgeRequestService<'a> {
                 |plugin, request| match plugin {
                     #[cfg(feature = "jwt-auth")]
                     CompiledRequestPlugin::JwtAuth(jwt) => {
-                        evaluate_compiled_jwt_policy(jwt, upstream_policy, request)
+                        let static_keys = self
+                            .generation
+                            .jwt_static_verification_keys
+                            .get(route.upstream_id.get() as usize)
+                            .map(|keys| keys.as_ref())
+                            .unwrap_or(&[]);
+                        evaluate_compiled_jwt_policy(jwt, upstream_policy, request, static_keys)
                     }
                     _ => SynchronousRequestPluginDecision::Continue,
                 },
@@ -489,6 +495,7 @@ fn evaluate_compiled_jwt_policy(
     compiled: &impulse_plugins::CompiledJwtAuth,
     policy: &RuntimeUpstreamPolicy,
     request: PluginRequestView<'_>,
+    static_keys: &[crate::quic_listener::CompiledStaticJwtKey],
 ) -> SynchronousRequestPluginDecision {
     use impulse_contracts::{AuthChallengeKind, PluginRejection, PluginRejectionReason};
 
@@ -518,9 +525,10 @@ fn evaluate_compiled_jwt_policy(
     let Some(token) = bearer_token(raw) else {
         return reject(PluginRejectionReason::JwtInvalid);
     };
-    let claims = match crate::quic_listener::validate_jwt_token_for_generation(
+    let claims = match crate::quic_listener::validate_jwt_token_for_generation_with_static_keys(
         token,
         jwt,
+        static_keys,
         compiled.generation(),
         SystemTime::now(),
     ) {

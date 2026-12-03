@@ -105,7 +105,8 @@ mod workers;
 
 #[cfg(feature = "jwt-auth")]
 pub(crate) use admission::{
-    log_jwt_validation_rejection, observe_jwt_validation_failure, validate_jwt_token_for_generation,
+    CompiledStaticJwtKey, compile_static_jwt_keys, log_jwt_validation_rejection,
+    observe_jwt_validation_failure, validate_jwt_token_for_generation_with_static_keys,
 };
 pub(crate) use async_runtime::{configure_async_runtime, install_control_plane_runtime};
 pub(in crate::quic_listener) use async_runtime::{

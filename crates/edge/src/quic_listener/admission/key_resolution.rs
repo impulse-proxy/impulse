@@ -14,6 +14,19 @@ pub(super) struct ResolvedJwtVerificationKey<'a> {
     pub(super) key: JwtVerificationKey<'a>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct CompiledStaticJwtKey {
+    pub(crate) kid: Option<String>,
+    pub(crate) algorithm: JwtAlgorithm,
+    pub(crate) key: JwtVerificationKey<'static>,
+}
+
+#[derive(Debug)]
+pub(crate) struct StaticJwtKeyCompileFailure {
+    pub(crate) index: usize,
+    pub(crate) reason: JwtValidationFailureReason,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum JwtKeyResolution<'a> {
     Found(ResolvedJwtVerificationKey<'a>),
@@ -31,6 +44,7 @@ pub(super) enum JwtKeyResolution<'a> {
 }
 pub(super) struct JwtKeyResolver<'a> {
     jwt: &'a RuntimeJwtAuth,
+    static_keys: &'a [CompiledStaticJwtKey],
     algorithm: JwtAlgorithm,
     kid: Option<&'a str>,
     generation: u64,
@@ -40,12 +54,14 @@ pub(super) struct JwtKeyResolver<'a> {
 impl<'a> JwtKeyResolver<'a> {
     pub(super) fn new(
         jwt: &'a RuntimeJwtAuth,
+        static_keys: &'a [CompiledStaticJwtKey],
         algorithm: JwtAlgorithm,
         kid: Option<&'a str>,
         generation: u64,
     ) -> Self {
         Self {
             jwt,
+            static_keys,
             algorithm,
             kid,
             generation,
@@ -167,8 +183,8 @@ impl<'a> JwtKeyResolver<'a> {
     }
 
     fn resolve_static_asymmetric_source(&self) -> JwtKeyResolution<'a> {
-        resolve_matching_asymmetric_key(
-            &self.jwt.static_keys,
+        resolve_matching_compiled_asymmetric_key(
+            self.static_keys,
             self.algorithm,
             self.kid,
             JwtVerificationKeySource::StaticAsymmetricKeys,
@@ -247,6 +263,106 @@ impl<'a> JwtKeyResolver<'a> {
                 resolution
             }
         }
+    }
+}
+
+pub(crate) fn compile_static_jwt_keys(
+    jwt: &RuntimeJwtAuth,
+) -> Result<Vec<CompiledStaticJwtKey>, StaticJwtKeyCompileFailure> {
+    jwt.static_keys
+        .iter()
+        .enumerate()
+        .map(|(index, configured_key)| {
+            let metadata = static_key_metadata(configured_key).map_err(|failure| {
+                StaticJwtKeyCompileFailure {
+                    index,
+                    reason: failure.reason,
+                }
+            })?;
+            let configured_algorithm = metadata
+                .alg
+                .or_else(|| static_key_config_alg(configured_key));
+            let algorithms = configured_algorithm.map_or_else(
+                || {
+                    jwt.allowed_algorithms
+                        .iter()
+                        .copied()
+                        .filter(|algorithm| {
+                            matches!(algorithm, JwtAlgorithm::Rs256 | JwtAlgorithm::Es256)
+                        })
+                        .collect::<Vec<_>>()
+                },
+                |algorithm| vec![algorithm],
+            );
+
+            let mut parsed = None;
+            let mut failure = None;
+            for algorithm in algorithms {
+                match parse_static_verification_key(configured_key, algorithm) {
+                    Ok(key) => {
+                        if parsed.is_some() {
+                            return Err(StaticJwtKeyCompileFailure {
+                                index,
+                                reason: JwtValidationFailureReason::AmbiguousVerificationKey,
+                            });
+                        }
+                        parsed = Some((algorithm, key));
+                    }
+                    Err(error) => {
+                        if failure.is_none_or(|previous: JwtValidationFailure| {
+                            previous.reason == JwtValidationFailureReason::InvalidKeyType
+                        }) {
+                            failure = Some(error);
+                        }
+                    }
+                }
+            }
+            let Some((algorithm, key)) = parsed else {
+                return Err(StaticJwtKeyCompileFailure {
+                    index,
+                    reason: failure.map_or(JwtValidationFailureReason::InvalidKeyType, |error| {
+                        error.reason
+                    }),
+                });
+            };
+            Ok(CompiledStaticJwtKey {
+                kid: metadata.kid,
+                algorithm,
+                key,
+            })
+        })
+        .collect()
+}
+
+fn resolve_matching_compiled_asymmetric_key<'a>(
+    keys: &[CompiledStaticJwtKey],
+    algorithm: JwtAlgorithm,
+    requested_kid: Option<&str>,
+    source: JwtVerificationKeySource,
+    cache_state: JwtJwksCacheState,
+) -> JwtKeyResolution<'a> {
+    let mut candidates = keys.iter().filter(|key| {
+        key.algorithm == algorithm
+            && requested_kid.is_none_or(|requested_kid| key.kid.as_deref() == Some(requested_kid))
+    });
+    let Some(key) = candidates.next() else {
+        return JwtKeyResolution::KeyNotFound { source };
+    };
+    if candidates.next().is_some() {
+        return JwtKeyResolution::ConfigurationInvalid {
+            source,
+            reason: JwtValidationFailureReason::AmbiguousVerificationKey,
+        };
+    }
+    let resolved = ResolvedJwtVerificationKey {
+        source,
+        key: key.key.clone(),
+    };
+    match cache_state {
+        JwtJwksCacheState::Stale
+        | JwtJwksCacheState::RefreshFailedRetained
+        | JwtJwksCacheState::QuarantinedRetained => JwtKeyResolution::StaleButUsable(resolved),
+        _ => JwtKeyResolution::Found(resolved),
     }
 }
 
