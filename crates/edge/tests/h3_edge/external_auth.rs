@@ -105,27 +105,32 @@ async fn external_auth_allow_injects_headers_and_forwards() {
     })
     .await;
 
-    let auth_addr = start_http_auth_server(|req| async move {
-        assert_eq!(req.uri().path(), "/check");
-        assert_eq!(req.method(), http::Method::GET);
-        assert_eq!(
-            req.headers()
-                .get("x-impulse-original-method")
-                .and_then(|value| value.to_str().ok()),
-            Some("GET")
-        );
-        assert_eq!(
-            req.headers()
-                .get("x-auth-static")
-                .and_then(|value| value.to_str().ok()),
-            Some("1")
-        );
-        let response = Response::builder()
-            .status(http::StatusCode::NO_CONTENT)
-            .header("x-user-id", "alice")
-            .body(Full::new(Bytes::new()))
-            .expect("auth allow response");
-        Ok::<_, Infallible>(response)
+    let auth_requests = Arc::new(AtomicUsize::new(0));
+    let auth_request_count = Arc::clone(&auth_requests);
+    let auth_addr = start_http_auth_server(move |req| {
+        auth_request_count.fetch_add(1, Ordering::Relaxed);
+        async move {
+            assert_eq!(req.uri().path(), "/check");
+            assert_eq!(req.method(), http::Method::GET);
+            assert_eq!(
+                req.headers()
+                    .get("x-impulse-original-method")
+                    .and_then(|value| value.to_str().ok()),
+                Some("GET")
+            );
+            assert_eq!(
+                req.headers()
+                    .get("x-auth-static")
+                    .and_then(|value| value.to_str().ok()),
+                Some("1")
+            );
+            let response = Response::builder()
+                .status(http::StatusCode::NO_CONTENT)
+                .header("x-user-id", "alice")
+                .body(Full::new(Bytes::new()))
+                .expect("auth allow response");
+            Ok::<_, Infallible>(response)
+        }
     })
     .await;
 
@@ -147,6 +152,76 @@ async fn external_auth_allow_injects_headers_and_forwards() {
 
     assert_eq!(response.status, 200);
     assert_eq!(response.body, "backend user=alice");
+    assert_eq!(auth_requests.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_external_auth_does_not_block_other_http3_requests() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let backend_addr = start_h2_backend("backend response").await;
+    let (slow_started_tx, slow_started_rx) = std::sync::mpsc::channel();
+    let slow_started_tx = Arc::new(Mutex::new(Some(slow_started_tx)));
+    let auth_started = Arc::clone(&slow_started_tx);
+    let auth_addr = start_http_auth_server(move |req| {
+        let slow = req
+            .headers()
+            .get("x-impulse-original-path")
+            .and_then(|value| value.to_str().ok())
+            == Some("/slow");
+        if slow && let Some(sender) = auth_started.lock().expect("auth signal lock").take() {
+            let _ = sender.send(());
+        }
+        async move {
+            if slow {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Ok::<_, Infallible>(Response::new(Full::new(Bytes::new())))
+        }
+    })
+    .await;
+
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(&dir);
+    let mut config = make_config(0, cert, key, backend_addr.to_string());
+    configure_http_external_auth(
+        &mut config,
+        format!("http://{auth_addr}/check"),
+        1_000,
+        ExternalAuthFailureMode::FailClosed,
+        vec![],
+    );
+
+    let listener = Http3Service::new(config).expect("listener");
+    let (addr, stop, handle) = spawn_listener_loop(listener);
+    let slow_request =
+        tokio::task::spawn_blocking(move || run_h3_client_request(addr, "GET", "/slow", &[], None));
+    tokio::task::spawn_blocking(move || {
+        slow_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("slow auth request started");
+    })
+    .await
+    .expect("slow auth start waiter");
+
+    let fast_request =
+        tokio::task::spawn_blocking(move || run_h3_client_request(addr, "GET", "/fast", &[], None));
+    let fast_response = tokio::time::timeout(Duration::from_millis(200), fast_request)
+        .await
+        .expect("fast request should finish while slow auth is pending")
+        .expect("fast request task")
+        .expect("fast response");
+
+    assert_eq!(fast_response.status, 200);
+    assert!(!slow_request.is_finished());
+    let slow_response = slow_request
+        .await
+        .expect("slow request task")
+        .expect("slow response");
+    stop_listener_loop(stop, handle);
+    assert_eq!(slow_response.status, 200);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

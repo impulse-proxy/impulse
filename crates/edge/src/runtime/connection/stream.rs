@@ -17,6 +17,8 @@ use tokio::{
 };
 use tracing::Span;
 
+#[cfg(feature = "quota")]
+use crate::edge_core::request_execution::QuotaRejectedDecision;
 use crate::{
     OverloadShedReason,
     edge_core::request_completion::RequestCompletion,
@@ -93,6 +95,40 @@ impl AwaitingAuthState {
             Err(oneshot::error::TryRecvError::Empty) => None,
             Err(oneshot::error::TryRecvError::Closed) => Some(Err(ProxyError::Transport(
                 "external auth task dropped sender".into(),
+            ))),
+        }
+    }
+}
+
+#[cfg(feature = "quota")]
+pub struct AwaitingQuotaState {
+    pub context: RequestContext,
+    pub routing: RoutingSnapshot,
+    pub request_mode: RequestMode,
+    pub request_body: RequestBodyState,
+    pub request_body_runtime: Option<RequestBodyRuntime>,
+    pub pending_forward: Arc<PendingForward>,
+    pub(crate) quota_result_rx: oneshot::Receiver<Option<QuotaRejectedDecision>>,
+    pub quota_abort: AbortHandle,
+    pub quota_started_at: Instant,
+    pub quota_deadline: Instant,
+}
+
+#[cfg(feature = "quota")]
+impl AwaitingQuotaState {
+    pub(crate) fn poll_non_blocking(
+        &mut self,
+        now: Instant,
+    ) -> Option<Result<Option<QuotaRejectedDecision>, ProxyError>> {
+        if now >= self.quota_deadline {
+            return Some(Err(ProxyError::Timeout));
+        }
+
+        match self.quota_result_rx.try_recv() {
+            Ok(result) => Some(Ok(result)),
+            Err(oneshot::error::TryRecvError::Empty) => None,
+            Err(oneshot::error::TryRecvError::Closed) => Some(Err(ProxyError::Transport(
+                "quota task dropped sender".into(),
             ))),
         }
     }
@@ -286,6 +322,8 @@ impl TerminalState {
 pub enum RequestExecutionState {
     Intake(RequestIntakeState),
     AwaitingAuth(AwaitingAuthState),
+    #[cfg(feature = "quota")]
+    AwaitingQuota(AwaitingQuotaState),
     DispatchReady(DispatchReadyState),
     Admitted(AdmittedState),
     AwaitingUpstream(AwaitingUpstreamState),
@@ -314,6 +352,8 @@ impl RequestExecutionState {
             | Self::AwaitingAuth(_)
             | Self::DispatchReady(_)
             | Self::Admitted(_) => false,
+            #[cfg(feature = "quota")]
+            Self::AwaitingQuota(_) => false,
         }
     }
 
@@ -321,6 +361,8 @@ impl RequestExecutionState {
         match self {
             Self::Intake(state) => state.request_body.can_accept_downstream_body(),
             Self::AwaitingAuth(state) => state.request_body.can_accept_downstream_body(),
+            #[cfg(feature = "quota")]
+            Self::AwaitingQuota(state) => state.request_body.can_accept_downstream_body(),
             Self::DispatchReady(state) => state.request_body.can_accept_downstream_body(),
             Self::Admitted(state) => state.request_body.can_accept_downstream_body(),
             Self::AwaitingUpstream(state) => state.request_body.can_accept_downstream_body(),
@@ -347,6 +389,8 @@ impl RequestExecutionState {
             | Self::AwaitingAuth(_)
             | Self::DispatchReady(_)
             | Self::Admitted(_) => StreamPhase::ReceivingRequest,
+            #[cfg(feature = "quota")]
+            Self::AwaitingQuota(_) => StreamPhase::ReceivingRequest,
             Self::AwaitingUpstream(_) => StreamPhase::AwaitingUpstream,
             Self::StreamingResponse(_) => StreamPhase::SendingResponse,
             Self::Terminal(TerminalState::Completed(_)) => StreamPhase::Completed,
@@ -357,6 +401,8 @@ impl RequestExecutionState {
     pub fn admission_state(&self) -> StreamAdmissionState {
         match self {
             Self::AwaitingAuth(_) => StreamAdmissionState::WaitingForAuth,
+            #[cfg(feature = "quota")]
+            Self::AwaitingQuota(_) => StreamAdmissionState::WaitingForQuota,
             Self::DispatchReady(_)
             | Self::Admitted(_)
             | Self::AwaitingUpstream(_)

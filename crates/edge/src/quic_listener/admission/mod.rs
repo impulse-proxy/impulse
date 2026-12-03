@@ -1,5 +1,4 @@
 use std::{
-    future::Future,
     sync::{Arc, RwLock},
     time::{Duration, Instant, SystemTime},
 };
@@ -30,13 +29,8 @@ use impulse_policy::{AdaptivePermit, evaluate_adaptive_admission};
 use serde_json::Value;
 #[cfg(test)]
 use serial_test::serial;
-use tokio::{
-    runtime::RuntimeFlavor,
-    sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError},
-    task::block_in_place,
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
-use super::runtime_handle;
 use crate::{
     OverloadShedReason, RouteOutcome,
     resilience::{
@@ -79,10 +73,12 @@ pub(super) use self::jwt::validated_hs256_jwt_claims;
 #[cfg(feature = "jwt-auth")]
 pub(crate) use self::jwt::{
     JwtValidationFailure, JwtValidationFailureReason, log_jwt_validation_rejection,
-    observe_jwt_validation_failure, validate_jwt_token_for_generation,
+    observe_jwt_validation_failure, validate_jwt_token_for_generation_with_static_keys,
 };
 #[cfg(all(test, feature = "jwt-auth"))]
 pub(super) use self::jwt::{jwt_claims_satisfy_rbac, validate_jwt_token};
+#[cfg(feature = "jwt-auth")]
+pub(crate) use self::key_resolution::{CompiledStaticJwtKey, compile_static_jwt_keys};
 #[cfg(feature = "jwt-auth")]
 use self::{jwt::*, key_resolution::*};
 
@@ -273,22 +269,6 @@ pub(super) fn try_acquire_owned_with_micro_wait(
     // Never block the synchronous QUIC worker thread: acquire immediately or
     // shed. A blocking wait here stalls every connection on the shard.
     semaphore.try_acquire_owned().map(|permit| (permit, false))
-}
-
-pub(super) fn block_on_admission_future<F>(future: F) -> Option<F::Output>
-where
-    F: Future,
-{
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        return match handle.runtime_flavor() {
-            RuntimeFlavor::MultiThread => Some(block_in_place(|| handle.block_on(future))),
-            RuntimeFlavor::CurrentThread => None,
-            _engine => None,
-        };
-    }
-
-    let handle = runtime_handle()?;
-    Some(handle.block_on(future))
 }
 
 fn overloaded(reason: OverloadDecisionReason, retry_after_seconds: u32) -> OverloadDecision {
@@ -1023,6 +1003,7 @@ mod tests {
                     },
                     retained_until: None,
                 }],
+                compiled_keys: Arc::from([]),
                 refresh_in_flight: false,
                 last_refresh_started_at: Some(cache_now - Duration::from_secs(5)),
                 last_refresh_started_wall: Some(SystemTime::now() - Duration::from_secs(5)),
@@ -1210,6 +1191,7 @@ mod tests {
                     },
                     retained_until: None,
                 }],
+                compiled_keys: Arc::from([]),
                 refresh_in_flight: true,
                 last_refresh_started_at: Some(cache_now - Duration::from_secs(5)),
                 last_refresh_started_wall: Some(SystemTime::now() - Duration::from_secs(5)),
@@ -1292,6 +1274,7 @@ mod tests {
                     },
                     retained_until: Some(cache_now - Duration::from_secs(1)),
                 }],
+                compiled_keys: Arc::from([]),
                 refresh_in_flight: false,
                 last_refresh_started_at: Some(cache_now - Duration::from_secs(121)),
                 last_refresh_started_wall: Some(SystemTime::now() - Duration::from_secs(121)),
@@ -1501,6 +1484,7 @@ mod tests {
             },
             state: JwtJwksCacheState::NeverFetched,
             active_keys: Vec::new(),
+            compiled_keys: Arc::from([]),
             refresh_in_flight: false,
             last_refresh_started_at: None,
             last_refresh_started_wall: None,

@@ -12,6 +12,8 @@ use super::{
     prepare::{RequestFinalizationConfig, RequestRoutingInput, StartedRequestEnvelope},
     *,
 };
+#[cfg(feature = "quota")]
+use crate::edge_core::request_execution::QuotaRejectedDecision;
 use crate::{
     edge_core::body_guardrails::{
         BodyLimitKind, REQUEST_BODY_TOO_LARGE_BODY, RequestBodyGuardrailConfig,
@@ -48,48 +50,76 @@ pub(super) fn record_early_data_policy_decision(
 }
 
 #[cfg(feature = "quota")]
-fn execute_deferred_quota_plugin(
-    pending_forward: &PendingForward,
-    measure_duration: bool,
-) -> Option<(
-    Option<crate::edge_core::request_execution::QuotaRejectedDecision>,
-    Option<Duration>,
-)> {
+struct QuotaTaskStart {
+    result_rx: oneshot::Receiver<Option<QuotaRejectedDecision>>,
+    abort: tokio::task::AbortHandle,
+    started_at: Instant,
+    deadline: Instant,
+}
+
+#[cfg(feature = "quota")]
+type QuotaCompletion = (Instant, Result<Option<QuotaRejectedDecision>, ProxyError>);
+
+#[cfg(not(feature = "quota"))]
+type QuotaCompletion = ();
+
+#[cfg(feature = "quota")]
+fn start_deferred_quota_plugin(
+    pending_forward: Arc<PendingForward>,
+    deadline: Instant,
+    generation: &crate::runtime::generation::RuntimeGenerationState,
+) -> Result<Option<QuotaTaskStart>, ProxyError> {
     if !pending_forward
         .plugin_plan
         .async_request_gate()
         .iter()
         .any(|plugin| matches!(plugin, CompiledAsyncRequestPlugin::Quota(_)))
     {
-        return None;
+        return Ok(None);
     }
-    let header_lookup = |name: &str| pending_forward.policy_header(name);
-    let request = impulse_contracts::PluginRequestView {
-        request_id: pending_forward.request_id,
-        generation: pending_forward.plugin_plan.generation(),
-        worker_slot: 0,
-        runtime_route_id: pending_forward.route_id,
-        route_id: Some(pending_forward.upstream_name.as_ref()),
-        upstream_name: pending_forward.upstream_name.as_ref(),
-        method: pending_forward.method.as_ref(),
-        path: pending_forward.path.as_ref(),
-        authority: pending_forward.authority.as_deref(),
-        peer_address: pending_forward.client_addr,
-        headers: Some(&header_lookup),
-        has_body: false,
-        body_replayable: true,
-        ingress_protocol: impulse_contracts::IngressProtocol::Http3,
-    };
-
-    let started_at = measure_duration.then(Instant::now);
-    let decision = crate::quic_listener::admission::block_on_admission_future(
-        crate::edge_core::request_execution::execute_compiled_quota_plugin(
-            &pending_forward.plugin_plan,
+    let task_permit = generation.try_acquire_async_policy_permit()?;
+    let (tx, result_rx) = oneshot::channel();
+    let task_pending_forward = Arc::clone(&pending_forward);
+    let task = async move {
+        let _task_permit = task_permit;
+        let header_lookup = |name: &str| task_pending_forward.policy_header(name);
+        let request = impulse_contracts::PluginRequestView {
+            request_id: task_pending_forward.request_id,
+            generation: task_pending_forward.plugin_plan.generation(),
+            worker_slot: 0,
+            runtime_route_id: task_pending_forward.route_id,
+            route_id: Some(task_pending_forward.upstream_name.as_ref()),
+            upstream_name: task_pending_forward.upstream_name.as_ref(),
+            method: task_pending_forward.method.as_ref(),
+            path: task_pending_forward.path.as_ref(),
+            authority: task_pending_forward.authority.as_deref(),
+            peer_address: task_pending_forward.client_addr,
+            headers: Some(&header_lookup),
+            has_body: false,
+            body_replayable: true,
+            ingress_protocol: impulse_contracts::IngressProtocol::Http3,
+        };
+        let decision = crate::edge_core::request_execution::execute_compiled_quota_plugin(
+            &task_pending_forward.plugin_plan,
             request,
             &[],
-        ),
-    )?;
-    Some((decision, started_at.map(|started_at| started_at.elapsed())))
+        )
+        .await;
+        let _ = tx.send(decision);
+    };
+    let Some(handle) = runtime_handle() else {
+        return Err(ProxyError::RequestTransport(
+            RequestFailure::UpstreamRuntimeUnavailable,
+        ));
+    };
+    let started_at = Instant::now();
+    let join = handle.spawn(task);
+    Ok(Some(QuotaTaskStart {
+        result_rx,
+        abort: join.abort_handle(),
+        started_at,
+        deadline,
+    }))
 }
 
 impl Http3Service {
@@ -101,6 +131,85 @@ impl Http3Service {
         exec_ctx: &ForwardingExecutionCtx<'_>,
         shared_ctx: &ForwardingSharedCtx<'_>,
     ) -> Result<bool, quiche::h3::Error> {
+        #[cfg(feature = "quota")]
+        if let Some(pending_forward) = req.pending_forward().cloned() {
+            match start_deferred_quota_plugin(
+                pending_forward,
+                req.total_request_deadline,
+                shared_ctx.runtime_generation,
+            ) {
+                Ok(Some(task)) => {
+                    if let Err(state_error) = req.transition_dispatch_ready_to_awaiting_quota(
+                        task.result_rx,
+                        task.abort,
+                        task.started_at,
+                        task.deadline,
+                    ) {
+                        let proxy_error = ProxyError::Transport(format!(
+                            "invalid request execution transition: {} from {:?}",
+                            state_error.attempted(),
+                            req.phase(),
+                        ));
+                        let _ = observe_proxy_error_outcome(
+                            shared_ctx.metrics.as_ref(),
+                            RouteOutcomeTarget {
+                                route: req.upstream_name.as_deref().unwrap_or("unrouted"),
+                            },
+                            Some(BackendOutcomeTarget {
+                                upstream: req.upstream_name.as_deref().unwrap_or("unrouted"),
+                                backend_addr: req.backend_addr.as_deref(),
+                                backend_index: req.backend_index,
+                            }),
+                            req.start.elapsed(),
+                            Some(http::StatusCode::INTERNAL_SERVER_ERROR),
+                            &proxy_error,
+                            None,
+                        );
+                        Self::send_simple_response(
+                            h3,
+                            quic,
+                            stream_id,
+                            http::StatusCode::INTERNAL_SERVER_ERROR,
+                            b"internal server error\n",
+                        )?;
+                        terminalize_stream(
+                            req,
+                            TerminalReason::Rejected(RejectionReason::ValidationFailed),
+                            shared_ctx.metrics.as_ref(),
+                        );
+                        return Ok(false);
+                    }
+                    return Ok(true);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return Self::materialize_forward_after_quota(
+                        stream_id,
+                        req,
+                        h3,
+                        quic,
+                        exec_ctx,
+                        shared_ctx,
+                        Some((Instant::now(), Err(error))),
+                    );
+                }
+            }
+        }
+
+        Self::materialize_forward_after_quota(stream_id, req, h3, quic, exec_ctx, shared_ctx, None)
+    }
+
+    pub(super) fn materialize_forward_after_quota(
+        stream_id: u64,
+        req: &mut RequestEnvelope,
+        h3: &mut quiche::h3::Connection,
+        quic: &mut quiche::Connection,
+        exec_ctx: &ForwardingExecutionCtx<'_>,
+        shared_ctx: &ForwardingSharedCtx<'_>,
+        quota_completion: Option<QuotaCompletion>,
+    ) -> Result<bool, quiche::h3::Error> {
+        #[cfg(not(feature = "quota"))]
+        let _ = quota_completion;
         let metrics = shared_ctx.metrics.as_ref();
         let resilience = shared_ctx.resilience;
         let Some(pending_forward) = req.pending_forward().cloned() else {
@@ -153,26 +262,42 @@ impl Http3Service {
         };
 
         #[cfg(feature = "quota")]
-        if let Some((decision, duration)) = execute_deferred_quota_plugin(
-            pending_forward.as_ref(),
-            metrics.detailed_plugin_timing_enabled(),
-        ) {
+        if let Some((started_at, result)) = quota_completion {
+            let (decision, outcome) = match result {
+                Ok(decision) => {
+                    let outcome =
+                        decision
+                            .as_ref()
+                            .map_or(PluginExecutionOutcome::Continue, |rejection| {
+                                if rejection.status == http::StatusCode::TOO_MANY_REQUESTS {
+                                    PluginExecutionOutcome::Reject
+                                } else {
+                                    PluginExecutionOutcome::Fail
+                                }
+                            });
+                    (decision, outcome)
+                }
+                Err(error) => {
+                    error!("deferred quota task failed: {:?}", error);
+                    (
+                        Some(QuotaRejectedDecision {
+                            status: http::StatusCode::SERVICE_UNAVAILABLE,
+                            body: b"quota evaluation failed\n",
+                            retry_after_seconds: None,
+                        }),
+                        PluginExecutionOutcome::Fail,
+                    )
+                }
+            };
             metrics
                 .plugin_observations()
                 .record_execution(PluginExecutionObservation {
                     kind: PluginKind::Quota,
                     phase: PluginPhase::AsyncRequestGate,
-                    outcome: decision.as_ref().map_or(
-                        PluginExecutionOutcome::Continue,
-                        |rejection| {
-                            if rejection.status == http::StatusCode::TOO_MANY_REQUESTS {
-                                PluginExecutionOutcome::Reject
-                            } else {
-                                PluginExecutionOutcome::Fail
-                            }
-                        },
-                    ),
-                    async_duration: duration,
+                    outcome,
+                    async_duration: metrics
+                        .detailed_plugin_timing_enabled()
+                        .then(|| started_at.elapsed()),
                 });
 
             if let Some(decision) = decision {
@@ -204,6 +329,42 @@ impl Http3Service {
                 terminalize_stream(
                     req,
                     TerminalReason::Rejected(RejectionReason::QuotaDenied),
+                    metrics,
+                );
+                return Ok(false);
+            }
+
+            if let Err(state_error) = req.transition_awaiting_quota_to_dispatch_ready() {
+                let proxy_error = ProxyError::Transport(format!(
+                    "invalid request execution transition: {} from {:?}",
+                    state_error.attempted(),
+                    req.phase(),
+                ));
+                let _ = observe_proxy_error_outcome(
+                    metrics,
+                    RouteOutcomeTarget {
+                        route: &upstream_name,
+                    },
+                    Some(BackendOutcomeTarget {
+                        upstream: &upstream_name,
+                        backend_addr: Some(pending_forward.backend_addr.as_ref()),
+                        backend_index: Some(pending_forward.backend_index),
+                    }),
+                    req.start.elapsed(),
+                    Some(http::StatusCode::INTERNAL_SERVER_ERROR),
+                    &proxy_error,
+                    None,
+                );
+                Self::send_simple_response(
+                    h3,
+                    quic,
+                    stream_id,
+                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                    b"internal server error\n",
+                )?;
+                terminalize_stream(
+                    req,
+                    TerminalReason::Rejected(RejectionReason::ValidationFailed),
                     metrics,
                 );
                 return Ok(false);
@@ -761,7 +922,7 @@ impl Http3Service {
                         h3,
                         &mut connection.quic,
                         request_start,
-                        metrics,
+                        shared_ctx,
                         pre_auth,
                         RequestFinalizationConfig {
                             routing_transparency_enabled,

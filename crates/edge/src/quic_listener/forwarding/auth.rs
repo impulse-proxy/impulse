@@ -644,11 +644,14 @@ pub(crate) async fn execute_external_auth_request(
 pub(super) fn start_external_auth_task(
     pending_forward: Arc<PendingForward>,
     external_auth: ExternalAuthPolicy,
+    generation: &crate::runtime::generation::RuntimeGenerationState,
 ) -> Result<AuthStart, ProxyError> {
+    let task_permit = generation.try_acquire_async_policy_permit()?;
     let task_config = ExternalAuthTaskConfig::from_external_auth(&external_auth);
     let request = external_auth_request_from_pending_forward(&pending_forward);
     let (tx, rx) = oneshot::channel();
     let fut = async move {
+        let _task_permit = task_permit;
         let result = execute_external_auth_request(request, external_auth).await;
         let _ = tx.send(result);
     };

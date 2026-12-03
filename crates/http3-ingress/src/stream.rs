@@ -12,6 +12,7 @@ pub enum StreamPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamAdmissionState {
     WaitingForAuth,
+    WaitingForQuota,
     ReadyToForward,
     Denied,
 }

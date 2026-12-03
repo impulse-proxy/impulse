@@ -61,7 +61,6 @@ pub(crate) fn build_h1_request(
         builder,
         RequestHeaderSanitizationInput {
             headers,
-            policy_header_mutations: &policy_mutations,
             preserve_upgrade,
         },
     );

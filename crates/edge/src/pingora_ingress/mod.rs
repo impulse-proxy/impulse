@@ -13,10 +13,7 @@ use impulse_bridge::response::{
     ResponseBodyMode, ResponseNormalizationProtocol, ResponseProtocolConstraints,
     normalize_response_trailers,
 };
-use impulse_config::{
-    backend_endpoint::BackendEndpoint, config::available_data_plane_file_descriptors,
-    runtime::ListenerRuntimeConfig,
-};
+use impulse_config::{backend_endpoint::BackendEndpoint, runtime::ListenerRuntimeConfig};
 use impulse_contracts::{
     AlternateBackendFailureReason, HealthFailureReason, IngressProtocol,
     PluginExecutionObservation, PluginExecutionOutcome, PluginHeaderMutation, PluginKind,
@@ -68,9 +65,7 @@ use smallvec::SmallVec;
 
 use self::{
     error::{PingoraUpstreamProtocol, classify_pingora_proxy_error, pingora_peer_protocol},
-    request::{
-        PingoraRequestContext as IngressRequestContext, apply_request_policy_header_mutations,
-    },
+    request::PingoraRequestContext as IngressRequestContext,
     response::{
         apply_normalized_response_headers, build_response_header, write_downstream_response,
         write_error_response, write_local_response,
@@ -168,7 +163,6 @@ pub(crate) struct PingoraEdgeRequestState {
     retry_transport_identity: Option<BackendEndpoint>,
     plugin_execution: AsyncRequestPluginExecutionGuard,
     drain: Arc<PingoraDrainState>,
-    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 #[derive(Clone, Copy)]
@@ -180,8 +174,11 @@ pub(crate) type PingoraRequestContext = IngressRequestContext<PingoraEdgeRequest
 
 impl PingoraEdgeRequestState {
     fn worker_slot(&self) -> usize {
-        self.pingora_worker_slots
-            .bind_current_thread(&self.runtime.shared_state.shared_services().metrics)
+        self.runtime
+            .shared_state
+            .shared_services()
+            .metrics
+            .current_worker_slot()
     }
 
     fn tunnel_response_established(&self, method: &str, status: http::StatusCode) -> bool {
@@ -233,7 +230,6 @@ impl Drop for PingoraSelectedBackend {
 pub(crate) struct PingoraEdgeRequestService {
     runtime: RuntimeBundleHandle,
     drain: Arc<PingoraDrainState>,
-    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 impl PingoraEdgeRequestService {
@@ -467,13 +463,11 @@ pub(crate) struct PingoraConnectionLimitedApp {
     runtime: RuntimeBundleHandle,
     listener_label: String,
     drain: Arc<PingoraDrainState>,
-    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 pub(crate) struct PingoraRuntimeConnectionAdmission {
     runtime: RuntimeBundleHandle,
     listener_label: String,
-    pingora_worker_slots: Arc<PingoraWorkerSlots>,
 }
 
 struct PingoraWorkerSlots {
@@ -535,7 +529,7 @@ impl ConnectionAdmission for PingoraRuntimeConnectionAdmission {
     async fn should_accept(&self, addr: Option<&std::net::SocketAddr>) -> bool {
         let current = self.runtime.current();
         let metrics = &current.shared_state.shared_services().metrics;
-        let worker_slot = self.pingora_worker_slots.bind_current_thread(metrics);
+        let worker_slot = metrics.current_worker_slot();
         if current
             .listener_runtime_config(&self.listener_label)
             .is_none()
@@ -574,8 +568,7 @@ impl ServerApp for PingoraConnectionLimitedApp {
         shutdown: &ShutdownWatch,
     ) -> Option<Stream> {
         let current = self.runtime.current();
-        let metrics = Arc::clone(&current.shared_state.shared_services().metrics);
-        self.pingora_worker_slots.bind_current_thread(&metrics);
+        let metrics = &current.shared_state.shared_services().metrics;
         let listener = current.listener_runtime_config(&self.listener_label)?;
         let permit = self.drain.try_acquire_connection(
             listener
@@ -585,12 +578,7 @@ impl ServerApp for PingoraConnectionLimitedApp {
                 .max_active_connections,
         );
         let Some(_permit) = permit else {
-            current
-                .shared_state
-                .shared_services()
-                .metrics
-                .ingress_observations()
-                .inc_connection_cap_reject();
+            metrics.ingress_observations().inc_connection_cap_reject();
             return None;
         };
         metrics
@@ -650,31 +638,25 @@ pub fn spawn_pingora_ingress_listener(
         1
     };
     let current = runtime.current();
-    let backend_count = current
-        .runtime_config
-        .upstreams
-        .values()
-        .map(|upstream| upstream.backends.len())
-        .sum::<usize>()
-        .max(1);
-    let configured_total_idle_capacity = listener
-        .policies
-        .transport
-        .backend_connections
-        .max_idle_per_backend
-        .saturating_mul(backend_count);
+    let configured_total_idle_capacity = current.runtime_config.configured_pingora_idle_capacity;
     let topology = &current.runtime_config.policies.transport.topology;
     let total_pingora_workers = topology.pingora_worker_count();
     if total_pingora_workers == 0 {
         return Err("runtime topology has no allocated Pingora workers".to_string());
     }
-    let descriptor_idle_capacity = available_data_plane_file_descriptors()
-        .map(|limit| limit / 2)
-        .unwrap_or(usize::MAX);
-    let fd_limited_idle_capacity = configured_total_idle_capacity.min(descriptor_idle_capacity);
-    let per_worker_idle_capacity =
-        per_worker_keepalive_capacity(fd_limited_idle_capacity, total_pingora_workers);
-    let total_idle_capacity = per_worker_idle_capacity * total_pingora_workers;
+    let fd_limited_idle_capacity = current.runtime_config.fd_limited_pingora_idle_capacity;
+    let per_worker_idle_capacity = current
+        .runtime_config
+        .pingora_idle_capacity_per_worker_by_listener
+        .get(listener.listen.index)
+        .copied()
+        .ok_or_else(|| {
+            format!(
+                "runtime topology has no Pingora pool allocation for listener {}",
+                listener.listen.index
+            )
+        })?;
+    let total_idle_capacity = current.runtime_config.effective_pingora_idle_capacity;
     let first_pingora_listener = topology
         .listener_workers
         .iter()
@@ -682,12 +664,11 @@ pub fn spawn_pingora_ingress_listener(
         .is_some_and(|allocation| allocation.listener_index == listener.listen.index);
     if first_pingora_listener {
         log::info!(
-            "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={} per_worker_capacity={}",
+            "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={}",
             total_pingora_workers,
             configured_total_idle_capacity,
             fd_limited_idle_capacity,
             total_idle_capacity,
-            per_worker_idle_capacity,
         );
     }
     log::info!(
@@ -702,20 +683,22 @@ pub fn spawn_pingora_ingress_listener(
         upstream_keepalive_pool_size: per_worker_idle_capacity,
         ..ServerConf::default()
     });
-    let (service, drain) =
+    let (service, drain, pingora_worker_slots) =
         pingora_ingress_service_for_listener(&configuration, runtime.as_ref().clone(), listener)
             .map_err(|error| format!("Failed to create Pingora listener {address}: {error}"))?;
+    let metrics = Arc::clone(&current.shared_state.shared_services().metrics);
+    let worker_affinity = current.runtime_config.worker_affinity.clone();
     Ok(spawn_listener(
         address,
         service,
         drain,
         worker_count,
         socket_shards,
+        move || {
+            let worker_slot = pingora_worker_slots.bind_current_thread(&metrics);
+            worker_affinity.pin_worker_slot(worker_slot);
+        },
     ))
-}
-
-fn per_worker_keepalive_capacity(fd_limited_capacity: usize, total_workers: usize) -> usize {
-    fd_limited_capacity / total_workers.max(1)
 }
 
 #[cfg(test)]
@@ -735,7 +718,7 @@ pub(crate) fn pingora_ingress_services(
         .into_iter()
         .map(|listener| {
             pingora_ingress_service_for_listener(configuration, runtime.clone(), listener)
-                .map(|(service, _)| service)
+                .map(|(service, _, _)| service)
         })
         .collect()
 }
@@ -744,7 +727,11 @@ fn pingora_ingress_service_for_listener(
     configuration: &Arc<ServerConf>,
     runtime: RuntimeBundleHandle,
     listener: ListenerRuntimeConfig,
-) -> Result<(Service<PingoraConnectionLimitedApp>, Arc<PingoraDrainState>)> {
+) -> Result<(
+    Service<PingoraConnectionLimitedApp>,
+    Arc<PingoraDrainState>,
+    Arc<PingoraWorkerSlots>,
+)> {
     let listener_label = format!(
         "{}:{}",
         listener.listen.listen.address, listener.listen.listen.port
@@ -763,7 +750,6 @@ fn pingora_ingress_service_for_listener(
     let connection_admission = Arc::new(PingoraRuntimeConnectionAdmission {
         runtime: runtime.clone(),
         listener_label: listener_label.clone(),
-        pingora_worker_slots: Arc::clone(&pingora_worker_slots),
     });
     let tls_state = Http3Service::build_listener_tls_reload_state(&listener).map_err(|error| {
         Error::because(
@@ -812,7 +798,6 @@ fn pingora_ingress_service_for_listener(
         PingoraEdgeRequestService {
             runtime: runtime.clone(),
             drain: Arc::clone(&drain),
-            pingora_worker_slots: Arc::clone(&pingora_worker_slots),
         },
     );
     configure_tunnel_proxy(&mut proxy);
@@ -822,12 +807,11 @@ fn pingora_ingress_service_for_listener(
             runtime,
             listener_label: listener_label.clone(),
             drain: Arc::clone(&drain),
-            pingora_worker_slots,
         },
         listener_config,
         connection_admission,
     )?;
-    Ok((service, drain))
+    Ok((service, drain, pingora_worker_slots))
 }
 
 #[async_trait]
@@ -838,7 +822,6 @@ impl ProxyHttp for PingoraEdgeRequestService {
         self.drain.request_started();
         let runtime = self.runtime.current();
         let metrics = &runtime.shared_state.shared_services().metrics;
-        self.pingora_worker_slots.bind_current_thread(metrics);
         metrics.request_observations().inc_total();
         IngressRequestContext::new(
             PingoraEdgeRequestState {
@@ -859,7 +842,6 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 retry_transport_identity: None,
                 plugin_execution: AsyncRequestPluginExecutionGuard::default(),
                 drain: Arc::clone(&self.drain),
-                pingora_worker_slots: Arc::clone(&self.pingora_worker_slots),
             },
             REQUEST_ID_COUNTER.fetch_add(1, Ordering::Relaxed),
         )
@@ -1660,8 +1642,23 @@ impl ProxyHttp for PingoraEdgeRequestService {
             .ok_or_else(|| {
                 Error::explain(InternalError, "Pingora ingress client address is missing")
             })?;
-        let traceparent = upstream_request
-            .headers
+        // Snapshot policy inputs so the mutation callback can borrow the request mutably.
+        let mut policy_headers = http::HeaderMap::with_capacity(7);
+        for (name, value) in &upstream_request.headers {
+            if matches!(
+                name.as_str(),
+                "host"
+                    | "forwarded"
+                    | "x-forwarded-for"
+                    | "x-forwarded-proto"
+                    | "x-forwarded-host"
+                    | "x-request-id"
+                    | "traceparent"
+            ) {
+                policy_headers.append(name.clone(), value.clone());
+            }
+        }
+        let traceparent = policy_headers
             .get("traceparent")
             .and_then(|value| value.to_str().ok());
         let target = crate::runtime::subsystem_mapping::bridge_request_target(
@@ -1688,11 +1685,11 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 })
                 .collect::<SmallVec<[_; 4]>>()
         });
-        let policy_header_mutations = impulse_bridge::request::request_policy_header_mutations(
+        impulse_bridge::request::apply_request_policy_header_mutations(
             impulse_bridge::request::RequestPolicyHeaderInput {
                 target,
                 authority: ctx.authority.as_deref(),
-                headers: &upstream_request.headers,
+                headers: &policy_headers,
                 policy_header_mutations: auth_header_mutations.as_deref().unwrap_or_default(),
                 trace: impulse_bridge::request::RequestTraceContext {
                     request_id: ctx.request_id,
@@ -1704,16 +1701,25 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 include_host_header: true,
                 preserve_upgrade: false,
             },
+            |name, value| match value {
+                Some(value) => upstream_request.insert_header(name, value),
+                None => {
+                    upstream_request.remove_header(&name);
+                    Ok(())
+                }
+            },
         )
-        .map_err(|error| {
-            Error::because(
-                InternalError,
-                "upstream request policy mutation failed",
-                error,
-            )
+        .map_err(|error| match error {
+            impulse_bridge::request::RequestPolicyHeaderMutationError::Policy(error) => {
+                Error::because(
+                    InternalError,
+                    "upstream request policy mutation failed",
+                    error,
+                )
+            }
+            impulse_bridge::request::RequestPolicyHeaderMutationError::Apply(error) => error,
         })?;
-
-        apply_request_policy_header_mutations(upstream_request, &policy_header_mutations)
+        Ok(())
     }
 
     async fn adjust_upstream_modules(

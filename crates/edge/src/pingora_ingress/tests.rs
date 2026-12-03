@@ -12,7 +12,10 @@ use std::{
 use http_body_util::BodyExt;
 use impulse_config::{
     config::{ApiKeyAuth, Config, ResponseCache, ResponseCompression, RouteAuth},
-    runtime::{ListenerRuntimeConfig, RuntimeConfig},
+    runtime::{
+        ListenerRuntimeConfig, RuntimeConfig, RuntimeDataPlaneTopology,
+        RuntimeListenerWorkerAllocation,
+    },
     validator::validate,
 };
 use impulse_pingora_ingress::{ConnectionAdmission, PingoraDrainState};
@@ -22,8 +25,7 @@ use pingora_proxy::ProxyHttp;
 
 use super::{
     PingoraEdgeRequestService, PingoraListenerTask, PingoraRuntimeConnectionAdmission,
-    PingoraWorkerSlots, per_worker_keepalive_capacity, pingora_ingress_services,
-    spawn_pingora_ingress_listener,
+    PingoraWorkerSlots, pingora_ingress_services, spawn_pingora_ingress_listener,
 };
 use crate::runtime::{bundle::RuntimeBundleHandle, listener::Http3Service};
 
@@ -191,22 +193,18 @@ fn test_connection_filter(
     runtime: &Arc<RuntimeBundleHandle>,
     listener: &ListenerRuntimeConfig,
 ) -> PingoraRuntimeConnectionAdmission {
+    runtime
+        .current()
+        .shared_state
+        .shared_services()
+        .metrics
+        .bind_worker_slot(listener.pingora_worker_slot_base);
     PingoraRuntimeConnectionAdmission {
         runtime: runtime.as_ref().clone(),
         listener_label: format!(
             "{}:{}",
             listener.listen.listen.address, listener.listen.listen.port
         ),
-        pingora_worker_slots: Arc::new(PingoraWorkerSlots::new(
-            listener.pingora_worker_slot_base,
-            listener.pingora_worker_count,
-            runtime
-                .current()
-                .shared_state
-                .shared_services()
-                .metrics
-                .control_worker_slot(),
-        )),
     }
 }
 
@@ -290,14 +288,10 @@ fn pingora_request_context_increments_total_request_metrics() {
     );
     let (runtime, listener) = pingora_listener_runtime(config);
     let metrics = Arc::clone(&runtime.current().shared_state.shared_services().metrics);
+    metrics.bind_worker_slot(listener.pingora_worker_slot_base);
     let service = PingoraEdgeRequestService {
         runtime: runtime.as_ref().clone(),
         drain: Arc::new(PingoraDrainState::default()),
-        pingora_worker_slots: Arc::new(PingoraWorkerSlots::new(
-            listener.pingora_worker_slot_base,
-            listener.pingora_worker_count,
-            metrics.control_worker_slot(),
-        )),
     };
 
     let context = service.new_ctx();
@@ -373,19 +367,45 @@ fn worker_metric_protocol_labels_distinguish_sharded_http3_execution_units() {
 
 #[test]
 fn pingora_keepalive_pool_does_not_exceed_global_capacity() {
-    assert_eq!(per_worker_keepalive_capacity(5, 2), 2);
-    assert_eq!(per_worker_keepalive_capacity(1, 2), 0);
-    assert_eq!(per_worker_keepalive_capacity(0, 2), 0);
+    let topology = RuntimeDataPlaneTopology {
+        cpu_capacity: 4,
+        listener_count: 2,
+        pingora_listener_groups: 2,
+        http3_listener_groups: 0,
+        configured_worker_threads: 4,
+        worker_threads_explicit: true,
+        automatic_worker_budget: 4,
+        worker_budget: 4,
+        file_descriptor_worker_capacity: None,
+        effective_worker_budget: 4,
+        listener_workers: [2usize, 2]
+            .into_iter()
+            .enumerate()
+            .map(
+                |(listener_index, pingora_workers)| RuntimeListenerWorkerAllocation {
+                    listener_index,
+                    pingora_workers,
+                    http3_workers: 0,
+                    http3_worker_slot_base: 0,
+                    pingora_worker_slot_base: listener_index * 2,
+                },
+            )
+            .collect(),
+    };
 
-    let listener_workers = [2usize, 2];
-    let total_workers = listener_workers.iter().sum::<usize>();
-    let per_worker = per_worker_keepalive_capacity(3, total_workers);
-    let allocated = listener_workers
-        .iter()
-        .map(|workers| *workers * per_worker)
-        .sum::<usize>();
-    assert_eq!(per_worker, 0);
-    assert!(allocated <= 3);
+    let (effective, per_worker) = topology.distribute_pingora_idle_capacity(3);
+    assert_eq!(per_worker, vec![1, 0]);
+    assert_eq!(effective, 2);
+    assert!(effective <= 3);
+
+    let (effective, per_worker) = topology.distribute_pingora_idle_capacity(7);
+    assert_eq!(per_worker, vec![2, 1]);
+    assert_eq!(effective, 6);
+    assert!(effective <= 7);
+
+    let (effective, per_worker) = topology.distribute_pingora_idle_capacity(1);
+    assert_eq!(per_worker, vec![0, 0]);
+    assert_eq!(effective, 0);
 }
 
 #[test]
@@ -727,7 +747,7 @@ fn route_decision_header_is_protected_and_suppressed_across_protocols() {
 }
 
 #[test]
-fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
+fn pingora_and_http3_match_canonical_request_header_sanitization() {
     if !local_listener_bind_available() {
         return;
     }
@@ -740,10 +760,24 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
             .get("x-request-id")
             .and_then(|value| value.to_str().ok());
         let body = format!(
-            "connection={}\nkeep-alive={}\nx-secret={}\nx-keep={}\nrequest-id={}\nclient-request-id={}\ntraceparent={}\n",
+            "connection={}\n\
+             keep-alive={}\n\
+             proxy-connection={}\n\
+             proxy-authenticate={}\n\
+             proxy-authorization={}\n\
+             x-secret={}\n\
+             x-canonical-hop={}\n\
+             x-keep={}\n\
+             request-id={}\n\
+             client-request-id={}\n\
+             traceparent={}\n",
             present("connection"),
             present("keep-alive"),
+            present("proxy-connection"),
+            present("proxy-authenticate"),
+            present("proxy-authorization"),
             present("x-secret"),
+            present("x-canonical-hop"),
             present("x-keep"),
             request_id.is_some(),
             request_id == Some("client-request-id"),
@@ -771,10 +805,14 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
     let headers = &[
         (
             "connection",
-            "keep-alive, x-secret, x-request-id, traceparent",
+            "keep-alive, x-secret, x-canonical-hop, x-request-id, traceparent",
         ),
         ("keep-alive", "timeout=5"),
+        ("proxy-connection", "keep-alive"),
+        ("proxy-authenticate", "Basic realm=\"private\""),
+        ("proxy-authorization", "Basic dXNlcjpwYXNz"),
         ("x-secret", "drop-me"),
+        ("x-canonical-hop", "drop-me-too"),
         ("x-keep", "preserve-me"),
         ("x-request-id", "client-request-id"),
         (
@@ -811,7 +849,19 @@ fn pingora_and_http3_sanitize_hop_by_hop_request_headers_and_identifiers() {
     assert_eq!(pingora.body, http3.response.body);
     assert_eq!(
         String::from_utf8_lossy(&pingora.body),
-        "connection=false\nkeep-alive=false\nx-secret=false\nx-keep=true\nrequest-id=true\nclient-request-id=false\ntraceparent=false\n"
+        concat!(
+            "connection=false\n",
+            "keep-alive=false\n",
+            "proxy-connection=false\n",
+            "proxy-authenticate=false\n",
+            "proxy-authorization=false\n",
+            "x-secret=false\n",
+            "x-canonical-hop=false\n",
+            "x-keep=true\n",
+            "request-id=true\n",
+            "client-request-id=false\n",
+            "traceparent=false\n",
+        )
     );
 }
 

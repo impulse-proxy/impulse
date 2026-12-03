@@ -26,3 +26,27 @@ impl RequestCompletion {
         self.completed.load(Ordering::Acquire)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::RequestCompletion;
+
+    #[test]
+    fn terminal_recording_runs_once_across_clones() {
+        let completion = RequestCompletion::default();
+        let second_owner = completion.clone();
+        let records = AtomicUsize::new(0);
+
+        assert_eq!(
+            completion.complete_with(|| records.fetch_add(1, Ordering::Relaxed)),
+            Some(0)
+        );
+        assert_eq!(
+            second_owner.complete_with(|| records.fetch_add(1, Ordering::Relaxed)),
+            None
+        );
+        assert_eq!(records.load(Ordering::Relaxed), 1);
+    }
+}

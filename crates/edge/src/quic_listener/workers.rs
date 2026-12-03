@@ -65,6 +65,7 @@ pub fn spawn_listener_worker_group(
     .map_err(|error| format!("failed to bind UDP listener sockets: {error}"))?;
 
     let listener_config = runtime.listener_config;
+    let worker_affinity = listener_config.worker_affinity.clone();
     let shared_state = runtime.shared_state;
     let runtime_bundle = runtime.runtime_bundle;
     let shutdown = runtime.shutdown;
@@ -73,6 +74,7 @@ pub fn spawn_listener_worker_group(
     spawn_packet_worker_group(
         config,
         sockets,
+        worker_affinity,
         move |socket| {
             initialize_listener_from_runtime(
                 socket,

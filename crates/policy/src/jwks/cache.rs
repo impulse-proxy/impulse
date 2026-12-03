@@ -63,6 +63,7 @@ pub struct JwtJwksCacheEntry {
     pub source: JwtJwksSourceConfig,
     pub state: JwtJwksCacheState,
     pub active_keys: Vec<JwtJwksActiveKey>,
+    pub compiled_keys: Arc<[JwtJwksCompiledKey]>,
     pub refresh_in_flight: bool,
     pub last_refresh_started_at: Option<Instant>,
     pub last_refresh_started_wall: Option<SystemTime>,
@@ -82,6 +83,7 @@ pub struct JwtJwksCacheSnapshot {
     pub source: JwtJwksSourceConfig,
     pub state: JwtJwksCacheState,
     pub active_keys: Vec<RuntimeJwtVerificationKey>,
+    pub compiled_keys: Arc<[JwtJwksCompiledKey]>,
     pub last_error: Option<String>,
     pub last_failure_reason: Option<JwtJwksFetchFailureReason>,
     pub last_success_at: Option<Instant>,
@@ -95,9 +97,83 @@ pub struct JwtJwksActiveKey {
     pub retained_until: Option<Instant>,
 }
 
+#[derive(Debug, Clone)]
+pub struct JwtJwksCompiledKey {
+    pub kid: Option<String>,
+    pub algorithm: JwtAlgorithm,
+    pub key: Arc<crate::JwtVerificationKey<'static>>,
+    retained_until: Option<Instant>,
+}
+
+impl JwtJwksCompiledKey {
+    pub fn is_valid_at(&self, now: Instant) -> bool {
+        self.retained_until.is_none_or(|until| now <= until)
+    }
+}
+
 pub struct JwtJwksSharedCache {
     #[doc(hidden)]
     pub entries: RwLock<HashMap<String, JwtJwksCacheEntry>>,
+}
+
+fn compile_jwks_keys(
+    active_keys: &[JwtJwksActiveKey],
+    allowed_algorithms: &[JwtAlgorithm],
+) -> Arc<[JwtJwksCompiledKey]> {
+    Arc::from(
+        active_keys
+            .iter()
+            .filter_map(|active| {
+                let metadata = match super::static_key_metadata(&active.key) {
+                    Ok(metadata) => metadata,
+                    Err(failure) => {
+                        log::warn!(
+                            "Unable to compile accepted JWKS key: {}",
+                            failure.reason.as_str()
+                        );
+                        return None;
+                    }
+                };
+                let configured_algorithm = match &active.key {
+                    RuntimeJwtVerificationKey::Pem { alg, .. }
+                    | RuntimeJwtVerificationKey::Jwk { alg, .. } => *alg,
+                };
+                let algorithms = configured_algorithm
+                    .map(|algorithm| vec![algorithm])
+                    .unwrap_or_else(|| allowed_algorithms.to_vec());
+                let mut compiled = None;
+                for algorithm in algorithms {
+                    match super::parse_static_verification_key(&active.key, algorithm) {
+                        Ok(key) => {
+                            compiled = Some((algorithm, key));
+                            break;
+                        }
+                        Err(failure)
+                            if failure.reason != JwtValidationFailureReason::InvalidKeyType =>
+                        {
+                            log::warn!(
+                                "Unable to compile accepted JWKS key: {}",
+                                failure.reason.as_str()
+                            );
+                            return None;
+                        }
+                        Err(_) => {}
+                    }
+                }
+                let Some((algorithm, key)) = compiled else {
+                    log::warn!("Unable to compile accepted JWKS key: no compatible algorithm");
+                    return None;
+                };
+                Some(JwtJwksCompiledKey {
+                    kid: metadata.kid,
+                    algorithm,
+                    key: Arc::new(key),
+                    retained_until: active.retained_until,
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    )
 }
 
 static JWT_JWKS_SHARED_CACHE: OnceLock<JwtJwksSharedCache> = OnceLock::new();
@@ -213,6 +289,7 @@ impl JwtJwksSharedCache {
                     .into_iter()
                     .map(|active| active.key)
                     .collect(),
+                compiled_keys: Arc::clone(&entry.compiled_keys),
                 last_error: entry.last_error.clone(),
                 last_failure_reason: entry.last_failure_reason,
                 last_success_at: entry.last_success_at,
@@ -277,6 +354,7 @@ impl JwtJwksSharedCache {
         if keys.is_empty() {
             if entry.active_keys(now).is_empty() {
                 entry.active_keys.clear();
+                entry.compiled_keys = Arc::from([]);
                 entry.state = JwtJwksCacheState::EmptyUnusable;
             } else {
                 entry.state = JwtJwksCacheState::QuarantinedRetained;
@@ -289,7 +367,10 @@ impl JwtJwksSharedCache {
             }
             return;
         }
-        entry.active_keys = entry.rollover_keys(keys, now);
+        let active_keys = entry.rollover_keys(keys, now);
+        let compiled_keys = compile_jwks_keys(&active_keys, &source.allowed_algorithms);
+        entry.active_keys = active_keys;
+        entry.compiled_keys = compiled_keys;
         entry.last_success_at = Some(now);
         entry.last_success_wall = Some(SystemTime::now());
         entry.state = JwtJwksCacheState::Fresh;
@@ -375,6 +456,7 @@ fn new_jwks_cache_entry(source: JwtJwksSourceConfig) -> JwtJwksCacheEntry {
         source,
         state: JwtJwksCacheState::NeverFetched,
         active_keys: Vec::new(),
+        compiled_keys: Arc::from([]),
         refresh_in_flight: false,
         last_refresh_started_at: None,
         last_refresh_started_wall: None,
@@ -413,6 +495,14 @@ impl JwtJwksCacheEntry {
     pub(super) fn prune_expired_keys(&mut self, now: Instant) {
         self.active_keys
             .retain(|active| active.retained_until.is_none_or(|until| now <= until));
+        self.compiled_keys = Arc::from(
+            self.compiled_keys
+                .iter()
+                .filter(|key| key.is_valid_at(now))
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
     }
 
     pub(super) fn rollover_keys(
@@ -513,6 +603,14 @@ pub fn prime_jwks_cache_for_test(
         stale_if_error: Duration::from_secs(60),
         startup_behavior: JwksStartupBehavior::AllowDegraded,
     };
+    let active_keys = keys
+        .into_iter()
+        .map(|key| JwtJwksActiveKey {
+            key,
+            retained_until: None,
+        })
+        .collect::<Vec<_>>();
+    let compiled_keys = compile_jwks_keys(&active_keys, &source.allowed_algorithms);
     JwtJwksSharedCache::shared().upsert(
         &cache_key,
         JwtJwksCacheEntry {
@@ -522,13 +620,8 @@ pub fn prime_jwks_cache_for_test(
             } else {
                 JwtJwksCacheState::Fresh
             },
-            active_keys: keys
-                .into_iter()
-                .map(|key| JwtJwksActiveKey {
-                    key,
-                    retained_until: None,
-                })
-                .collect(),
+            active_keys,
+            compiled_keys,
             refresh_in_flight: false,
             last_refresh_started_at: None,
             last_refresh_started_wall: None,
@@ -564,6 +657,7 @@ pub fn mark_jwks_source_unavailable_for_test(source_identity: &str) {
             source,
             state: JwtJwksCacheState::NeverFetched,
             active_keys: Vec::new(),
+            compiled_keys: Arc::from([]),
             refresh_in_flight: false,
             last_refresh_started_at: None,
             last_refresh_started_wall: None,
@@ -599,6 +693,7 @@ pub fn mark_jwks_source_invalid_for_test(source_identity: &str) {
             source,
             state: JwtJwksCacheState::EmptyUnusable,
             active_keys: Vec::new(),
+            compiled_keys: Arc::from([]),
             refresh_in_flight: false,
             last_refresh_started_at: None,
             last_refresh_started_wall: None,

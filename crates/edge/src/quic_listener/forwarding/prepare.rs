@@ -983,10 +983,11 @@ impl Http3Service {
         h3: &mut quiche::h3::Connection,
         quic: &mut quiche::Connection,
         request_start: Instant,
-        metrics: &Metrics,
+        shared_ctx: &ForwardingSharedCtx<'_>,
         pre_auth: PreAdmissionNextState,
         finalization: RequestFinalizationConfig,
     ) -> Result<Option<StartedRequestEnvelope>, quiche::h3::Error> {
+        let metrics = shared_ctx.metrics.as_ref();
         let RequestFinalizationConfig {
             routing_transparency_enabled,
             routing_transparency_include_reason,
@@ -1034,7 +1035,11 @@ impl Http3Service {
                     ExternalAuthTaskConfig::from_external_auth(&external_auth).disposition;
                 let pending_forward = Arc::clone(&request.request.state.pending_forward);
                 let auth_started_at = metrics.detailed_plugin_timing_enabled().then(Instant::now);
-                let auth_start = match start_external_auth_task(pending_forward, external_auth) {
+                let auth_start = match start_external_auth_task(
+                    pending_forward,
+                    external_auth,
+                    shared_ctx.runtime_generation,
+                ) {
                     Ok(start) => Some(start),
                     Err(err) => {
                         observe_external_auth_plugin_completion(

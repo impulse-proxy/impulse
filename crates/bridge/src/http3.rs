@@ -51,7 +51,6 @@ pub fn build_h2_request_for_target(
 
 pub(crate) struct RequestHeaderSanitizationInput<'a> {
     pub(crate) headers: &'a http::HeaderMap,
-    pub(crate) policy_header_mutations: &'a RequestPolicyHeaderMutationOverlay,
     pub(crate) preserve_upgrade: bool,
 }
 
@@ -86,17 +85,10 @@ pub(crate) fn copy_sanitized_request_headers(
 ) -> http::request::Builder {
     let RequestHeaderSanitizationInput {
         headers,
-        policy_header_mutations,
         preserve_upgrade,
     } = input;
 
     for (header_name, header_value) in headers {
-        if policy_header_mutations
-            .iter()
-            .any(|(name, _)| name == header_name)
-        {
-            continue;
-        }
         if should_strip_request_header(header_name, headers, preserve_upgrade) {
             continue;
         }
@@ -110,9 +102,14 @@ pub(crate) fn apply_request_policy_header_mutations(
     mut builder: http::request::Builder,
     mutations: &RequestPolicyHeaderMutationOverlay,
 ) -> http::request::Builder {
-    for (name, value) in mutations {
-        if let Some(value) = value {
-            builder = builder.header(name, value);
+    if let Some(headers) = builder.headers_mut() {
+        for (name, _) in mutations {
+            headers.remove(name);
+        }
+        for (name, value) in mutations {
+            if let Some(value) = value {
+                headers.append(name.clone(), value.clone());
+            }
         }
     }
 

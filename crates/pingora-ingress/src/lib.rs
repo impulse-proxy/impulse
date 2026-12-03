@@ -237,15 +237,17 @@ impl Drop for PingoraListenerTask {
     }
 }
 
-pub fn spawn_listener<A>(
+pub fn spawn_listener<A, F>(
     address: String,
     mut service: Service<A>,
     drain: Arc<PingoraDrainState>,
     worker_threads: usize,
     socket_shards: usize,
+    on_worker_start: F,
 ) -> PingoraListenerTask
 where
     A: ServerApp + Send + Sync + 'static,
+    F: Fn() + Send + Sync + 'static,
 {
     let (shutdown, shutdown_watch) = tokio::sync::watch::channel(false);
     #[cfg(unix)]
@@ -253,7 +255,7 @@ where
     #[cfg(unix)]
     let service_listen_fds = Arc::clone(&listen_fds);
     let task = tokio::task::spawn_blocking(move || {
-        let runtime = match pingora_worker_runtime(worker_threads) {
+        let runtime = match pingora_worker_runtime(worker_threads, on_worker_start) {
             Ok(runtime) => runtime,
             Err(error) => {
                 eprintln!("failed to build Pingora worker runtime: {error}");
@@ -286,11 +288,18 @@ where
     }
 }
 
-fn pingora_worker_runtime(worker_threads: usize) -> std::io::Result<tokio::runtime::Runtime> {
+fn pingora_worker_runtime<F>(
+    worker_threads: usize,
+    on_worker_start: F,
+) -> std::io::Result<tokio::runtime::Runtime>
+where
+    F: Fn() + Send + Sync + 'static,
+{
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(worker_threads.max(1))
         .thread_name("impulse-pingora-worker")
+        .on_thread_start(on_worker_start)
         .build()
 }
 
@@ -302,7 +311,7 @@ mod tests {
 
     #[test]
     fn pingora_runtime_uses_the_configured_worker_count() {
-        let runtime = pingora_worker_runtime(2).expect("build Pingora runtime");
+        let runtime = pingora_worker_runtime(2, || {}).expect("build Pingora runtime");
         let barrier = Arc::new(std::sync::Barrier::new(2));
 
         let names = runtime.block_on(async {

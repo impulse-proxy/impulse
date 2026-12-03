@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use impulse_config::{config::pin_data_plane_thread, runtime::http3_execution_units_per_worker};
+use impulse_config::runtime::{WorkerAffinity, http3_execution_units_per_worker};
 use log::error;
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
@@ -67,6 +67,7 @@ struct WorkerThreadRuntime<F, O> {
     worker_idx: usize,
     worker_slot_base: usize,
     pin_http3_workers: bool,
+    worker_affinity: WorkerAffinity,
     socket: UdpSocket,
     factory: Arc<F>,
     observer: Arc<O>,
@@ -82,6 +83,7 @@ struct ShardedWorkerConfig {
 pub fn spawn_packet_worker_group<F, W, O>(
     config: &ListenerWorkerGroupConfig,
     sockets: Vec<UdpSocket>,
+    worker_affinity: WorkerAffinity,
     factory: F,
     observer: Arc<O>,
     shutdown: ShutdownSignal,
@@ -109,6 +111,7 @@ where
             worker_idx,
             worker_slot_base,
             pin_http3_workers: config.pin_http3_workers,
+            worker_affinity: worker_affinity.clone(),
             socket,
             factory: Arc::clone(&factory),
             observer: Arc::clone(&observer),
@@ -143,7 +146,11 @@ where
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
-    maybe_pin_worker(runtime.worker_slot_base, runtime.pin_http3_workers);
+    maybe_pin_worker(
+        runtime.worker_slot_base,
+        runtime.pin_http3_workers,
+        &runtime.worker_affinity,
+    );
     runtime.observer.bind_worker_slot(runtime.worker_slot_base);
     let local_addr = runtime
         .socket
@@ -174,11 +181,12 @@ where
         shard_senders.push(sender);
         let worker_idx = runtime.worker_idx;
         let pin_http3_workers = runtime.pin_http3_workers;
+        let worker_affinity = runtime.worker_affinity.clone();
 
         let handle = thread::Builder::new()
             .name(format!("impulse-data-plane-{worker_idx}-shard-{shard_idx}"))
             .spawn(move || -> Result<(), String> {
-                maybe_pin_worker(worker_slot, pin_http3_workers);
+                maybe_pin_worker(worker_slot, pin_http3_workers, &worker_affinity);
                 observer.bind_worker_slot(worker_slot);
                 let mut worker = factory(shard_socket).map_err(|error| {
                     format!("worker {worker_idx} shard {shard_idx} init failed: {error}")
@@ -305,7 +313,11 @@ where
     O: PacketWorkerObserver,
 {
     let worker_slot = runtime.worker_slot_base;
-    maybe_pin_worker(worker_slot, runtime.pin_http3_workers);
+    maybe_pin_worker(
+        worker_slot,
+        runtime.pin_http3_workers,
+        &runtime.worker_affinity,
+    );
     runtime.observer.bind_worker_slot(worker_slot);
     let mut worker = (runtime.factory)(runtime.socket)?;
     while !runtime.shutdown.load(Ordering::Relaxed) {
@@ -389,9 +401,9 @@ fn stable_hash64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn maybe_pin_worker(worker_slot: usize, pin_http3_workers: bool) {
+fn maybe_pin_worker(worker_slot: usize, pin_http3_workers: bool, worker_affinity: &WorkerAffinity) {
     if !pin_http3_workers {
         return;
     }
-    pin_data_plane_thread(worker_slot);
+    worker_affinity.pin_worker_slot(worker_slot);
 }

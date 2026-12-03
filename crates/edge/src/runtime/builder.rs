@@ -117,6 +117,32 @@ impl RuntimeBuilder {
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         );
+        #[cfg(feature = "jwt-auth")]
+        let jwt_static_verification_keys: Arc<
+            [Arc<[crate::quic_listener::CompiledStaticJwtKey]>],
+        > = Arc::from(
+            upstream_policies
+                .iter()
+                .zip(identities.upstream_names())
+                .map(|(policy, upstream_name)| {
+                    let keys = policy
+                        .upstream_auth
+                        .jwt
+                        .as_ref()
+                        .map(crate::quic_listener::compile_static_jwt_keys)
+                        .transpose()
+                        .map_err(|failure| {
+                            ProxyError::Transport(format!(
+                                "upstream '{upstream_name}' auth.jwt.static_keys[{}] failed generation-time validation: {}",
+                                failure.index,
+                                failure.reason.as_str(),
+                            ))
+                        })?
+                        .unwrap_or_default();
+                    Ok(Arc::from(keys.into_boxed_slice()))
+                })
+                .collect::<Result<Vec<_>, ProxyError>>()?,
+        );
         let transport_policy = &config.policies.transport;
         let timeout_policy = &config.policies.timeouts;
         let shard_count = transport_policy.packet_shards_per_worker.max(1);
@@ -594,9 +620,12 @@ impl RuntimeBuilder {
                 plugin_plans,
                 route_execution_classes,
                 route_runtimes,
+                #[cfg(feature = "jwt-auth")]
+                jwt_static_verification_keys,
                 pingora_load_balancing,
                 upstream_inflight,
                 global_inflight: Arc::new(Semaphore::new(global_inflight_limit)),
+                async_policy_execution: Arc::new(Semaphore::new(global_inflight_limit)),
                 routing_index,
                 resilience,
                 generation_tasks: Arc::new(RuntimeTaskRegistry::new()),
