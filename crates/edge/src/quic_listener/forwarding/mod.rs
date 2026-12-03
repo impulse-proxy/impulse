@@ -921,13 +921,16 @@ mod tests {
         super::super::admission::prime_jwks_cache_for_test(
             jwks_url,
             false,
-            vec![RuntimeJwtVerificationKey::Pem {
+            vec![RuntimeJwtVerificationKey::Jwk {
                 kid: Some("jwks-rsa-1".to_string()),
                 alg: Some(JwtAlgorithm::Rs256),
-                public_key_pem: String::from_utf8(
-                    pkey.public_key_to_pem().expect("rsa public pem"),
-                )
-                .expect("utf8"),
+                jwk: rsa_public_jwk(
+                    &pkey,
+                    Some("jwks-rsa-1"),
+                    Some("RS256"),
+                    Some("sig"),
+                    Some(vec!["verify"]),
+                ),
             }],
         );
 
