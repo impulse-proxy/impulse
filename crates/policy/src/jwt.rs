@@ -239,7 +239,7 @@ pub fn parse_jose_header(header_bytes: &[u8]) -> Result<ParsedJoseHeader, JwtVal
 
 pub fn validate_parsed_jwt(
     parsed: ParsedJwt<'_>,
-    key: JwtVerificationKey<'_>,
+    key: &JwtVerificationKey<'_>,
     policy: JwtPolicyInput<'_>,
     now: SystemTime,
 ) -> Result<ValidatedJwt, JwtValidationFailure> {
@@ -260,7 +260,7 @@ pub fn validate_parsed_jwt(
 
 fn verify_signature(
     parsed: &ParsedJwt<'_>,
-    key: JwtVerificationKey<'_>,
+    key: &JwtVerificationKey<'_>,
 ) -> Result<(), JwtValidationFailure> {
     let signing_input = format!("{}.{}", parsed.header_b64, parsed.payload_b64);
     match (parsed.header.algorithm, key) {
@@ -283,7 +283,7 @@ fn verify_signature(
         }
         (JwtAlgorithm::Rs256, JwtVerificationKey::RsaPublicKey(public_key)) => {
             let mut verifier =
-                Verifier::new(MessageDigest::sha256(), &public_key).map_err(|_| {
+                Verifier::new(MessageDigest::sha256(), public_key).map_err(|_| {
                     JwtValidationFailure::new(JwtValidationFailureReason::SignatureInvalid)
                 })?;
             verifier.set_rsa_padding(Padding::PKCS1).map_err(|_| {
@@ -307,7 +307,7 @@ fn verify_signature(
             let signature = EcdsaSig::from_der(&der_signature).map_err(|_| {
                 JwtValidationFailure::new(JwtValidationFailureReason::SignatureInvalid)
             })?;
-            if !signature.verify(&digest, &public_key).map_err(|_| {
+            if !signature.verify(&digest, public_key).map_err(|_| {
                 JwtValidationFailure::new(JwtValidationFailureReason::SignatureInvalid)
             })? {
                 return Err(JwtValidationFailure::new(

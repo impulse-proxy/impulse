@@ -11,20 +11,27 @@ pub(super) enum JwtVerificationKeySource {
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedJwtVerificationKey<'a> {
     pub(super) source: JwtVerificationKeySource,
-    pub(super) key: JwtVerificationKey<'a>,
+    pub(super) key: ResolvedJwtVerificationKeyMaterial<'a>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum ResolvedJwtVerificationKeyMaterial<'a> {
+    Hs256Secret(&'a str),
+    Asymmetric(Arc<JwtVerificationKey<'static>>),
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct CompiledStaticJwtKey {
     pub(crate) kid: Option<String>,
     pub(crate) algorithm: JwtAlgorithm,
-    pub(crate) key: JwtVerificationKey<'static>,
+    pub(crate) key: Arc<JwtVerificationKey<'static>>,
 }
 
 trait CompiledJwtVerificationKey {
     fn kid(&self) -> Option<&str>;
     fn algorithm(&self) -> JwtAlgorithm;
-    fn verification_key(&self) -> &JwtVerificationKey<'static>;
+    fn verification_key(&self) -> &Arc<JwtVerificationKey<'static>>;
+    fn is_active(&self, now: Instant) -> bool;
 }
 
 impl CompiledJwtVerificationKey for CompiledStaticJwtKey {
@@ -36,8 +43,12 @@ impl CompiledJwtVerificationKey for CompiledStaticJwtKey {
         self.algorithm
     }
 
-    fn verification_key(&self) -> &JwtVerificationKey<'static> {
+    fn verification_key(&self) -> &Arc<JwtVerificationKey<'static>> {
         &self.key
+    }
+
+    fn is_active(&self, _now: Instant) -> bool {
+        true
     }
 }
 
@@ -50,8 +61,12 @@ impl CompiledJwtVerificationKey for JwtJwksCompiledKey {
         self.algorithm
     }
 
-    fn verification_key(&self) -> &JwtVerificationKey<'static> {
+    fn verification_key(&self) -> &Arc<JwtVerificationKey<'static>> {
         &self.key
+    }
+
+    fn is_active(&self, now: Instant) -> bool {
+        self.is_valid_at(now)
     }
 }
 
@@ -138,7 +153,7 @@ impl<'a> JwtKeyResolver<'a> {
         }
         JwtKeyResolution::Found(ResolvedJwtVerificationKey {
             source: JwtVerificationKeySource::StaticSecret,
-            key: JwtVerificationKey::Hs256Secret(self.jwt.secret.as_str()),
+            key: ResolvedJwtVerificationKeyMaterial::Hs256Secret(self.jwt.secret.as_str()),
         })
     }
 
@@ -362,7 +377,7 @@ pub(crate) fn compile_static_jwt_keys(
             Ok(CompiledStaticJwtKey {
                 kid: metadata.kid,
                 algorithm,
-                key,
+                key: Arc::new(key),
             })
         })
         .collect()
@@ -376,7 +391,8 @@ fn resolve_matching_compiled_asymmetric_key<'a, K: CompiledJwtVerificationKey>(
     cache_state: JwtJwksCacheState,
 ) -> JwtKeyResolution<'a> {
     let mut candidates = keys.iter().filter(|key| {
-        key.algorithm() == algorithm
+        key.is_active(Instant::now())
+            && key.algorithm() == algorithm
             && requested_kid.is_none_or(|requested_kid| key.kid() == Some(requested_kid))
     });
     let Some(key) = candidates.next() else {
@@ -390,7 +406,7 @@ fn resolve_matching_compiled_asymmetric_key<'a, K: CompiledJwtVerificationKey>(
     }
     let resolved = ResolvedJwtVerificationKey {
         source,
-        key: key.verification_key().clone(),
+        key: ResolvedJwtVerificationKeyMaterial::Asymmetric(Arc::clone(key.verification_key())),
     };
     match cache_state {
         JwtJwksCacheState::Stale

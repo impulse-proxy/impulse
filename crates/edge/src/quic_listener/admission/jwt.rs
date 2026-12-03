@@ -1,3 +1,4 @@
+use impulse_policy::JwtVerificationKey;
 pub(crate) use impulse_policy::{JwtValidationFailure, JwtValidationFailureReason};
 
 use super::*;
@@ -70,12 +71,16 @@ pub(crate) fn validate_jwt_token_for_generation_with_static_keys(
             return Err(JwtValidationFailure::new(reason));
         }
     };
-    let validated = impulse_policy::validate_parsed_jwt(
-        parsed,
-        key,
-        crate::runtime::subsystem_mapping::jwt_policy_input(jwt),
-        now,
-    )?;
+    let policy = crate::runtime::subsystem_mapping::jwt_policy_input(jwt);
+    let validated = match key {
+        ResolvedJwtVerificationKeyMaterial::Hs256Secret(secret) => {
+            let key = JwtVerificationKey::Hs256Secret(secret);
+            impulse_policy::validate_parsed_jwt(parsed, &key, policy, now)?
+        }
+        ResolvedJwtVerificationKeyMaterial::Asymmetric(key) => {
+            impulse_policy::validate_parsed_jwt(parsed, key.as_ref(), policy, now)?
+        }
+    };
     Ok(ValidatedJwt {
         #[cfg(test)]
         algorithm: config_algorithm(validated.algorithm),
