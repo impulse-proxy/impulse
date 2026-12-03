@@ -922,8 +922,7 @@ impl Http3Service {
                         h3,
                         &mut connection.quic,
                         request_start,
-                        metrics,
-                        shared_ctx.runtime_generation,
+                        shared_ctx,
                         pre_auth,
                         RequestFinalizationConfig {
                             routing_transparency_enabled,

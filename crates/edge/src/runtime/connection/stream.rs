@@ -116,7 +116,7 @@ pub struct AwaitingQuotaState {
 
 #[cfg(feature = "quota")]
 impl AwaitingQuotaState {
-    pub fn poll_non_blocking(
+    pub(crate) fn poll_non_blocking(
         &mut self,
         now: Instant,
     ) -> Option<Result<Option<QuotaRejectedDecision>, ProxyError>> {
