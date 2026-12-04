@@ -206,6 +206,7 @@ enum PingoraTerminalClassification {
 
 impl Drop for PingoraEdgeRequestState {
     fn drop(&mut self) {
+        self._admission_permits.take();
         self.completion.complete();
         self.drain.request_finished();
     }
@@ -2135,6 +2136,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
         if !ctx.completion.complete() {
             return;
         }
+        ctx._admission_permits.take();
 
         let status = session.response_written().map(|response| response.status);
         let should_log_access = status.is_some_and(|status| status.as_u16() >= 400)
