@@ -15,10 +15,11 @@ use impulse_bridge::response::{
 };
 use impulse_config::{backend_endpoint::BackendEndpoint, runtime::ListenerRuntimeConfig};
 use impulse_contracts::{
-    AlternateBackendFailureReason, HealthFailureReason, IngressProtocol,
-    PluginExecutionObservation, PluginExecutionOutcome, PluginHeaderMutation, PluginKind,
-    PluginPhase, PluginRejection, PluginRejectionReason, PluginRequestView,
-    RequestDecision as AdmissionPolicyDecision, RetryAttemptTelemetryReason, TunnelMode,
+    AlternateBackendFailureReason, HealthFailureReason, IngressProtocol, OverloadDecision,
+    OverloadDecisionReason, PluginExecutionObservation, PluginExecutionOutcome,
+    PluginHeaderMutation, PluginKind, PluginPhase, PluginRejection, PluginRejectionReason,
+    PluginRequestView, RequestDecision as AdmissionPolicyDecision, RetryAttemptTelemetryReason,
+    TunnelMode,
 };
 use impulse_errors::{
     BridgeError, PoolError, ProxyError, RequestFailure, RetryPolicyDecision,
@@ -62,6 +63,7 @@ use rustls::{
     sign::CertifiedKey,
 };
 use smallvec::SmallVec;
+use tokio::sync::OwnedSemaphorePermit;
 
 use self::{
     error::{PingoraUpstreamProtocol, classify_pingora_proxy_error, pingora_peer_protocol},
@@ -88,7 +90,7 @@ use crate::edge_core::response_processing::{CacheLookupProcessingInput, process_
 #[cfg(feature = "connection-rate-limit")]
 use crate::runtime::connection::plugin::execute_listener_connection_plan;
 use crate::{
-    Metrics, REQUEST_ID_COUNTER,
+    Metrics, OverloadShedReason, REQUEST_ID_COUNTER,
     edge_core::{
         body_guardrails::{
             BodyTimeoutKind, REQUEST_BODY_TOO_LARGE_BODY, RESPONSE_BODY_TOO_LARGE_BODY,
@@ -125,6 +127,7 @@ use crate::{
                 observe_route_decision, observe_status_outcome,
                 publish_passive_readiness_transition,
             },
+            stream::AdmissionPermits,
         },
         listener::Http3Service,
         tls::store::ListenerTlsReloadStore,
@@ -153,6 +156,7 @@ pub(crate) struct PingoraEdgeRequestState {
     pub(crate) policy: Option<ResolvedRequestPolicy>,
     auth_header_mutations: Option<SmallVec<[PendingHeaderMutation; 4]>>,
     pub(crate) completion: RequestCompletion,
+    _admission_permits: Option<AdmissionPermits>,
     terminal_classification: Option<PingoraTerminalClassification>,
     response_processing: Option<ResponseProcessingResult>,
     #[cfg(feature = "response-cache")]
@@ -814,6 +818,88 @@ fn pingora_ingress_service_for_listener(
     Ok((service, drain, pingora_worker_slots))
 }
 
+fn acquire_pingora_admission_permits(
+    state: &crate::runtime::generation::RuntimeGenerationState,
+    route_id: impulse_contracts::RouteId,
+    upstream_id: impulse_contracts::UpstreamId,
+) -> std::result::Result<AdmissionPermits, OverloadDecision> {
+    let resilience = &state.resilience;
+    let adaptive = impulse_policy::evaluate_adaptive_admission(
+        &resilience.adaptive_admission,
+        resilience.shed_retry_after_seconds,
+    )?;
+    let route_queue = resilience
+        .route_queue
+        .try_acquire(route_id)
+        .map_err(|rejection| {
+            let reason = match rejection {
+                crate::resilience::route_queue::RouteQueueRejection::GlobalCap => {
+                    OverloadDecisionReason::RouteGlobalCap
+                }
+                crate::resilience::route_queue::RouteQueueRejection::RouteCap => {
+                    OverloadDecisionReason::RouteCap
+                }
+            };
+            pingora_overload_decision(reason, resilience.shed_retry_after_seconds)
+        })?;
+
+    let global = Arc::clone(&state.global_inflight)
+        .try_acquire_owned()
+        .map_err(|_| {
+            pingora_overload_decision(
+                OverloadDecisionReason::GlobalInflight,
+                resilience.shed_retry_after_seconds,
+            )
+        })?;
+    let upstream_index = usize::try_from(upstream_id.get()).ok();
+    let upstream_semaphore = upstream_index.and_then(|index| state.upstream_inflight.get(index));
+    let upstream: OwnedSemaphorePermit = upstream_semaphore
+        .cloned()
+        .ok_or_else(|| {
+            pingora_overload_decision(
+                OverloadDecisionReason::UpstreamInflight,
+                resilience.shed_retry_after_seconds,
+            )
+        })?
+        .try_acquire_owned()
+        .map_err(|_| {
+            pingora_overload_decision(
+                OverloadDecisionReason::UpstreamInflight,
+                resilience.shed_retry_after_seconds,
+            )
+        })?;
+
+    Ok(AdmissionPermits {
+        global,
+        upstream,
+        adaptive,
+        route_queue,
+    })
+}
+
+fn pingora_overload_decision(
+    reason: OverloadDecisionReason,
+    retry_after_seconds: u32,
+) -> OverloadDecision {
+    OverloadDecision {
+        reason,
+        status: http::StatusCode::SERVICE_UNAVAILABLE,
+        body: reason.response_body(),
+        retry_after_seconds: retry_after_seconds.max(1),
+    }
+}
+
+const fn pingora_overload_metrics_reason(reason: OverloadDecisionReason) -> OverloadShedReason {
+    match reason {
+        OverloadDecisionReason::Brownout => OverloadShedReason::Brownout,
+        OverloadDecisionReason::AdaptiveAdmission => OverloadShedReason::AdaptiveAdmission,
+        OverloadDecisionReason::RouteCap => OverloadShedReason::RouteCap,
+        OverloadDecisionReason::RouteGlobalCap => OverloadShedReason::RouteGlobalCap,
+        OverloadDecisionReason::GlobalInflight => OverloadShedReason::GlobalInflight,
+        OverloadDecisionReason::UpstreamInflight => OverloadShedReason::UpstreamInflight,
+    }
+}
+
 #[async_trait]
 impl ProxyHttp for PingoraEdgeRequestService {
     type CTX = PingoraRequestContext;
@@ -832,6 +918,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 policy: None,
                 auth_header_mutations: None,
                 completion: RequestCompletion::default(),
+                _admission_permits: None,
                 terminal_classification: None,
                 response_processing: None,
                 #[cfg(feature = "response-cache")]
@@ -1274,6 +1361,28 @@ impl ProxyHttp for PingoraEdgeRequestService {
             )
             .await?;
             return Ok(true);
+        }
+
+        let route_id = route.route_id;
+        let upstream_id = route.upstream_id;
+        match acquire_pingora_admission_permits(&state, route_id, upstream_id) {
+            Ok(permits) => ctx._admission_permits = Some(permits),
+            Err(overload) => {
+                ctx.terminal_classification = Some(PingoraTerminalClassification::Admission(
+                    AdmissionOutcomeClass::OverloadShed {
+                        reason: Some(pingora_overload_metrics_reason(overload.reason)),
+                    },
+                ));
+                write_local_response(
+                    session,
+                    overload.status,
+                    overload.body,
+                    None,
+                    Some(overload.retry_after_seconds),
+                )
+                .await?;
+                return Ok(true);
+            }
         }
 
         #[cfg(feature = "response-compression")]
