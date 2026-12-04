@@ -180,14 +180,7 @@ impl QuicRequestPathHarness {
         let listener = Http3Service::new(config)
             .map_err(|err| format!("listener: {err}"))?
             .with_runtime_bundle(runtime_bundle);
-        self.adaptive_admission = Some(Arc::clone(
-            &listener
-                .runtime_state
-                .shared_state()
-                .generation_state()
-                .resilience
-                .adaptive_admission,
-        ));
+        self.adaptive_admission = Some(Arc::clone(&listener.resilience.adaptive_admission));
         self.backend_dns_resolver = Some(
             listener
                 .runtime_state
