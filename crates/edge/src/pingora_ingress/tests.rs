@@ -105,6 +105,18 @@ impl PingoraTestService {
             .metrics
             .render_prometheus()
     }
+
+    fn adaptive_admission(&self) -> Arc<impulse_policy::AdaptiveAdmission> {
+        Arc::clone(
+            &self
+                .runtime_bundle
+                .current()
+                .shared_state
+                .generation_state()
+                .resilience
+                .adaptive_admission,
+        )
+    }
 }
 
 impl Drop for PingoraTestService {
@@ -305,6 +317,151 @@ fn pingora_request_context_increments_total_request_metrics() {
         listener.listen.listen.port,
     )));
     drop(context);
+}
+
+#[test]
+fn pingora_admission_permits_release_on_completion_and_context_drop() {
+    let certs = TestCertPair::generate();
+    let config = support::base_quic_test_config(
+        9889,
+        &certs.cert,
+        &certs.key,
+        HashMap::from([(
+            "api".to_string(),
+            make_upstream(
+                "/api",
+                vec![make_backend("backend-a", "127.0.0.1:9".to_string())],
+                None,
+                "round-robin",
+            ),
+        )]),
+    );
+    let (runtime, _) = pingora_listener_runtime(config);
+    let generation = runtime.current();
+    let state = generation.shared_state.generation_state();
+    let global = Arc::clone(&state.global_inflight);
+    let upstream = Arc::clone(&state.upstream_inflight[0]);
+    let global_capacity = global.available_permits();
+    let upstream_capacity = upstream.available_permits();
+    let adaptive = Arc::clone(&state.resilience.adaptive_admission);
+    let route_id = state
+        .identities
+        .route_id("api")
+        .expect("api route identity");
+    let upstream_id = state
+        .identities
+        .upstream_id("api")
+        .expect("api upstream identity");
+    let service = PingoraEdgeRequestService {
+        runtime: runtime.as_ref().clone(),
+        drain: Arc::new(PingoraDrainState::default()),
+    };
+
+    let mut completed_context = service.new_ctx();
+    completed_context._admission_permits = Some(
+        super::acquire_pingora_admission_permits(&state, route_id, upstream_id)
+            .expect("admission permits"),
+    );
+    assert_eq!(adaptive.inflight(), 1);
+    assert_eq!(global.available_permits(), global_capacity - 1);
+    assert_eq!(upstream.available_permits(), upstream_capacity - 1);
+    assert!(completed_context.completion.complete());
+    completed_context.release_admission_permits();
+    assert_eq!(adaptive.inflight(), 0);
+    assert_eq!(global.available_permits(), global_capacity);
+    assert_eq!(upstream.available_permits(), upstream_capacity);
+
+    let mut cancelled_context = service.new_ctx();
+    cancelled_context._admission_permits = Some(
+        super::acquire_pingora_admission_permits(&state, route_id, upstream_id)
+            .expect("admission permits"),
+    );
+    assert_eq!(adaptive.inflight(), 1);
+    drop(cancelled_context);
+    assert_eq!(adaptive.inflight(), 0);
+    assert_eq!(global.available_permits(), global_capacity);
+    assert_eq!(upstream.available_permits(), upstream_capacity);
+}
+
+#[test]
+fn pingora_h1_h2_admission_rejections_match_h3() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = ProtocolParityHarness::new();
+    let backend_addr = harness.start_h1_static_backend(b"ok\n");
+    let mut h3_config = harness.make_config(HashMap::from([(
+        "api".to_string(),
+        make_upstream(
+            "/api",
+            vec![make_backend("backend-a", backend_addr.to_string())],
+            None,
+            "round-robin",
+        ),
+    )]));
+    h3_config.resilience.adaptive_admission.enabled = true;
+    h3_config.resilience.adaptive_admission.min_limit = 1;
+    h3_config.resilience.adaptive_admission.max_limit = Some(1);
+    h3_config.resilience.brownout.enabled = false;
+
+    let mut pingora_config = h3_config.clone();
+    pingora_config.listen.port = reserve_unused_listener_port();
+    let (_pingora, pingora_addr) =
+        PingoraTestService::start(pingora_config).expect("start Pingora ingress");
+    harness
+        .start_listener(h3_config)
+        .expect("start HTTP/3 ingress");
+
+    let pingora_adaptive = _pingora.adaptive_admission();
+    let _pingora_load = pingora_adaptive
+        .try_acquire()
+        .expect("hold adaptive admission permit for Pingora");
+    let request = HttpRequestSpec::get("localhost", "/api/items");
+    let h1 = run_http1_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/1 overload response");
+    let h2 = run_http2_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/2 overload response");
+
+    let h3_adaptive = harness
+        .adaptive_admission()
+        .expect("HTTP/3 adaptive admission state");
+    let _h3_load = h3_adaptive
+        .try_acquire()
+        .expect("hold adaptive admission permit for HTTP/3");
+    let h3 = harness
+        .run_quic(ParityRequestSpec {
+            method: request.method,
+            authority: request.authority,
+            path: request.path,
+            headers: request.headers,
+            body: request.body,
+            user_agent: request.user_agent,
+            selected_response_headers: &["retry-after"],
+        })
+        .expect("HTTP/3 overload response");
+
+    let expected_body = b"adaptive admission overload\n";
+    for (protocol, response) in [("HTTP/1", &h1), ("HTTP/2", &h2)] {
+        assert_eq!(response.status, 503, "{protocol} status");
+        assert_eq!(response.body.as_slice(), expected_body, "{protocol} body");
+        assert_eq!(
+            response.header("retry-after"),
+            Some("1"),
+            "{protocol} retry"
+        );
+    }
+    assert_eq!(h3.response.status, 503, "HTTP/3 status");
+    assert_eq!(h3.response.body.as_slice(), expected_body, "HTTP/3 body");
+    assert_eq!(
+        h3.response
+            .selected_headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+            .map(|(_, value)| value.as_str()),
+        Some("1"),
+        "HTTP/3 retry-after"
+    );
 }
 
 #[test]

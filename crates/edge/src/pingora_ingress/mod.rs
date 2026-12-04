@@ -177,6 +177,10 @@ struct PingoraTunnelState {
 pub(crate) type PingoraRequestContext = IngressRequestContext<PingoraEdgeRequestState>;
 
 impl PingoraEdgeRequestState {
+    fn release_admission_permits(&mut self) {
+        self._admission_permits.take();
+    }
+
     fn worker_slot(&self) -> usize {
         self.runtime
             .shared_state
@@ -206,7 +210,7 @@ enum PingoraTerminalClassification {
 
 impl Drop for PingoraEdgeRequestState {
     fn drop(&mut self) {
-        self._admission_permits.take();
+        self.release_admission_permits();
         self.completion.complete();
         self.drain.request_finished();
     }
@@ -2137,7 +2141,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
         if !ctx.completion.complete() {
             return;
         }
-        ctx._admission_permits.take();
+        ctx.release_admission_permits();
 
         let status = session.response_written().map(|response| response.status);
         let should_log_access = status.is_some_and(|status| status.as_u16() >= 400)

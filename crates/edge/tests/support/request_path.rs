@@ -36,6 +36,7 @@ use impulse_edge::{
 };
 use impulse_lb::pingora_backend::SharedPingoraLoadBalancingRuntimeState;
 use impulse_observability::Metrics;
+use impulse_policy::AdaptiveAdmission;
 use impulse_transport::SharedDnsResolver;
 use quiche::h3::NameValue;
 use rand::RngCore;
@@ -134,6 +135,7 @@ pub(crate) struct QuicRequestPathHarness {
     listener_task: Option<ListenerTaskGuard>,
     backend_dns_resolver: Option<SharedDnsResolver>,
     pingora_load_balancing: Option<SharedPingoraLoadBalancingRuntimeState<RuntimeBackendTlsPolicy>>,
+    adaptive_admission: Option<Arc<AdaptiveAdmission>>,
     metrics: Option<Arc<Metrics>>,
     rt: tokio::runtime::Runtime,
     pub tls: TestTlsMaterial,
@@ -147,6 +149,7 @@ impl QuicRequestPathHarness {
             listener_task: None,
             backend_dns_resolver: None,
             pingora_load_balancing: None,
+            adaptive_admission: None,
             metrics: None,
             rt: tokio::runtime::Runtime::new().expect("runtime"),
             tls: TestTlsMaterial::localhost(),
@@ -177,6 +180,14 @@ impl QuicRequestPathHarness {
         let listener = Http3Service::new(config)
             .map_err(|err| format!("listener: {err}"))?
             .with_runtime_bundle(runtime_bundle);
+        self.adaptive_admission = Some(Arc::clone(
+            &listener
+                .runtime_state
+                .shared_state()
+                .generation_state()
+                .resilience
+                .adaptive_admission,
+        ));
         self.backend_dns_resolver = Some(
             listener
                 .runtime_state
@@ -337,6 +348,10 @@ impl QuicRequestPathHarness {
             self.backend_dns_resolver.clone()?,
             Arc::clone(self.pingora_load_balancing.as_ref()?),
         ))
+    }
+
+    pub(crate) fn adaptive_admission(&self) -> Option<Arc<AdaptiveAdmission>> {
+        self.adaptive_admission.as_ref().map(Arc::clone)
     }
 }
 
