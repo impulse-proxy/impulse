@@ -825,6 +825,7 @@ fn acquire_pingora_admission_permits(
     upstream_id: impulse_contracts::UpstreamId,
 ) -> std::result::Result<AdmissionPermits, OverloadDecision> {
     let resilience = &state.resilience;
+    // This generation-wide permit updates the same inflight counter brownout samples.
     let adaptive = impulse_policy::evaluate_adaptive_admission(
         &resilience.adaptive_admission,
         resilience.shed_retry_after_seconds,
