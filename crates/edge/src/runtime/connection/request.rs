@@ -983,6 +983,7 @@ impl RequestEnvelope {
         quota_abort: AbortHandle,
         quota_started_at: Instant,
         quota_deadline: Instant,
+        owner_worker_slot: usize,
     ) -> Result<(), RequestStateError> {
         let placeholder =
             RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
@@ -1003,6 +1004,7 @@ impl RequestEnvelope {
         self.execution = RequestExecutionState::AwaitingQuota(AwaitingQuotaState {
             context: state.context,
             routing: state.routing,
+            owner_worker_slot,
             request_mode: state.request_mode,
             request_body: state.request_body,
             request_body_runtime: state.request_body_runtime,

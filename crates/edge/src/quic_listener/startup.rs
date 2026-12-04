@@ -253,6 +253,7 @@ impl Http3Service {
             resilience: Arc::clone(&generation_state.resilience),
             watchdog: Arc::clone(&shared_services.watchdog),
             shutdown,
+            shard_wake_signal: None,
             draining: false,
             drain_start: None,
             watchdog_worker_drained: false,

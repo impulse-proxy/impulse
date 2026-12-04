@@ -48,6 +48,7 @@ pub(in crate::quic_listener) struct ForwardingSharedCtx<'a> {
         &'a PingoraLoadBalancingRuntimeState<RuntimeBackendTlsPolicy>,
     pub(in crate::quic_listener) generation: u64,
     pub(in crate::quic_listener) worker_slot: usize,
+    pub(in crate::quic_listener) shard_wake_signal: Option<impulse_http3_ingress::ShardWakeSignal>,
 }
 
 pub(in crate::quic_listener) struct ForwardingExecutionCtx<'a> {

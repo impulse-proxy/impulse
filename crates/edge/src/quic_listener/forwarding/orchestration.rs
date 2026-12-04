@@ -55,6 +55,7 @@ struct QuotaTaskStart {
     abort: tokio::task::AbortHandle,
     started_at: Instant,
     deadline: Instant,
+    owner_worker_slot: usize,
 }
 
 #[cfg(feature = "quota")]
@@ -67,6 +68,8 @@ type QuotaCompletion = ();
 fn start_deferred_quota_plugin(
     pending_forward: Arc<PendingForward>,
     deadline: Instant,
+    owner_worker_slot: usize,
+    shard_wake_signal: Option<impulse_http3_ingress::ShardWakeSignal>,
     generation: &crate::runtime::generation::RuntimeGenerationState,
 ) -> Result<Option<QuotaTaskStart>, ProxyError> {
     if !pending_forward
@@ -86,7 +89,7 @@ fn start_deferred_quota_plugin(
         let request = impulse_contracts::PluginRequestView {
             request_id: task_pending_forward.request_id,
             generation: task_pending_forward.plugin_plan.generation(),
-            worker_slot: 0,
+            worker_slot: owner_worker_slot,
             runtime_route_id: task_pending_forward.route_id,
             route_id: Some(task_pending_forward.upstream_name.as_ref()),
             upstream_name: task_pending_forward.upstream_name.as_ref(),
@@ -105,7 +108,11 @@ fn start_deferred_quota_plugin(
             &[],
         )
         .await;
-        let _ = tx.send(decision);
+        if tx.send(decision).is_ok()
+            && let Some(shard_wake_signal) = shard_wake_signal
+        {
+            shard_wake_signal.wake();
+        }
     };
     let Some(handle) = runtime_handle() else {
         return Err(ProxyError::RequestTransport(
@@ -119,6 +126,7 @@ fn start_deferred_quota_plugin(
         abort: join.abort_handle(),
         started_at,
         deadline,
+        owner_worker_slot,
     }))
 }
 
@@ -136,6 +144,8 @@ impl Http3Service {
             match start_deferred_quota_plugin(
                 pending_forward,
                 req.total_request_deadline,
+                shared_ctx.worker_slot,
+                shared_ctx.shard_wake_signal.clone(),
                 shared_ctx.runtime_generation,
             ) {
                 Ok(Some(task)) => {
@@ -144,6 +154,7 @@ impl Http3Service {
                         task.abort,
                         task.started_at,
                         task.deadline,
+                        task.owner_worker_slot,
                     ) {
                         let proxy_error = ProxyError::Transport(format!(
                             "invalid request execution transition: {} from {:?}",

@@ -3,10 +3,10 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+        mpsc::{self, SyncSender, TryRecvError, TrySendError},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use impulse_config::runtime::{WorkerAffinity, http3_execution_units_per_worker};
@@ -49,12 +49,61 @@ pub trait PacketWorker: 'static {
     fn poll_idle(&mut self);
     fn drain_with_active_polls(&mut self);
     fn drain_with_idle_polls(&mut self);
+    fn set_shard_wake_signal(&mut self, _signal: ShardWakeSignal) {}
 }
 
 pub trait PacketWorkerObserver: Send + Sync + 'static {
     fn bind_worker_slot(&self, worker_slot: usize);
     fn record_queue_drop(&self, packet_bytes: usize);
     fn set_queue_bytes(&self, queued_bytes: usize);
+}
+
+#[derive(Clone)]
+pub struct ShardWakeSignal {
+    thread: thread::Thread,
+    generation: Arc<AtomicUsize>,
+}
+
+impl ShardWakeSignal {
+    pub fn current() -> Self {
+        Self {
+            thread: thread::current(),
+            generation: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn wake(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        self.thread.unpark();
+    }
+
+    fn generation(&self) -> usize {
+        self.generation.load(Ordering::Acquire)
+    }
+}
+
+fn has_new_wake(signal: &ShardWakeSignal, observed_generation: &mut usize) -> bool {
+    let current_generation = signal.generation();
+    if current_generation == *observed_generation {
+        return false;
+    }
+    *observed_generation = current_generation;
+    true
+}
+
+fn should_poll_idle(
+    signal: &ShardWakeSignal,
+    observed_generation: &mut usize,
+    idle_timeout: Duration,
+) -> bool {
+    if has_new_wake(signal, observed_generation) {
+        return true;
+    }
+
+    let wait_started = Instant::now();
+    thread::park_timeout(idle_timeout);
+    let timed_out = wait_started.elapsed() >= idle_timeout;
+    has_new_wake(signal, observed_generation) || timed_out
 }
 
 struct IngressPacket {
@@ -188,12 +237,15 @@ where
             .spawn(move || -> Result<(), String> {
                 maybe_pin_worker(worker_slot, pin_http3_workers, &worker_affinity);
                 observer.bind_worker_slot(worker_slot);
+                let wake_signal = ShardWakeSignal::current();
                 let mut worker = factory(shard_socket).map_err(|error| {
                     format!("worker {worker_idx} shard {shard_idx} init failed: {error}")
                 })?;
+                worker.set_shard_wake_signal(wake_signal.clone());
                 let idle_timeout = Duration::from_millis(10);
+                let mut observed_wake_generation = wake_signal.generation();
                 while !shutdown.load(Ordering::Relaxed) {
-                    match receiver.recv_timeout(idle_timeout) {
+                    match receiver.try_recv() {
                         Ok(mut packet) => {
                             let packet_bytes = packet.bytes.len();
                             worker.process_datagram(
@@ -202,9 +254,20 @@ where
                                 &mut packet.bytes,
                             );
                             release_shard_queue_bytes(queue_bytes.as_ref(), packet_bytes);
+                            if has_new_wake(&wake_signal, &mut observed_wake_generation) {
+                                worker.poll_idle();
+                            }
                         }
-                        Err(RecvTimeoutError::Timeout) => worker.poll_idle(),
-                        Err(RecvTimeoutError::Disconnected) => break,
+                        Err(TryRecvError::Empty) => {
+                            if should_poll_idle(
+                                &wake_signal,
+                                &mut observed_wake_generation,
+                                idle_timeout,
+                            ) {
+                                worker.poll_idle();
+                            }
+                        }
+                        Err(TryRecvError::Disconnected) => break,
                     }
                 }
                 worker.drain_with_idle_polls();
@@ -239,9 +302,12 @@ where
                     bytes: receive_buffer[..length].to_vec(),
                 };
                 match shard_senders[shard_idx].try_send(packet) {
-                    Ok(()) => runtime
-                        .observer
-                        .set_queue_bytes(total_queue_bytes(&shard_queue_bytes)),
+                    Ok(()) => {
+                        shard_handles[shard_idx].thread().unpark();
+                        runtime
+                            .observer
+                            .set_queue_bytes(total_queue_bytes(&shard_queue_bytes));
+                    }
                     Err(TrySendError::Full(packet)) => {
                         release_shard_queue_bytes(
                             shard_queue_bytes[shard_idx].as_ref(),
@@ -320,6 +386,7 @@ where
     );
     runtime.observer.bind_worker_slot(worker_slot);
     let mut worker = (runtime.factory)(runtime.socket)?;
+    worker.set_shard_wake_signal(ShardWakeSignal::current());
     while !runtime.shutdown.load(Ordering::Relaxed) {
         worker.poll();
     }
@@ -406,4 +473,49 @@ fn maybe_pin_worker(worker_slot: usize, pin_http3_workers: bool, worker_affinity
         return;
     }
     worker_affinity.pin_worker_slot(worker_slot);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wake_signal_marks_its_owner_for_polling() {
+        let signal = ShardWakeSignal::current();
+        let initial_generation = signal.generation();
+        signal.wake();
+
+        assert_ne!(signal.generation(), initial_generation);
+    }
+
+    #[test]
+    fn idle_poll_still_runs_when_the_timeout_expires() {
+        let signal = ShardWakeSignal::current();
+        let mut observed_generation = signal.generation();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let mut should_poll = false;
+
+        while !should_poll && std::time::Instant::now() < deadline {
+            should_poll = should_poll_idle(
+                &signal,
+                &mut observed_generation,
+                deadline.saturating_duration_since(std::time::Instant::now()),
+            );
+        }
+
+        assert!(should_poll, "idle timeout did not request a poll");
+    }
+
+    #[test]
+    fn idle_poll_runs_immediately_for_a_ready_wake() {
+        let signal = ShardWakeSignal::current();
+        let mut observed_generation = signal.generation();
+        signal.wake();
+
+        assert!(should_poll_idle(
+            &signal,
+            &mut observed_generation,
+            Duration::from_secs(1),
+        ));
+    }
 }

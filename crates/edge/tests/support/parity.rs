@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::{collections::HashMap, convert::Infallible, net::SocketAddr};
+use std::{collections::HashMap, convert::Infallible, net::SocketAddr, sync::Arc};
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -10,6 +10,7 @@ use impulse_config::{
     runtime::RuntimeBackendTlsPolicy,
 };
 use impulse_lb::pingora_backend::SharedPingoraLoadBalancingRuntimeState;
+use impulse_policy::AdaptiveAdmission;
 use impulse_transport::SharedDnsResolver;
 
 use super::request_path::{H3RequestSpec, H3Response, QuicRequestPathHarness};
@@ -117,6 +118,10 @@ impl ProtocolParityHarness {
         SharedPingoraLoadBalancingRuntimeState<RuntimeBackendTlsPolicy>,
     )> {
         self.inner.discovery_runtime()
+    }
+
+    pub(crate) fn adaptive_admission(&self) -> Option<Arc<AdaptiveAdmission>> {
+        self.inner.adaptive_admission()
     }
 }
 

@@ -2367,6 +2367,7 @@ fn abort_stream_waiting_for_quota_cancels_task_and_releases_capacity() {
         task.abort_handle(),
         start,
         start + Duration::from_secs(1),
+        0,
     )
     .expect("dispatch ready to awaiting quota");
 
@@ -2399,6 +2400,7 @@ fn awaiting_quota_deadline_is_reported_as_quota_timeout() {
         quota_task.abort_handle(),
         start,
         deadline,
+        0,
     )
     .expect("dispatch ready to awaiting quota");
 

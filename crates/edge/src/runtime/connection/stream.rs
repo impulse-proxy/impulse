@@ -104,6 +104,7 @@ impl AwaitingAuthState {
 pub struct AwaitingQuotaState {
     pub context: RequestContext,
     pub routing: RoutingSnapshot,
+    pub owner_worker_slot: usize,
     pub request_mode: RequestMode,
     pub request_body: RequestBodyState,
     pub request_body_runtime: Option<RequestBodyRuntime>,
