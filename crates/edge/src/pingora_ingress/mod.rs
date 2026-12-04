@@ -1371,7 +1371,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
 
         let route_id = route.route_id;
         let upstream_id = route.upstream_id;
-        match acquire_pingora_admission_permits(&state, route_id, upstream_id) {
+        match acquire_pingora_admission_permits(state, route_id, upstream_id) {
             Ok(permits) => ctx._admission_permits = Some(permits),
             Err(overload) => {
                 ctx.terminal_classification = Some(PingoraTerminalClassification::Admission(

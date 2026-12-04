@@ -108,10 +108,10 @@ fn start_deferred_quota_plugin(
             &[],
         )
         .await;
-        if tx.send(decision).is_ok() {
-            if let Some(shard_wake_signal) = shard_wake_signal {
-                shard_wake_signal.wake();
-            }
+        if tx.send(decision).is_ok()
+            && let Some(shard_wake_signal) = shard_wake_signal
+        {
+            shard_wake_signal.wake();
         }
     };
     let Some(handle) = runtime_handle() else {
