@@ -3,7 +3,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+        mpsc::{self, SyncSender, TryRecvError, TrySendError},
     },
     thread,
     time::Duration,
@@ -49,12 +49,37 @@ pub trait PacketWorker: 'static {
     fn poll_idle(&mut self);
     fn drain_with_active_polls(&mut self);
     fn drain_with_idle_polls(&mut self);
+    fn set_shard_wake_signal(&mut self, _signal: ShardWakeSignal) {}
 }
 
 pub trait PacketWorkerObserver: Send + Sync + 'static {
     fn bind_worker_slot(&self, worker_slot: usize);
     fn record_queue_drop(&self, packet_bytes: usize);
     fn set_queue_bytes(&self, queued_bytes: usize);
+}
+
+#[derive(Clone)]
+pub struct ShardWakeSignal {
+    thread: thread::Thread,
+    generation: Arc<AtomicUsize>,
+}
+
+impl ShardWakeSignal {
+    pub fn current() -> Self {
+        Self {
+            thread: thread::current(),
+            generation: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn wake(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        self.thread.unpark();
+    }
+
+    fn generation(&self) -> usize {
+        self.generation.load(Ordering::Acquire)
+    }
 }
 
 struct IngressPacket {
@@ -188,12 +213,15 @@ where
             .spawn(move || -> Result<(), String> {
                 maybe_pin_worker(worker_slot, pin_http3_workers, &worker_affinity);
                 observer.bind_worker_slot(worker_slot);
+                let wake_signal = ShardWakeSignal::current();
                 let mut worker = factory(shard_socket).map_err(|error| {
                     format!("worker {worker_idx} shard {shard_idx} init failed: {error}")
                 })?;
+                worker.set_shard_wake_signal(wake_signal.clone());
                 let idle_timeout = Duration::from_millis(10);
+                let mut observed_wake_generation = wake_signal.generation();
                 while !shutdown.load(Ordering::Relaxed) {
-                    match receiver.recv_timeout(idle_timeout) {
+                    match receiver.try_recv() {
                         Ok(mut packet) => {
                             let packet_bytes = packet.bytes.len();
                             worker.process_datagram(
@@ -202,9 +230,32 @@ where
                                 &mut packet.bytes,
                             );
                             release_shard_queue_bytes(queue_bytes.as_ref(), packet_bytes);
+                            let current_wake_generation = wake_signal.generation();
+                            if current_wake_generation != observed_wake_generation {
+                                observed_wake_generation = current_wake_generation;
+                                worker.poll_idle();
+                            }
                         }
-                        Err(RecvTimeoutError::Timeout) => worker.poll_idle(),
-                        Err(RecvTimeoutError::Disconnected) => break,
+                        Err(TryRecvError::Empty) => {
+                            let current_wake_generation = wake_signal.generation();
+                            if current_wake_generation != observed_wake_generation {
+                                observed_wake_generation = current_wake_generation;
+                                worker.poll_idle();
+                                continue;
+                            }
+                            let timed_out = matches!(
+                                thread::park_timeout(idle_timeout),
+                                thread::ParkResult::TimedOut
+                            );
+                            let current_wake_generation = wake_signal.generation();
+                            if current_wake_generation != observed_wake_generation {
+                                observed_wake_generation = current_wake_generation;
+                                worker.poll_idle();
+                            } else if timed_out {
+                                worker.poll_idle();
+                            }
+                        }
+                        Err(TryRecvError::Disconnected) => break,
                     }
                 }
                 worker.drain_with_idle_polls();
@@ -239,9 +290,12 @@ where
                     bytes: receive_buffer[..length].to_vec(),
                 };
                 match shard_senders[shard_idx].try_send(packet) {
-                    Ok(()) => runtime
-                        .observer
-                        .set_queue_bytes(total_queue_bytes(&shard_queue_bytes)),
+                    Ok(()) => {
+                        shard_handles[shard_idx].thread().unpark();
+                        runtime
+                            .observer
+                            .set_queue_bytes(total_queue_bytes(&shard_queue_bytes));
+                    }
                     Err(TrySendError::Full(packet)) => {
                         release_shard_queue_bytes(
                             shard_queue_bytes[shard_idx].as_ref(),
@@ -320,6 +374,7 @@ where
     );
     runtime.observer.bind_worker_slot(worker_slot);
     let mut worker = (runtime.factory)(runtime.socket)?;
+    worker.set_shard_wake_signal(ShardWakeSignal::current());
     while !runtime.shutdown.load(Ordering::Relaxed) {
         worker.poll();
     }

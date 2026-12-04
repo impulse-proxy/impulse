@@ -69,6 +69,7 @@ fn start_deferred_quota_plugin(
     pending_forward: Arc<PendingForward>,
     deadline: Instant,
     owner_worker_slot: usize,
+    shard_wake_signal: Option<impulse_http3_ingress::ShardWakeSignal>,
     generation: &crate::runtime::generation::RuntimeGenerationState,
 ) -> Result<Option<QuotaTaskStart>, ProxyError> {
     if !pending_forward
@@ -107,7 +108,11 @@ fn start_deferred_quota_plugin(
             &[],
         )
         .await;
-        let _ = tx.send(decision);
+        if tx.send(decision).is_ok() {
+            if let Some(shard_wake_signal) = shard_wake_signal {
+                shard_wake_signal.wake();
+            }
+        }
     };
     let Some(handle) = runtime_handle() else {
         return Err(ProxyError::RequestTransport(
@@ -140,6 +145,7 @@ impl Http3Service {
                 pending_forward,
                 req.total_request_deadline,
                 shared_ctx.worker_slot,
+                shared_ctx.shard_wake_signal.clone(),
                 shared_ctx.runtime_generation,
             ) {
                 Ok(Some(task)) => {

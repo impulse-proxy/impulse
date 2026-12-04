@@ -12,6 +12,10 @@ use crate::{
 };
 
 impl PacketWorker for Http3Service {
+    fn set_shard_wake_signal(&mut self, signal: impulse_http3_ingress::ShardWakeSignal) {
+        self.shard_wake_signal = Some(signal);
+    }
+
     fn process_datagram(
         &mut self,
         peer: std::net::SocketAddr,

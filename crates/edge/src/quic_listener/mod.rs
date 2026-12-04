@@ -406,6 +406,7 @@ impl Http3Service {
                 .as_ref(),
             generation: self.runtime_state.generation(),
             worker_slot: self.metrics.current_worker_slot(),
+            shard_wake_signal: self.shard_wake_signal.clone(),
         };
         let exec_ctx = ForwardingExecutionCtx {
             upstream_transport_pool: Arc::clone(
@@ -534,6 +535,7 @@ impl Http3Service {
                 .as_ref(),
             generation: self.runtime_state.generation(),
             worker_slot: self.metrics.current_worker_slot(),
+            shard_wake_signal: self.shard_wake_signal.clone(),
         };
         let exec_ctx = ForwardingExecutionCtx {
             upstream_transport_pool: Arc::clone(
