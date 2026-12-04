@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-04
+
+### Changed
+
+- JWT verification keys are compiled once and reused instead of being rebuilt for each request. Static keys are compiled when the runtime is built, and keys refreshed from a JWKS endpoint are compiled when the cache is refreshed.
+- HTTP/3 quota checks and external authentication run asynchronously with a bound on concurrent policy work, so a slow policy backend no longer blocks the HTTP/3 worker that handles the connection.
+- Load balancing keys are only computed for algorithms that use them.
+- **Pingora workers are pinned again.** With `performance.pin_http3_workers: true`, Pingora workers are pinned to the CPUs their topology slot maps to, alongside the HTTP/3 workers, and a slot outside the effective topology is not pinned.
+- The Pingora keep-alive pool is allocated from the runtime topology. The total never exceeds the file-descriptor-limited capacity, the remainder is spread across listeners, and the effective capacity is logged. Worker metric slots follow the exact topology slots.
+- The Rust best-practices agent skill was added for contributors.
+
+### Fixed
+
+- Scoped rate limits and quotas that key on a query parameter now decode percent-encoding in the parameter name and value and match the name case-insensitively. A repeated parameter or invalid encoding is treated as an invalid value instead of producing a different key.
+- Control API audit events are no longer dropped when the audit buffer is full. The writer waits for space instead.
+- Pingora connection metrics are bound to the correct worker slot again.
+
+### Compatibility
+
+- No configuration key was added, removed or renamed.
+- When the file-descriptor-limited pool capacity is smaller than the number of Pingora workers, workers beyond the available capacity get no keep-alive slot. 0.7.7 gave every worker at least one.
+- A stalled audit sink can now slow the control API request that emits the event, because audit events are no longer dropped.
+- If you relied on Pingora workers being unpinned (0.7.7), set `performance.pin_http3_workers: false` to disable pinning for all data-plane workers.
+
 ## [0.7.7] - 2026-11-30
 
 ### Added
