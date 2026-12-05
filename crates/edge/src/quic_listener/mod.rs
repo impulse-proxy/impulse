@@ -314,14 +314,30 @@ impl Http3Service {
             return;
         }
 
-        // First, try to find existing connection by DCID
-        let Some((mut connection, current_primary)) = self.acquire_connection_for_packet(
-            peer,
-            local_addr,
-            packet_type,
-            dcid,
-            header_has_token,
-        ) else {
+        debug!("Looking up connection with DCID: {:?}", hex::encode(dcid));
+        let existing_connection =
+            self.connection_registry
+                .take_existing_connection(dcid, peer, packet_type);
+        let connection = existing_connection.or_else(|| {
+            let created = self.take_or_create_connection(
+                peer,
+                local_addr,
+                packet_type,
+                dcid,
+                header_has_token,
+            );
+            if created.is_some() {
+                debug!("Created new connection for {}", peer);
+            } else {
+                debug!(
+                    "Dropping packet for unknown connection from {} (DCID: {:?})",
+                    peer,
+                    hex::encode(dcid)
+                );
+            }
+            created
+        });
+        let Some((mut connection, current_primary)) = connection else {
             return;
         };
 
@@ -507,7 +523,12 @@ impl Http3Service {
         Self::handle_timeout(&self.socket, &mut send_buf, &mut connection);
 
         if !connection.quic.is_closed() {
-            self.store_connection(&current_primary, connection);
+            let new_primary = self.connection_registry.store_connection(connection);
+            debug!(
+                "Storing connection with key: {:02x?} (previous: {:02x?})",
+                new_primary, current_primary
+            );
+            self.refresh_active_connection_metric();
         } else {
             Self::release_connection_streams(&mut connection, &self.metrics);
             self.discard_connection(&connection);

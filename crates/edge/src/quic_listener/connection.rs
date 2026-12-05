@@ -152,37 +152,6 @@ impl Http3Service {
         self.refresh_active_connection_metric();
     }
 
-    pub(super) fn acquire_connection_for_packet(
-        &mut self,
-        peer: std::net::SocketAddr,
-        local_addr: std::net::SocketAddr,
-        packet_type: quiche::Type,
-        dcid: &[u8],
-        has_token: bool,
-    ) -> Option<(crate::runtime::connection::quic::QuicConnection, Arc<[u8]>)> {
-        debug!("Looking up connection with DCID: {:?}", hex::encode(dcid));
-
-        if let Some(connection) =
-            self.connection_registry
-                .take_existing_connection(dcid, peer, packet_type)
-        {
-            return Some(connection);
-        }
-
-        let created =
-            self.take_or_create_connection(peer, local_addr, packet_type, dcid, has_token);
-        if created.is_some() {
-            debug!("Created new connection for {}", peer);
-        } else {
-            debug!(
-                "Dropping packet for unknown connection from {} (DCID: {:?})",
-                peer,
-                hex::encode(dcid)
-            );
-        }
-        created
-    }
-
     pub(super) fn discard_connection(
         &mut self,
         connection: &crate::runtime::connection::quic::QuicConnection,
@@ -192,19 +161,6 @@ impl Http3Service {
             .inc_downstream_connection_closed();
         self.connection_registry
             .remove_connection_routes(connection);
-        self.refresh_active_connection_metric();
-    }
-
-    pub(super) fn store_connection(
-        &mut self,
-        previous_primary: &Arc<[u8]>,
-        connection: crate::runtime::connection::quic::QuicConnection,
-    ) {
-        let new_primary = self.connection_registry.store_connection(connection);
-        debug!(
-            "Storing connection with key: {:02x?} (previous: {:02x?})",
-            new_primary, previous_primary
-        );
         self.refresh_active_connection_metric();
     }
 
