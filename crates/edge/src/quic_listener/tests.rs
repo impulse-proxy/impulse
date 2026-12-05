@@ -1969,17 +1969,16 @@ fn deferred_quota_completion_resumes_once_after_generation_owner_drops() {
     runtime.block_on(quota_task).expect("quota task completed");
 
     assert!(matches!(
-        req.poll_awaiting_quota_non_blocking(Instant::now()),
+        req.poll_awaiting_quota_and_resume(Instant::now()),
         Some((completed_at, Ok(None))) if completed_at == started_at
     ));
-    req.transition_awaiting_quota_to_dispatch_ready()
-        .expect("quota completion resumes dispatch");
+    assert!(matches!(
+        &req.execution,
+        crate::runtime::connection::stream::RequestExecutionState::DispatchReady(_)
+    ));
 
     assert_eq!(quota_calls.load(Ordering::Relaxed), 1);
-    assert!(
-        req.poll_awaiting_quota_non_blocking(Instant::now())
-            .is_none()
-    );
+    assert!(req.poll_awaiting_quota_and_resume(Instant::now()).is_none());
     assert!(
         generation_capacity.upgrade().is_none(),
         "completed quota work must release its generation-owned capacity"
@@ -2004,11 +2003,11 @@ fn awaiting_quota_deadline_is_reported_as_quota_timeout() {
     )
     .expect("dispatch ready to awaiting quota");
 
+    assert_eq!(req.total_request_timeout_reason(), TimeoutReason::Quota);
     assert!(matches!(
-        req.poll_awaiting_quota_non_blocking(deadline),
+        req.poll_awaiting_quota_and_resume(deadline),
         Some((_, Err(impulse_errors::ProxyError::Timeout)))
     ));
-    assert_eq!(req.total_request_timeout_reason(), TimeoutReason::Quota);
     req.transition_to_terminal_with_cleanup(
         TerminalReason::TimedOut(TimeoutReason::Quota),
         &crate::Metrics::default(),

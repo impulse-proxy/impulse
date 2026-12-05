@@ -379,7 +379,7 @@ impl Http3Service {
             #[cfg(feature = "quota")]
             let quota_ready = streams
                 .get_mut(&stream_id)
-                .and_then(|req| req.poll_awaiting_quota_non_blocking(now));
+                .and_then(|req| req.poll_awaiting_quota_and_resume(now));
 
             #[cfg(feature = "quota")]
             if let Some(quota_result) = quota_ready {

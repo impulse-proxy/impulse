@@ -48,6 +48,12 @@ use crate::{
     runtime::connection::stream::AwaitingQuotaState,
 };
 
+#[cfg(feature = "quota")]
+pub(crate) type QuotaCompletion = (
+    Instant,
+    Result<Option<QuotaRejectedDecision>, impulse_errors::ProxyError>,
+);
+
 pub(crate) struct RequestEnvelope {
     pub(crate) request_id: impulse_contracts::RequestId,
 
@@ -551,22 +557,35 @@ impl RequestEnvelope {
     }
 
     #[cfg(feature = "quota")]
-    pub(crate) fn poll_awaiting_quota_non_blocking(
+    pub(crate) fn poll_awaiting_quota_and_resume(
         &mut self,
         now: Instant,
-    ) -> Option<(
-        Instant,
-        Result<Option<QuotaRejectedDecision>, impulse_errors::ProxyError>,
-    )> {
-        match &mut self.execution {
-            RequestExecutionState::AwaitingQuota(state) => {
-                let started_at = state.quota_started_at;
-                state
-                    .poll_non_blocking(now)
-                    .map(|result| (started_at, result))
-            }
+    ) -> Option<QuotaCompletion> {
+        let completion = match &mut self.execution {
+            RequestExecutionState::AwaitingQuota(state) => state
+                .poll_non_blocking(now)
+                .map(|result| (state.quota_started_at, result)),
             _ => None,
-        }
+        }?;
+
+        let Some(state) = self.take_awaiting_quota_state() else {
+            let (started_at, _) = completion;
+            return Some((
+                started_at,
+                Err(impulse_errors::ProxyError::Transport(
+                    "quota completion state disappeared".into(),
+                )),
+            ));
+        };
+        self.execution = RequestExecutionState::DispatchReady(DispatchReadyState {
+            context: state.context,
+            routing: state.routing,
+            request_mode: state.request_mode,
+            request_body: state.request_body,
+            request_body_runtime: state.request_body_runtime,
+            pending_forward: state.pending_forward,
+        });
+        Some(completion)
     }
 
     pub(crate) fn upstream_result_rx_mut(
@@ -891,29 +910,6 @@ impl RequestEnvelope {
     }
 
     #[cfg(feature = "quota")]
-    pub(crate) fn transition_awaiting_quota_to_dispatch_ready(
-        &mut self,
-    ) -> Result<(), RequestStateError> {
-        let state = match self.take_awaiting_quota_state() {
-            Some(state) => state,
-            None => {
-                return Err(RequestStateError::InvalidTransition {
-                    from: self.phase(),
-                    attempted: "transition_awaiting_quota_to_dispatch_ready",
-                });
-            }
-        };
-        self.execution = RequestExecutionState::DispatchReady(DispatchReadyState {
-            context: state.context,
-            routing: state.routing,
-            request_mode: state.request_mode,
-            request_body: state.request_body,
-            request_body_runtime: state.request_body_runtime,
-            pending_forward: state.pending_forward,
-        });
-        Ok(())
-    }
-
     #[cfg(feature = "quota")]
     fn take_awaiting_quota_state(&mut self) -> Option<AwaitingQuotaState> {
         match self.take_execution_for_transition() {

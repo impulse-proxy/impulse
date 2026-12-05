@@ -14,6 +14,8 @@ use super::{
 };
 #[cfg(feature = "quota")]
 use crate::edge_core::request_execution::QuotaRejectedDecision;
+#[cfg(feature = "quota")]
+use crate::runtime::connection::request::QuotaCompletion;
 use crate::{
     edge_core::body_guardrails::{
         BodyLimitKind, REQUEST_BODY_TOO_LARGE_BODY, RequestBodyGuardrailConfig,
@@ -56,9 +58,6 @@ struct QuotaTaskStart {
     started_at: Instant,
     deadline: Instant,
 }
-
-#[cfg(feature = "quota")]
-type QuotaCompletion = (Instant, Result<Option<QuotaRejectedDecision>, ProxyError>);
 
 #[cfg(not(feature = "quota"))]
 type QuotaCompletion = ();
@@ -333,41 +332,6 @@ impl Http3Service {
                 )?;
                 req.transition_to_terminal_with_cleanup(
                     TerminalReason::Rejected(RejectionReason::QuotaDenied),
-                    metrics,
-                );
-                return Ok(false);
-            }
-
-            if let Err(state_error) = req.transition_awaiting_quota_to_dispatch_ready() {
-                let proxy_error = ProxyError::Transport(format!(
-                    "invalid request execution transition: {} from {:?}",
-                    state_error.attempted(),
-                    req.phase(),
-                ));
-                let _ = observe_proxy_error_outcome(
-                    metrics,
-                    RouteOutcomeTarget {
-                        route: &upstream_name,
-                    },
-                    Some(BackendOutcomeTarget {
-                        upstream: &upstream_name,
-                        backend_addr: Some(pending_forward.backend_addr.as_ref()),
-                        backend_index: Some(pending_forward.backend_index),
-                    }),
-                    req.start.elapsed(),
-                    Some(http::StatusCode::INTERNAL_SERVER_ERROR),
-                    &proxy_error,
-                    None,
-                );
-                Self::send_simple_response(
-                    h3,
-                    quic,
-                    stream_id,
-                    http::StatusCode::INTERNAL_SERVER_ERROR,
-                    b"internal server error\n",
-                )?;
-                req.transition_to_terminal_with_cleanup(
-                    TerminalReason::Rejected(RejectionReason::ValidationFailed),
                     metrics,
                 );
                 return Ok(false);
