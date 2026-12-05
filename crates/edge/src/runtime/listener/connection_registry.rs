@@ -89,7 +89,7 @@ impl ConnectionRegistry {
         let mut connection = self.connections.remove(dcid)?;
         debug!("Found existing connection for DCID: {:02x?}", dcid);
         let primary = Arc::clone(&connection.primary_scid);
-        self.peer_routes.remove(&connection.peer_address);
+        self.remove_peer_route(connection.peer_address, &primary);
         connection.peer_address = peer;
         Some((connection, primary))
     }
@@ -102,12 +102,7 @@ impl ConnectionRegistry {
         let primary = if let Some(primary) = self.cid_routes.get(dcid).cloned() {
             primary
         } else if dcid.len() > MIN_SCID_LEN_BYTES {
-            resolve_primary_from_radix_prefix(
-                dcid,
-                &self.connections,
-                &mut self.cid_routes,
-                &mut self.cid_radix,
-            )?
+            self.resolve_primary_from_radix_prefix(dcid)?
         } else {
             return None;
         };
@@ -118,19 +113,19 @@ impl ConnectionRegistry {
             hex::encode(&primary)
         );
         if let Some(mut connection) = self.connections.remove(&primary) {
-            self.peer_routes.remove(&connection.peer_address);
+            self.remove_peer_route(connection.peer_address, &primary);
             connection.peer_address = peer;
             return Some((connection, primary));
         }
 
-        self.cid_routes.remove(dcid);
+        self.remove_cid_route(dcid);
         None
     }
 
     fn take_connection_by_peer(&mut self, peer: SocketAddr) -> Option<(QuicConnection, Arc<[u8]>)> {
         let primary = self.peer_routes.get(&peer).cloned()?;
         if let Some(mut connection) = self.connections.remove(&primary) {
-            self.peer_routes.remove(&connection.peer_address);
+            self.remove_peer_route(connection.peer_address, &primary);
             connection.peer_address = peer;
             debug!(
                 "Found existing connection via peer map {} -> {}",
@@ -140,27 +135,42 @@ impl ConnectionRegistry {
             return Some((connection, primary));
         }
 
-        self.peer_routes.remove(&peer);
+        self.remove_peer_route(peer, &primary);
         None
     }
 
     pub(crate) fn store_connection(&mut self, mut connection: QuicConnection) -> Arc<[u8]> {
         let primary = self.sync_connection_routes(&mut connection);
-        self.peer_routes
-            .insert(connection.peer_address, Arc::clone(&primary));
+        self.set_peer_route(connection.peer_address, Arc::clone(&primary));
         self.connections.insert(Arc::clone(&primary), connection);
         primary
     }
 
+    fn set_peer_route(&mut self, peer: SocketAddr, primary: Arc<[u8]>) {
+        self.peer_routes.insert(peer, primary);
+    }
+
+    fn remove_peer_route(&mut self, peer: SocketAddr, primary: &[u8]) {
+        if self
+            .peer_routes
+            .get(&peer)
+            .is_some_and(|routed_primary| routed_primary.as_ref() == primary)
+        {
+            self.peer_routes.remove(&peer);
+        }
+    }
+
+    fn remove_cid_route(&mut self, cid: &[u8]) {
+        self.cid_routes.remove(cid);
+        self.cid_radix.remove(cid);
+    }
+
     pub(crate) fn remove_connection_routes(&mut self, connection: &QuicConnection) {
-        purge_connection_routes(
-            &mut self.cid_routes,
-            &mut self.cid_radix,
-            &mut self.peer_routes,
-            &connection.primary_scid,
-            &connection.routing_scids,
-            &connection.peer_address,
-        );
+        self.remove_cid_route(connection.primary_scid.as_ref());
+        for cid in &connection.routing_scids {
+            self.remove_cid_route(cid.as_ref());
+        }
+        self.remove_peer_route(connection.peer_address, &connection.primary_scid);
     }
 
     fn sync_connection_routes(&mut self, connection: &mut QuicConnection) -> Arc<[u8]> {
@@ -220,6 +230,25 @@ impl ConnectionRegistry {
         primary
     }
 
+    fn resolve_primary_from_radix_prefix(&mut self, dcid: &[u8]) -> Option<Arc<[u8]>> {
+        let matched_cid = self.cid_radix.longest_prefix_match(dcid)?;
+
+        if self.connections.contains_key(matched_cid.as_ref()) {
+            return Some(matched_cid);
+        }
+
+        if let Some(primary) = self.cid_routes.get(matched_cid.as_ref()).cloned() {
+            if self.connections.contains_key(primary.as_ref()) {
+                return Some(primary);
+            }
+            self.remove_cid_route(matched_cid.as_ref());
+            return None;
+        }
+
+        self.remove_cid_route(matched_cid.as_ref());
+        None
+    }
+
     pub(crate) fn clear(&mut self) -> usize {
         let count = self.connections.len();
         self.connections.clear();
@@ -230,14 +259,14 @@ impl ConnectionRegistry {
     }
 
     pub(crate) fn sweep_closed(&mut self, to_remove: Vec<Arc<[u8]>>) -> usize {
-        sweep_closed_connections(
-            &mut self.connections,
-            &mut self.cid_routes,
-            &mut self.cid_radix,
-            &mut self.peer_routes,
-            to_remove,
-            ConnectionRoutes::from,
-        )
+        let mut removed = 0;
+        for primary_scid in to_remove {
+            if let Some(connection) = self.connections.remove(&primary_scid) {
+                removed += 1;
+                self.remove_connection_routes(&connection);
+            }
+        }
+        removed
     }
 }
 
@@ -255,6 +284,7 @@ fn add_early_data_dcid_route(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_primary_from_radix_prefix<T>(
     dcid: &[u8],
     connections: &HashMap<Arc<[u8]>, T>,
@@ -278,6 +308,7 @@ pub(crate) fn resolve_primary_from_radix_prefix<T>(
     None
 }
 
+#[cfg(test)]
 pub(crate) fn purge_connection_routes(
     cid_routes: &mut HashMap<Arc<[u8]>, Arc<[u8]>>,
     cid_radix: &mut CidRadix,
@@ -295,12 +326,14 @@ pub(crate) fn purge_connection_routes(
     peer_routes.remove(peer_address);
 }
 
+#[cfg(test)]
 pub(crate) struct ConnectionRoutes {
     pub primary_scid: Arc<[u8]>,
     pub routing_scids: HashSet<Arc<[u8]>>,
     pub peer_address: SocketAddr,
 }
 
+#[cfg(test)]
 impl From<&QuicConnection> for ConnectionRoutes {
     fn from(connection: &QuicConnection) -> Self {
         Self {
@@ -311,6 +344,7 @@ impl From<&QuicConnection> for ConnectionRoutes {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn sweep_closed_connections<C, F>(
     connections: &mut HashMap<Arc<[u8]>, C>,
     cid_routes: &mut HashMap<Arc<[u8]>, Arc<[u8]>>,

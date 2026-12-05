@@ -10,9 +10,11 @@ use impulse_operations::watchdog::WatchdogCoordinator;
 use tokio::sync::Semaphore;
 
 mod connection_registry;
+pub(crate) use connection_registry::ConnectionRegistry;
+#[cfg(test)]
 pub(crate) use connection_registry::{
-    ConnectionRegistry, ConnectionRoutes, purge_connection_routes,
-    resolve_primary_from_radix_prefix, sweep_closed_connections,
+    ConnectionRoutes, purge_connection_routes, resolve_primary_from_radix_prefix,
+    sweep_closed_connections,
 };
 
 use crate::{

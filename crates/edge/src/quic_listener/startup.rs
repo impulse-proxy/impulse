@@ -20,7 +20,7 @@ use crate::{
         builder::RuntimeBuilder,
         bundle::{RuntimeBundle, RuntimeBundleHandle},
         generation::StartupOwnedRuntimeState,
-        listener::{Http3Service, ListenerRuntimeState, ShutdownSignal},
+        listener::{ConnectionRegistry, Http3Service, ListenerRuntimeState, ShutdownSignal},
         shared_state::SharedRuntimeState,
         tls::lifecycle::{
             create_listener_tls_store, record_listener_tls_inventory,
