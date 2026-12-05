@@ -1067,8 +1067,6 @@ impl ProxyHttp for PingoraEdgeRequestService {
                     generation: runtime.generation,
                     ingress_protocol,
                     headers: Some(&plugin_header_lookup),
-                    #[cfg(feature = "external-auth")]
-                    external_auth_headers: None,
                     has_body: !request_body_replayable,
                     body_replayable: request_body_replayable,
                 },

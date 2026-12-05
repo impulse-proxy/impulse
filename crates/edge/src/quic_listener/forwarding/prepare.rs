@@ -581,8 +581,6 @@ impl Http3Service {
                 generation: shared_ctx.generation,
                 ingress_protocol: IngressProtocol::Http3,
                 headers: Some(&plugin_header_lookup),
-                #[cfg(feature = "external-auth")]
-                external_auth_headers: None,
                 has_body: !body_replayable,
                 body_replayable,
             })

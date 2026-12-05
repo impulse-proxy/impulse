@@ -12,7 +12,7 @@ use impulse_contracts::PluginRequestView;
 use impulse_contracts::{
     IngressProtocol, PluginExecutionObservation, PluginExecutionOutcome, PluginPhase,
 };
-#[cfg(any(feature = "external-auth", feature = "quota"))]
+#[cfg(feature = "quota")]
 use impulse_plugins::CompiledAsyncRequestPlugin;
 #[cfg(feature = "jwt-auth")]
 use impulse_plugins::CompiledRequestPlugin;
@@ -146,17 +146,6 @@ impl<'a> EdgeRequestService<'a> {
             body_replayable: input.body_replayable,
             ingress_protocol: input.ingress_protocol,
         };
-        #[cfg(feature = "external-auth")]
-        let external_auth_headers = input.external_auth_headers;
-        #[cfg(feature = "external-auth")]
-        let external_auth_method = request.method;
-        #[cfg(feature = "external-auth")]
-        let external_auth_path = request.path;
-        #[cfg(feature = "external-auth")]
-        let external_auth_authority = request.authority;
-        #[cfg(feature = "external-auth")]
-        let external_auth_upstream = route.upstream_name.as_ref();
-
         let mut mutations = if has_synchronous_plugins {
             match execute_synchronous_request_plugins(
                 plugin_plan,
@@ -206,8 +195,7 @@ impl<'a> EdgeRequestService<'a> {
                 route.runtime.observation_flags.detailed_plugin_timing,
                 |observation| {
                     #[cfg(feature = "external-auth")]
-                    let external_auth_deferred = observation.kind == PluginKind::ExternalAuth
-                        && external_auth_headers.is_none();
+                    let external_auth_deferred = observation.kind == PluginKind::ExternalAuth;
                     #[cfg(not(feature = "external-auth"))]
                     let external_auth_deferred = false;
                     #[cfg(feature = "quota")]
@@ -220,31 +208,7 @@ impl<'a> EdgeRequestService<'a> {
                             .record_execution(observation);
                     }
                 },
-                |plugin, _| async move {
-                    #[cfg(feature = "external-auth")]
-                    {
-                        match (plugin, external_auth_headers) {
-                            (CompiledAsyncRequestPlugin::ExternalAuth(input), Some(headers)) => {
-                                let request =
-                                    crate::runtime::connection::auth::ExternalAuthRequest {
-                                        method: external_auth_method.to_string(),
-                                        path: external_auth_path.to_string(),
-                                        authority: external_auth_authority.map(str::to_string),
-                                        headers: std::borrow::Cow::Borrowed(headers),
-                                        upstream_name: external_auth_upstream.to_string(),
-                                        backend_addr: None,
-                                    };
-                                execute_compiled_external_auth(request, input).await
-                            }
-                            _ => AsyncRequestPluginDecision::Continue,
-                        }
-                    }
-                    #[cfg(not(feature = "external-auth"))]
-                    {
-                        let _ = plugin;
-                        AsyncRequestPluginDecision::Continue
-                    }
-                },
+                |_plugin, _| async move { AsyncRequestPluginDecision::Continue },
             )
             .await
             {
