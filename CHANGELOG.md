@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.9] - 2026-12-06
+
+### Changed
+
+- **HTTP/1.1 and HTTP/2 requests now go through the same overload admission as HTTP/3.** Before forwarding, a Pingora request acquires the adaptive admission slot, the route queue slot (global and per-route caps), the global in-flight permit and the per-upstream in-flight permit. A request that cannot get them is answered `503` with a `Retry-After` header and a reason in the body, the same as on HTTP/3. The permits are released when the request completes, and Pingora requests now count toward brownout pressure.
+- HTTP/3 shard threads wake as soon as a deferred quota check completes, instead of waiting for the next idle poll, and the shard idle timeout is detected with a monotonic clock.
+- HTTP/3 and Pingora share one implementation of the ingress policy decisions (admission, authentication and quota outcomes), and the deferred HTTP/3 quota and authentication resumption now share one request state machine. Request lifecycle guarantees for deferred requests are covered by new tests.
+- The HTTP/3 connection registry (lookup, route updates and cleanup) is owned by one component instead of being accessed directly from several places.
+
+### Fixed
+
+- The Quick Start in the README works end to end: it starts a small local backend on `127.0.0.1:8080`, creates the development certificate and control API token, and `config/config.development.yaml` uses `certs/proxy-cert.pem` and that backend address.
+
+### Removed
+
+- `config/config.hetzner.yaml`, the Hetzner benchmark configuration, and its README reference.
+
+### Compatibility
+
+- **Overload limits now apply to HTTP/1.1 and HTTP/2.** With the defaults (`performance.global_inflight_limit` 4096, `performance.per_upstream_inflight_limit` 1024, adaptive admission and route queue caps enabled), more concurrent requests than a limit allows are shed with `503` where they used to be accepted. If you rely on higher HTTP/1.1 or HTTP/2 concurrency, raise those limits before upgrading. Dashboards and alerts on shed or overload counters will now include Pingora traffic.
+- No configuration key was added, removed or renamed. `config/config.hetzner.yaml` is no longer shipped; keep your own copy if you use it.
+
 ## [0.7.8] - 2026-12-04
 
 ### Changed
