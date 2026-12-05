@@ -137,7 +137,6 @@ Useful starting points:
 - `config/config.multi-upstream.yaml`: multiple upstreams and load-balancing examples
 - `config/config.minimal.yaml`: smallest configuration example; create its referenced control API secret before use
 - `config/config.reverse.yaml`: host-based reverse-proxy example
-- `config/config.hetzner.yaml`: benchmark config tuned for the documented Hetzner host
 
 These files are standalone YAML configurations, not selectable runtime profiles:
 Impulse loads one complete file through `--config`; it does not support a profile
