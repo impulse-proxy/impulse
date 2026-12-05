@@ -27,22 +27,6 @@ impl ConnectionRegistry {
         }
     }
 
-    pub(crate) fn connections(&self) -> &HashMap<Arc<[u8]>, QuicConnection> {
-        &self.connections
-    }
-
-    pub(crate) fn cid_routes(&self) -> &HashMap<Arc<[u8]>, Arc<[u8]>> {
-        &self.cid_routes
-    }
-
-    pub(crate) fn peer_routes(&self) -> &HashMap<SocketAddr, Arc<[u8]>> {
-        &self.peer_routes
-    }
-
-    pub(crate) fn cid_radix(&self) -> &CidRadix {
-        &self.cid_radix
-    }
-
     pub(crate) fn len(&self) -> usize {
         self.connections.len()
     }
@@ -51,22 +35,28 @@ impl ConnectionRegistry {
         self.connections.is_empty()
     }
 
-    pub(crate) fn iter_mut(
+    pub(crate) fn for_each_mut(
         &mut self,
-    ) -> std::collections::hash_map::IterMut<'_, Arc<[u8]>, QuicConnection> {
-        self.connections.iter_mut()
+        mut operation: impl FnMut(&Arc<[u8]>, &mut QuicConnection),
+    ) {
+        for (primary_scid, connection) in &mut self.connections {
+            operation(primary_scid, connection);
+        }
     }
 
-    pub(crate) fn values_mut(
+    pub(crate) fn for_each_connection_mut(
         &mut self,
-    ) -> std::collections::hash_map::ValuesMut<'_, Arc<[u8]>, QuicConnection> {
-        self.connections.values_mut()
+        mut operation: impl FnMut(&mut QuicConnection),
+    ) {
+        for connection in self.connections.values_mut() {
+            operation(connection);
+        }
     }
 
-    pub(crate) fn values(
-        &self,
-    ) -> std::collections::hash_map::Values<'_, Arc<[u8]>, QuicConnection> {
-        self.connections.values()
+    pub(crate) fn has_active_streams(&self) -> bool {
+        self.connections
+            .values()
+            .any(|connection| !connection.streams.is_empty())
     }
 
     pub(crate) fn take_existing_connection(

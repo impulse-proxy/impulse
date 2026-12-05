@@ -10,7 +10,7 @@ fn malformed_zero_length_datagram_is_dropped() {
     let (mut listener, addr) = make_listener();
     send_udp(addr, &[]);
     listener.poll();
-    assert_maps_empty(&listener);
+    assert_no_active_connections(&listener);
 }
 
 /// A single-byte payload cannot be a valid QUIC header; listener must drop it.
@@ -22,7 +22,7 @@ fn malformed_single_byte_datagram_is_dropped() {
     let (mut listener, addr) = make_listener();
     send_udp(addr, &[0xFF]);
     listener.poll();
-    assert_maps_empty(&listener);
+    assert_no_active_connections(&listener);
 }
 
 /// Completely random garbage bytes must not panic and must leave maps clean.
@@ -35,7 +35,7 @@ fn malformed_random_garbage_is_dropped() {
     let garbage: Vec<u8> = (0u8..64).collect();
     send_udp(addr, &garbage);
     listener.poll();
-    assert_maps_empty(&listener);
+    assert_no_active_connections(&listener);
 }
 
 /// A valid-looking QUIC long header with a plausible type byte but truncated
@@ -49,7 +49,7 @@ fn malformed_truncated_long_header_is_dropped() {
     let truncated: &[u8] = &[0xC0, 0x00, 0x00, 0x00, 0x01];
     send_udp(addr, truncated);
     listener.poll();
-    assert_maps_empty(&listener);
+    assert_no_active_connections(&listener);
 }
 
 /// A long header with a DCID length that overflows the packet should be
@@ -64,7 +64,7 @@ fn malformed_dcid_length_overflow_is_dropped() {
     pkt.extend_from_slice(&[0xAB; 8]);
     send_udp(addr, &pkt);
     listener.poll();
-    assert_maps_empty(&listener);
+    assert_no_active_connections(&listener);
 }
 
 /// A short-header packet destined for an unknown connection must be silently
@@ -82,7 +82,7 @@ fn short_header_unknown_connection_is_dropped() {
     ]);
     send_udp(addr, &pkt);
     listener.poll();
-    assert_maps_empty(&listener);
+    assert_no_active_connections(&listener);
 }
 
 /// A Retry packet from an unknown peer must be ignored without creating state.
@@ -99,7 +99,7 @@ fn retry_packet_for_unknown_connection_is_dropped() {
     pkt.extend_from_slice(&[0x99; 16]);
     send_udp(addr, &pkt);
     listener.poll();
-    assert_maps_empty(&listener);
+    assert_no_active_connections(&listener);
 }
 
 /// A Handshake packet for which no connection exists must be dropped cleanly.
@@ -117,7 +117,7 @@ fn handshake_packet_unknown_connection_is_dropped() {
     pkt.extend_from_slice(&[0xAA; 20]);
     send_udp(addr, &pkt);
     listener.poll();
-    assert_maps_empty(&listener);
+    assert_no_active_connections(&listener);
 }
 
 /// Repeated bursts of malformed packets must not accumulate any routing state.
@@ -142,5 +142,5 @@ fn repeated_malformed_packets_leave_maps_consistent() {
         listener.poll();
     }
 
-    assert_maps_empty(&listener);
+    assert_no_active_connections(&listener);
 }

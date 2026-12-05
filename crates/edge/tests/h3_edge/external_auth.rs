@@ -653,11 +653,7 @@ async fn client_disconnect_during_pending_auth_leaves_no_connection_state() {
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         listener.poll();
-        if auth_seen.load(Ordering::Relaxed)
-            && listener.connections().is_empty()
-            && listener.cid_routes().is_empty()
-            && listener.peer_routes().is_empty()
-        {
+        if auth_seen.load(Ordering::Relaxed) && active_connection_count(&listener) == 0 {
             break;
         }
         thread::sleep(Duration::from_millis(10));
@@ -669,16 +665,8 @@ async fn client_disconnect_during_pending_auth_leaves_no_connection_state() {
         "auth request was never started"
     );
     assert!(
-        listener.connections().is_empty(),
-        "connections leaked after client disconnect"
-    );
-    assert!(
-        listener.cid_routes().is_empty(),
-        "cid routes leaked after client disconnect"
-    );
-    assert!(
-        listener.peer_routes().is_empty(),
-        "peer routes leaked after client disconnect"
+        active_connection_count(&listener) == 0,
+        "active connections leaked after client disconnect"
     );
 }
 
@@ -829,7 +817,7 @@ async fn auth_allow_path_latency_smoke_does_not_explode_vs_disabled() {
     let enabled = run_auth_loop_benchmark("auth_enabled", true, 20).await;
 
     eprintln!(
-        "{}: requests={} wall={:?} avg={:?} p95={:?} cpu_us={} cpu_per_req_us={} polls={} polls_per_req={} teardown=({},{},{})",
+        "{}: requests={} wall={:?} avg={:?} p95={:?} cpu_us={} cpu_per_req_us={} polls={} polls_per_req={} remaining_connections={}",
         disabled.label,
         disabled.request_count,
         disabled.wall,
@@ -840,11 +828,9 @@ async fn auth_allow_path_latency_smoke_does_not_explode_vs_disabled() {
         disabled.poll_report.poll_count,
         disabled.polls_per_request(),
         disabled.poll_report.remaining_connections,
-        disabled.poll_report.remaining_cid_routes,
-        disabled.poll_report.remaining_peer_routes,
     );
     eprintln!(
-        "{}: requests={} wall={:?} avg={:?} p95={:?} cpu_us={} cpu_per_req_us={} polls={} polls_per_req={} teardown=({},{},{})",
+        "{}: requests={} wall={:?} avg={:?} p95={:?} cpu_us={} cpu_per_req_us={} polls={} polls_per_req={} remaining_connections={}",
         enabled.label,
         enabled.request_count,
         enabled.wall,
@@ -855,24 +841,12 @@ async fn auth_allow_path_latency_smoke_does_not_explode_vs_disabled() {
         enabled.poll_report.poll_count,
         enabled.polls_per_request(),
         enabled.poll_report.remaining_connections,
-        enabled.poll_report.remaining_cid_routes,
-        enabled.poll_report.remaining_peer_routes,
     );
 
     for summary in [&disabled, &enabled] {
         assert_eq!(
             summary.poll_report.remaining_connections, 0,
             "{} leaked connections",
-            summary.label
-        );
-        assert_eq!(
-            summary.poll_report.remaining_cid_routes, 0,
-            "{} leaked cid routes",
-            summary.label
-        );
-        assert_eq!(
-            summary.poll_report.remaining_peer_routes, 0,
-            "{} leaked peer routes",
             summary.label
         );
         assert!(

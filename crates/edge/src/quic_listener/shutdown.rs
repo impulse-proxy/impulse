@@ -112,16 +112,15 @@ impl Http3Service {
     }
 
     fn has_active_streams(&self) -> bool {
-        self.connection_registry
-            .values()
-            .any(|conn| !conn.streams.is_empty())
+        self.connection_registry.has_active_streams()
     }
 
     fn close_all_connections(&mut self) {
         let mut send_buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
-        for connection in self.connection_registry.values_mut() {
-            Self::close_and_flush_connection(&self.socket, &mut send_buf, connection);
-        }
+        self.connection_registry
+            .for_each_connection_mut(|connection| {
+                Self::close_and_flush_connection(&self.socket, &mut send_buf, connection);
+            });
         self.clear_connection_registry();
     }
 

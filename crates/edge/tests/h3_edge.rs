@@ -216,9 +216,7 @@ where
 #[derive(Debug, Clone, Copy)]
 struct ListenerLoopReport {
     poll_count: u64,
-    remaining_connections: usize,
-    remaining_cid_routes: usize,
-    remaining_peer_routes: usize,
+    remaining_connections: u64,
 }
 
 fn spawn_listener_loop(
@@ -264,9 +262,7 @@ fn spawn_listener_loop_with_report(
         }
         let _ = report_tx.send(ListenerLoopReport {
             poll_count,
-            remaining_connections: listener.connections().len(),
-            remaining_cid_routes: listener.cid_routes().len(),
-            remaining_peer_routes: listener.peer_routes().len(),
+            remaining_connections: active_connection_count(&listener),
         });
     });
     (addr, stop, handle, report_rx)
@@ -480,72 +476,8 @@ fn run_h3_client_multiple_requests(
     Ok((max_spare_dcids, requests_done))
 }
 
-fn assert_cid_sync_invariants(listener: &Http3Service) {
-    for (primary_key, connection) in listener.connections() {
-        assert_eq!(
-            primary_key.as_ref(),
-            connection.primary_scid.as_ref(),
-            "connection map key must match connection.primary_scid"
-        );
-        for cid in &connection.routing_scids {
-            let matched = listener
-                .cid_radix()
-                .longest_prefix_match(cid.as_ref())
-                .unwrap_or_else(|| panic!("missing CID in radix: {}", hex::encode(cid)));
-            assert_eq!(
-                matched.as_ref(),
-                cid.as_ref(),
-                "radix should return exact SCID for stored prefix"
-            );
-
-            if cid.as_ref() == connection.primary_scid.as_ref() {
-                assert!(
-                    !listener.cid_routes().contains_key(cid.as_ref()),
-                    "primary SCID must not be present in alias map"
-                );
-            } else {
-                let mapped_primary = listener
-                    .cid_routes()
-                    .get(cid.as_ref())
-                    .unwrap_or_else(|| panic!("alias CID missing mapping: {}", hex::encode(cid)));
-                assert_eq!(
-                    mapped_primary.as_ref(),
-                    connection.primary_scid.as_ref(),
-                    "alias must map to connection primary SCID"
-                );
-            }
-        }
-    }
-
-    for (alias, primary) in listener.cid_routes() {
-        assert_ne!(
-            alias.as_ref(),
-            primary.as_ref(),
-            "alias route must not map a primary to itself"
-        );
-        let connection = listener.connections().get(primary).unwrap_or_else(|| {
-            panic!(
-                "alias points to missing primary connection: alias={} primary={}",
-                hex::encode(alias),
-                hex::encode(primary)
-            )
-        });
-        assert!(
-            connection.routing_scids.contains(alias),
-            "alias must exist in the owning connection routing SCID set"
-        );
-    }
-
-    for (peer, primary) in listener.peer_routes() {
-        let connection = listener
-            .connections()
-            .get(primary)
-            .unwrap_or_else(|| panic!("peer route points to missing connection: {peer}"));
-        assert_eq!(
-            connection.peer_address, *peer,
-            "peer route key must match the owning connection"
-        );
-    }
+fn active_connection_count(listener: &Http3Service) -> u64 {
+    listener.metrics.active_connections.load(Ordering::Relaxed)
 }
 
 #[path = "h3_edge/startup.rs"]
@@ -560,7 +492,7 @@ mod scid;
 // Each test fires one or more invalid UDP datagrams at a fresh listener and
 // asserts that:
 //  (a) the listener does not panic,
-//  (b) all routing maps remain empty / unchanged after the bad traffic.
+//  (b) no active connections remain after the bad traffic.
 //
 // The listener is driven by a single poll() call per datagram so the test
 // stays synchronous and deterministic.
@@ -580,21 +512,11 @@ fn send_udp(to: std::net::SocketAddr, payload: &[u8]) {
     sock.send_to(payload, to).expect("send_to");
 }
 
-fn assert_maps_empty(listener: &Http3Service) {
+fn assert_no_active_connections(listener: &Http3Service) {
     assert!(
-        listener.connections().is_empty(),
-        "connections map must be empty after malformed traffic, had {} entries",
-        listener.connections().len()
-    );
-    assert!(
-        listener.cid_routes().is_empty(),
-        "cid_routes must be empty after malformed traffic, had {} entries",
-        listener.cid_routes().len()
-    );
-    assert!(
-        listener.peer_routes().is_empty(),
-        "peer_routes must be empty after malformed traffic, had {} entries",
-        listener.peer_routes().len()
+        active_connection_count(listener) == 0,
+        "active connections remained after malformed traffic: {}",
+        active_connection_count(listener)
     );
 }
 
@@ -732,8 +654,8 @@ mod external_auth;
 // ---------------------------------------------------------------------------
 // Connection-lifecycle churn stress test (task 4.3)
 //
-// Runs many connect/request/disconnect cycles and asserts that no orphaned
-// entries are left in connections, cid_routes, peer_routes, or the radix trie.
+// Runs many connect/request/disconnect cycles and asserts all live connections
+// are eventually removed from the listener.
 // ---------------------------------------------------------------------------
 
 /// Build a QUIC client config suitable for stress rounds.

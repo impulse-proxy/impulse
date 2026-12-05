@@ -570,7 +570,7 @@ impl Http3Service {
             listen_port: self.config.listen.listen.port,
         };
 
-        for (scid, connection) in self.connection_registry.iter_mut() {
+        self.connection_registry.for_each_mut(|scid, connection| {
             let timeout = match connection.quic.timeout() {
                 Some(timeout) => timeout,
                 None => {
@@ -578,7 +578,7 @@ impl Http3Service {
                         Self::release_connection_streams(connection, &self.metrics);
                         to_remove.push(scid.clone());
                     }
-                    continue;
+                    return;
                 }
             };
 
@@ -594,7 +594,7 @@ impl Http3Service {
             if connection.quic.is_closed() {
                 Self::release_connection_streams(connection, &self.metrics);
                 to_remove.push(scid.clone());
-                continue;
+                return;
             }
 
             // Advance in-flight streams independent of inbound packets.
@@ -607,7 +607,7 @@ impl Http3Service {
                 &progress_config,
                 "timeout path",
             );
-        }
+        });
 
         let closed_connections = self.connection_registry.sweep_closed(to_remove);
         self.metrics

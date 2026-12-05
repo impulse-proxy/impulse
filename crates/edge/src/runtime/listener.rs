@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     net::{SocketAddr, UdpSocket},
     sync::Arc,
     time::{Duration, Instant},
@@ -18,12 +17,10 @@ pub(crate) use connection_registry::{
 
 use crate::{
     Metrics,
-    cid_radix::CidRadix,
     resilience::runtime::RuntimeResilience,
     routing::index::RouteIndex,
     runtime::{
         bundle::{ActiveRuntimeGeneration, RuntimeBundleHandle},
-        connection::quic::QuicConnection,
         shared_state::SharedRuntimeState,
         worker_context::DataPlaneWorkerContext,
     },
@@ -102,22 +99,4 @@ pub struct Http3Service {
     pub require_client_cert: bool,
 
     pub(crate) connection_registry: ConnectionRegistry,
-}
-
-impl Http3Service {
-    pub fn connections(&self) -> &HashMap<Arc<[u8]>, QuicConnection> {
-        self.connection_registry.connections()
-    }
-
-    pub fn cid_routes(&self) -> &HashMap<Arc<[u8]>, Arc<[u8]>> {
-        self.connection_registry.cid_routes()
-    }
-
-    pub fn peer_routes(&self) -> &HashMap<SocketAddr, Arc<[u8]>> {
-        self.connection_registry.peer_routes()
-    }
-
-    pub fn cid_radix(&self) -> &CidRadix {
-        self.connection_registry.cid_radix()
-    }
 }
