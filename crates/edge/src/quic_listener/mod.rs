@@ -60,7 +60,6 @@ use tracing::{Instrument, info_span};
 use crate::runtime::bundle::RuntimeBundleHandle;
 use crate::{
     ChannelBody, Metrics, OverloadShedReason, RouteOutcome,
-    cid_radix::CidRadix,
     constants::{
         DEFAULT_SCID_LEN_BYTES, MAX_DATAGRAM_SIZE_BYTES, MAX_UDP_PAYLOAD_BYTES, MIN_SCID_LEN_BYTES,
         REQUEST_CHUNK_BYTES_LIMIT, REQUEST_CHUNK_CHANNEL_CAPACITY, RESET_TOKEN_LEN_BYTES,
@@ -139,11 +138,6 @@ pub use workers::{
 };
 use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
-#[cfg(test)]
-pub(crate) use crate::runtime::listener::{
-    ConnectionRegistry, ConnectionRoutes, purge_connection_routes,
-    resolve_primary_from_radix_prefix, sweep_closed_connections,
-};
 #[cfg(test)]
 pub(crate) use crate::runtime::subsystem_mapping::{
     load_balancing_backend_inputs, load_balancing_strategy_input, upstream_pool_from_runtime,
