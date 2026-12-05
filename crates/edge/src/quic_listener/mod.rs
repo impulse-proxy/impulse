@@ -60,7 +60,6 @@ use tracing::{Instrument, info_span};
 use crate::runtime::bundle::RuntimeBundleHandle;
 use crate::{
     ChannelBody, Metrics, OverloadShedReason, RouteOutcome,
-    cid_radix::CidRadix,
     constants::{
         DEFAULT_SCID_LEN_BYTES, MAX_DATAGRAM_SIZE_BYTES, MAX_UDP_PAYLOAD_BYTES, MIN_SCID_LEN_BYTES,
         REQUEST_CHUNK_BYTES_LIMIT, REQUEST_CHUNK_CHANNEL_CAPACITY, RESET_TOKEN_LEN_BYTES,
@@ -113,11 +112,6 @@ pub(in crate::quic_listener) use async_runtime::{
     control_plane_runtime_handle, runtime_handle, spawn_async_task,
 };
 use connection::maybe_log_quic_connection_error;
-#[cfg(test)]
-pub(crate) use connection::purge_connection_routes;
-#[cfg(test)]
-use connection::resolve_primary_from_radix_prefix;
-pub(crate) use connection::{ConnectionRoutes, sweep_closed_connections};
 #[cfg(feature = "external-auth")]
 pub(crate) use forwarding::execute_external_auth_request;
 pub(crate) use forwarding::{
@@ -314,14 +308,30 @@ impl Http3Service {
             return;
         }
 
-        // First, try to find existing connection by DCID
-        let Some((mut connection, current_primary)) = self.acquire_connection_for_packet(
-            peer,
-            local_addr,
-            packet_type,
-            dcid,
-            header_has_token,
-        ) else {
+        debug!("Looking up connection with DCID: {:?}", hex::encode(dcid));
+        let existing_connection =
+            self.connection_registry
+                .take_existing_connection(dcid, peer, packet_type);
+        let connection = existing_connection.or_else(|| {
+            let created = self.take_or_create_connection(
+                peer,
+                local_addr,
+                packet_type,
+                dcid,
+                header_has_token,
+            );
+            if created.is_some() {
+                debug!("Created new connection for {}", peer);
+            } else {
+                debug!(
+                    "Dropping packet for unknown connection from {} (DCID: {:?})",
+                    peer,
+                    hex::encode(dcid)
+                );
+            }
+            created
+        });
+        let Some((mut connection, current_primary)) = connection else {
             return;
         };
 
@@ -507,7 +517,12 @@ impl Http3Service {
         Self::handle_timeout(&self.socket, &mut send_buf, &mut connection);
 
         if !connection.quic.is_closed() {
-            self.store_connection(&current_primary, connection);
+            let new_primary = self.connection_registry.register_connection(connection);
+            debug!(
+                "Storing connection with key: {:02x?} (previous: {:02x?})",
+                new_primary, current_primary
+            );
+            self.refresh_active_connection_metric();
         } else {
             Self::release_connection_streams(&mut connection, &self.metrics);
             self.discard_connection(&connection);
@@ -516,12 +531,11 @@ impl Http3Service {
     }
 
     fn handle_timeouts(&mut self) {
-        if self.connections.is_empty() {
+        if self.connection_registry.is_empty() {
             return;
         }
 
         let mut send_buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
-        let mut to_remove = Vec::new();
         let shared_ctx = ForwardingSharedCtx {
             metrics: Arc::clone(&self.metrics),
             pinned_generation: self.runtime_state.pinned_generation(),
@@ -570,15 +584,17 @@ impl Http3Service {
             listen_port: self.config.listen.listen.port,
         };
 
-        for (scid, connection) in self.connections.iter_mut() {
+        let socket = &self.socket;
+        let metrics = Arc::clone(&self.metrics);
+        let closed_connections = self.connection_registry.sweep(|connection| {
             let timeout = match connection.quic.timeout() {
                 Some(timeout) => timeout,
                 None => {
                     if connection.quic.is_closed() {
-                        Self::release_connection_streams(connection, &self.metrics);
-                        to_remove.push(scid.clone());
+                        Self::release_connection_streams(connection, &metrics);
+                        return true;
                     }
-                    continue;
+                    return false;
                 }
             };
 
@@ -588,18 +604,17 @@ impl Http3Service {
                 // resets it.  Resetting on timeout would prevent quiche
                 // from receiving on_timeout() again during the drain
                 // period, causing draining connections to linger.
-                Self::flush_send(&self.socket, &mut send_buf, connection);
+                Self::flush_send(socket, &mut send_buf, connection);
             }
 
             if connection.quic.is_closed() {
-                Self::release_connection_streams(connection, &self.metrics);
-                to_remove.push(scid.clone());
-                continue;
+                Self::release_connection_streams(connection, &metrics);
+                return true;
             }
 
             // Advance in-flight streams independent of inbound packets.
             Self::advance_connection_streams(
-                &self.socket,
+                socket,
                 connection,
                 &mut send_buf,
                 &shared_ctx,
@@ -607,16 +622,9 @@ impl Http3Service {
                 &progress_config,
                 "timeout path",
             );
-        }
+            false
+        });
 
-        let closed_connections = sweep_closed_connections(
-            &mut self.connections,
-            &mut self.cid_routes,
-            &mut self.cid_radix,
-            &mut self.peer_routes,
-            to_remove,
-            |c| ConnectionRoutes::from(c),
-        );
         self.metrics
             .ingress_observations()
             .add_downstream_connections_closed(closed_connections);
@@ -665,8 +673,7 @@ impl Http3Service {
 
     fn release_connection_streams(connection: &mut QuicConnection, metrics: &Metrics) {
         for req in connection.streams.values_mut() {
-            forwarding::terminalize_stream(
-                req,
+            req.transition_to_terminal_with_cleanup(
                 TerminalReason::Cancelled(CancellationReason::ConnectionClosed),
                 metrics,
             );

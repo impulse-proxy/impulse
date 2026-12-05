@@ -1,6 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
-    net::SocketAddr,
+    collections::HashMap,
     path::Path,
     sync::{Arc, RwLock, atomic::Ordering},
     time::Duration,
@@ -23,18 +22,15 @@ use rcgen::{Certificate, CertificateParams, SanType};
 use tempfile::tempdir;
 
 use super::{
-    ConnectionRoutes, can_poll_upstream_result, collect_h3_trailers, is_bodyless_request_mode,
-    is_connect_tunnel_response, purge_connection_routes, resolve_primary_from_radix_prefix,
-    should_strip_h3_response_header, sweep_closed_connections,
+    can_poll_upstream_result, collect_h3_trailers, is_bodyless_request_mode,
+    is_connect_tunnel_response, should_strip_h3_response_header,
 };
 use crate::{
     REQUEST_ID_COUNTER,
-    cid_radix::CidRadix,
     edge_core::body_guardrails::{
         BodyLimitKind, ResponseBodyGuardrailConfig, ResponseBodyGuardrailDecision,
         ResponseBodyGuardrailInput, checked_response_body_guardrails,
     },
-    quic_listener::forwarding::terminalize_stream,
     runtime::connection::{
         request::{PendingForward, RequestEnvelope},
         stream::{
@@ -45,15 +41,6 @@ use crate::{
         },
     },
 };
-type RoutingMaps = (
-    HashMap<Arc<[u8]>, Arc<[u8]>>,
-    CidRadix,
-    HashMap<SocketAddr, Arc<[u8]>>,
-);
-
-fn cid(bytes: &[u8]) -> Arc<[u8]> {
-    Arc::from(bytes)
-}
 
 fn test_upstream(lb_type: &str) -> Upstream {
     test_upstream_with(lb_type, None, None)
@@ -1521,478 +1508,6 @@ fn connect_total_request_timeout_prefers_awaiting_upstream_bucket() {
     );
 }
 
-#[test]
-fn prefix_match_on_alias_resolves_to_primary_connection() {
-    let primary = cid(&[1, 2, 3, 4, 5, 6, 7, 8]);
-    let alias = cid(&[9, 10, 11, 12, 13, 14, 15, 16]);
-
-    let mut connections: HashMap<Arc<[u8]>, ()> = HashMap::new();
-    connections.insert(Arc::clone(&primary), ());
-
-    let mut cid_routes = HashMap::new();
-    cid_routes.insert(Arc::clone(&alias), Arc::clone(&primary));
-
-    let mut cid_radix = CidRadix::new();
-    cid_radix.insert(Arc::clone(&alias));
-
-    let mut dcid = alias.as_ref().to_vec();
-    dcid.extend_from_slice(&[0xAA, 0xBB]);
-
-    let resolved =
-        resolve_primary_from_radix_prefix(&dcid, &connections, &mut cid_routes, &mut cid_radix)
-            .expect("prefix lookup should resolve to active primary");
-
-    assert_eq!(resolved.as_ref(), primary.as_ref());
-    assert!(
-        cid_routes.contains_key(alias.as_ref()),
-        "live alias should remain mapped to active primary"
-    );
-    assert!(
-        cid_radix.longest_prefix_match(&dcid).is_some(),
-        "live alias should remain indexed in radix"
-    );
-}
-
-#[test]
-fn stale_alias_prefix_match_is_cleaned_up() {
-    let primary = cid(&[1, 2, 3, 4, 5, 6, 7, 8]);
-    let alias = cid(&[9, 10, 11, 12, 13, 14, 15, 16]);
-
-    let connections: HashMap<Arc<[u8]>, ()> = HashMap::new();
-
-    let mut cid_routes = HashMap::new();
-    cid_routes.insert(Arc::clone(&alias), Arc::clone(&primary));
-
-    let mut cid_radix = CidRadix::new();
-    cid_radix.insert(Arc::clone(&alias));
-
-    let mut dcid = alias.as_ref().to_vec();
-    dcid.extend_from_slice(&[0xAA, 0xBB]);
-
-    let resolved =
-        resolve_primary_from_radix_prefix(&dcid, &connections, &mut cid_routes, &mut cid_radix);
-    assert!(resolved.is_none(), "stale alias must not resolve");
-    assert!(
-        !cid_routes.contains_key(alias.as_ref()),
-        "stale alias mapping should be removed"
-    );
-    assert!(
-        cid_radix.longest_prefix_match(alias.as_ref()).is_none(),
-        "stale alias should be removed from radix"
-    );
-}
-
-// -----------------------------------------------------------------------
-// purge_connection_routes / idle-timeout cleanup regression tests
-// -----------------------------------------------------------------------
-
-fn peer(port: u16) -> SocketAddr {
-    format!("127.0.0.1:{}", port).parse().unwrap()
-}
-
-fn populated_routing_maps(
-    primary: &Arc<[u8]>,
-    aliases: &[Arc<[u8]>],
-    addr: SocketAddr,
-) -> RoutingMaps {
-    let mut cid_routes: HashMap<Arc<[u8]>, Arc<[u8]>> = HashMap::new();
-    let mut cid_radix = CidRadix::new();
-    let mut peer_routes: HashMap<SocketAddr, Arc<[u8]>> = HashMap::new();
-
-    cid_radix.insert(Arc::clone(primary));
-    for alias in aliases {
-        cid_routes.insert(Arc::clone(alias), Arc::clone(primary));
-        cid_radix.insert(Arc::clone(alias));
-    }
-    peer_routes.insert(addr, Arc::clone(primary));
-
-    (cid_routes, cid_radix, peer_routes)
-}
-
-#[test]
-fn purge_removes_primary_radix_entry() {
-    let primary = cid(&[1, 2, 3, 4, 5, 6, 7, 8]);
-    let addr = peer(4433);
-    let (mut cid_routes, mut cid_radix, mut peer_routes) =
-        populated_routing_maps(&primary, &[], addr);
-
-    purge_connection_routes(
-        &mut cid_routes,
-        &mut cid_radix,
-        &mut peer_routes,
-        &primary,
-        &HashSet::new(),
-        &addr,
-    );
-
-    assert!(
-        cid_radix.longest_prefix_match(primary.as_ref()).is_none(),
-        "primary SCID must be removed from radix after cleanup"
-    );
-    assert!(
-        !peer_routes.contains_key(&addr),
-        "peer_routes entry must be removed after cleanup"
-    );
-}
-
-#[test]
-fn purge_removes_all_alias_entries() {
-    let primary = cid(&[0xAA; 8]);
-    let alias1 = cid(&[0xBB; 8]);
-    let alias2 = cid(&[0xCC; 8]);
-    let addr = peer(4434);
-
-    let aliases = [Arc::clone(&alias1), Arc::clone(&alias2)];
-    let (mut cid_routes, mut cid_radix, mut peer_routes) =
-        populated_routing_maps(&primary, &aliases, addr);
-
-    let routing_scids: HashSet<Arc<[u8]>> = aliases.iter().cloned().collect();
-    purge_connection_routes(
-        &mut cid_routes,
-        &mut cid_radix,
-        &mut peer_routes,
-        &primary,
-        &routing_scids,
-        &addr,
-    );
-
-    assert!(
-        !cid_routes.contains_key(alias1.as_ref()),
-        "alias1 must be removed from cid_routes"
-    );
-    assert!(
-        !cid_routes.contains_key(alias2.as_ref()),
-        "alias2 must be removed from cid_routes"
-    );
-    assert!(
-        cid_radix.longest_prefix_match(alias1.as_ref()).is_none(),
-        "alias1 must be removed from radix"
-    );
-    assert!(
-        cid_radix.longest_prefix_match(alias2.as_ref()).is_none(),
-        "alias2 must be removed from radix"
-    );
-    assert!(
-        !peer_routes.contains_key(&addr),
-        "peer_routes entry must be removed"
-    );
-}
-
-#[test]
-fn repeated_purge_churn_leaves_no_stale_entries() {
-    // Simulate repeated connect/timeout/disconnect cycles on distinct
-    // connections to verify no entries from prior connections bleed
-    // across cycles.
-    let mut cid_routes: HashMap<Arc<[u8]>, Arc<[u8]>> = HashMap::new();
-    let mut cid_radix = CidRadix::new();
-    let mut peer_routes: HashMap<SocketAddr, Arc<[u8]>> = HashMap::new();
-
-    for i in 0u8..20 {
-        let primary = cid(&[i, i, i, i, i, i, i, i]);
-        let alias = cid(&[
-            i | 0x80,
-            i | 0x80,
-            i | 0x80,
-            i | 0x80,
-            i | 0x80,
-            i | 0x80,
-            i | 0x80,
-            i | 0x80,
-        ]);
-        let addr = peer(5000 + u16::from(i));
-
-        // Register
-        cid_radix.insert(Arc::clone(&primary));
-        cid_radix.insert(Arc::clone(&alias));
-        cid_routes.insert(Arc::clone(&alias), Arc::clone(&primary));
-        peer_routes.insert(addr, Arc::clone(&primary));
-
-        // Tear down
-        let routing_scids: HashSet<Arc<[u8]>> = [Arc::clone(&alias)].into_iter().collect();
-        purge_connection_routes(
-            &mut cid_routes,
-            &mut cid_radix,
-            &mut peer_routes,
-            &primary,
-            &routing_scids,
-            &addr,
-        );
-    }
-
-    assert!(
-        cid_routes.is_empty(),
-        "cid_routes must be empty after all connections torn down"
-    );
-    assert!(
-        peer_routes.is_empty(),
-        "peer_routes must be empty after all connections torn down"
-    );
-}
-
-#[test]
-fn purge_is_idempotent() {
-    // Calling purge twice for the same connection must not panic or leave
-    // phantom entries.
-    let primary = cid(&[0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80]);
-    let alias = cid(&[0x11, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71, 0x81]);
-    let addr = peer(4440);
-
-    let (mut cid_routes, mut cid_radix, mut peer_routes) =
-        populated_routing_maps(&primary, &[Arc::clone(&alias)], addr);
-
-    let routing_scids: HashSet<Arc<[u8]>> = [Arc::clone(&alias)].into_iter().collect();
-
-    for _ in 0..2 {
-        purge_connection_routes(
-            &mut cid_routes,
-            &mut cid_radix,
-            &mut peer_routes,
-            &primary,
-            &routing_scids,
-            &addr,
-        );
-    }
-
-    assert!(
-        cid_routes.is_empty(),
-        "cid_routes must be empty after double purge"
-    );
-    assert!(
-        peer_routes.is_empty(),
-        "peer_routes must be empty after double purge"
-    );
-}
-
-// -----------------------------------------------------------------------
-// sweep_closed_connections churn tests
-//
-// These tests simulate the handle_timeouts removal sweep end-to-end:
-// connections are registered in all routing maps, marked as timed-out
-// (placed in to_remove), and swept via sweep_closed_connections.  After
-// each cycle the invariant is that no stale entries remain in any map.
-// -----------------------------------------------------------------------
-
-/// Minimal stand-in for QuicConnection — holds only the routing fields
-/// that sweep_closed_connections needs.
-struct StubConn {
-    primary_scid: Arc<[u8]>,
-    routing_scids: HashSet<Arc<[u8]>>,
-    peer_address: SocketAddr,
-}
-
-fn stub_routes(c: &StubConn) -> ConnectionRoutes {
-    ConnectionRoutes {
-        primary_scid: Arc::clone(&c.primary_scid),
-        routing_scids: c.routing_scids.clone(),
-        peer_address: c.peer_address,
-    }
-}
-
-fn register_stub(
-    conn: &StubConn,
-    cid_routes: &mut HashMap<Arc<[u8]>, Arc<[u8]>>,
-    cid_radix: &mut CidRadix,
-    peer_routes: &mut HashMap<SocketAddr, Arc<[u8]>>,
-) {
-    cid_radix.insert(Arc::clone(&conn.primary_scid));
-    for alias in &conn.routing_scids {
-        if alias.as_ref() != conn.primary_scid.as_ref() {
-            cid_routes.insert(Arc::clone(alias), Arc::clone(&conn.primary_scid));
-            cid_radix.insert(Arc::clone(alias));
-        }
-    }
-    peer_routes.insert(conn.peer_address, Arc::clone(&conn.primary_scid));
-}
-
-fn assert_maps_empty(
-    label: &str,
-    connections: &HashMap<Arc<[u8]>, StubConn>,
-    cid_routes: &HashMap<Arc<[u8]>, Arc<[u8]>>,
-    peer_routes: &HashMap<SocketAddr, Arc<[u8]>>,
-) {
-    assert!(
-        connections.is_empty(),
-        "{}: connections must be empty",
-        label
-    );
-    assert!(cid_routes.is_empty(), "{}: cid_routes must be empty", label);
-    assert!(
-        peer_routes.is_empty(),
-        "{}: peer_routes must be empty",
-        label
-    );
-}
-
-#[test]
-fn sweep_removes_timed_out_connection_and_all_routes() {
-    let primary = cid(&[0x01; 8]);
-    let alias = cid(&[0x02; 8]);
-    let addr = peer(6000);
-
-    let conn = StubConn {
-        primary_scid: Arc::clone(&primary),
-        routing_scids: [Arc::clone(&primary), Arc::clone(&alias)]
-            .into_iter()
-            .collect(),
-        peer_address: addr,
-    };
-
-    let mut connections: HashMap<Arc<[u8]>, StubConn> = HashMap::new();
-    let mut cid_routes = HashMap::new();
-    let mut cid_radix = CidRadix::new();
-    let mut peer_routes = HashMap::new();
-
-    register_stub(&conn, &mut cid_routes, &mut cid_radix, &mut peer_routes);
-    connections.insert(Arc::clone(&primary), conn);
-
-    sweep_closed_connections(
-        &mut connections,
-        &mut cid_routes,
-        &mut cid_radix,
-        &mut peer_routes,
-        vec![Arc::clone(&primary)],
-        stub_routes,
-    );
-
-    assert_maps_empty(
-        "after single sweep",
-        &connections,
-        &cid_routes,
-        &peer_routes,
-    );
-    assert!(
-        cid_radix.longest_prefix_match(primary.as_ref()).is_none(),
-        "primary must be removed from radix"
-    );
-    assert!(
-        cid_radix.longest_prefix_match(alias.as_ref()).is_none(),
-        "alias must be removed from radix"
-    );
-}
-
-#[test]
-fn sweep_repeated_timeout_churn_leaves_no_stale_entries() {
-    // Simulate N rounds of: connect → timeout → sweep.  After every round
-    // all four routing maps must be fully empty — no entries from prior
-    // connections bleed into subsequent rounds.
-    let rounds = 30usize;
-
-    let mut connections: HashMap<Arc<[u8]>, StubConn> = HashMap::new();
-    let mut cid_routes: HashMap<Arc<[u8]>, Arc<[u8]>> = HashMap::new();
-    let mut cid_radix = CidRadix::new();
-    let mut peer_routes: HashMap<SocketAddr, Arc<[u8]>> = HashMap::new();
-
-    for i in 0..rounds {
-        let b = i as u8;
-        let primary = cid(&[b, b, b, b, b, b, b, b]);
-        let alias1 = cid(&[
-            b | 0x80,
-            b | 0x80,
-            b | 0x80,
-            b | 0x80,
-            b | 0x80,
-            b | 0x80,
-            b | 0x80,
-            b | 0x80,
-        ]);
-        let addr = peer(7000 + i as u16);
-
-        let conn = StubConn {
-            primary_scid: Arc::clone(&primary),
-            routing_scids: [Arc::clone(&primary), Arc::clone(&alias1)]
-                .into_iter()
-                .collect(),
-            peer_address: addr,
-        };
-
-        register_stub(&conn, &mut cid_routes, &mut cid_radix, &mut peer_routes);
-        connections.insert(Arc::clone(&primary), conn);
-
-        // Simulate handle_timeouts detecting this connection as closed.
-        sweep_closed_connections(
-            &mut connections,
-            &mut cid_routes,
-            &mut cid_radix,
-            &mut peer_routes,
-            vec![Arc::clone(&primary)],
-            stub_routes,
-        );
-
-        assert_maps_empty(
-            &format!("round {}", i),
-            &connections,
-            &cid_routes,
-            &peer_routes,
-        );
-    }
-}
-
-#[test]
-fn sweep_partial_batch_clears_only_removed_entries() {
-    // Two connections registered; only one timed out.  After sweep the
-    // surviving connection's entries must remain intact.
-    let p1 = cid(&[0xA1; 8]);
-    let p2 = cid(&[0xB1; 8]);
-    let addr1 = peer(8001);
-    let addr2 = peer(8002);
-
-    let conn1 = StubConn {
-        primary_scid: Arc::clone(&p1),
-        routing_scids: [Arc::clone(&p1)].into_iter().collect(),
-        peer_address: addr1,
-    };
-    let conn2 = StubConn {
-        primary_scid: Arc::clone(&p2),
-        routing_scids: [Arc::clone(&p2)].into_iter().collect(),
-        peer_address: addr2,
-    };
-
-    let mut connections: HashMap<Arc<[u8]>, StubConn> = HashMap::new();
-    let mut cid_routes = HashMap::new();
-    let mut cid_radix = CidRadix::new();
-    let mut peer_routes = HashMap::new();
-
-    register_stub(&conn1, &mut cid_routes, &mut cid_radix, &mut peer_routes);
-    register_stub(&conn2, &mut cid_routes, &mut cid_radix, &mut peer_routes);
-    connections.insert(Arc::clone(&p1), conn1);
-    connections.insert(Arc::clone(&p2), conn2);
-
-    // Only p1 times out.
-    sweep_closed_connections(
-        &mut connections,
-        &mut cid_routes,
-        &mut cid_radix,
-        &mut peer_routes,
-        vec![Arc::clone(&p1)],
-        stub_routes,
-    );
-
-    assert!(
-        !connections.contains_key(p1.as_ref()),
-        "timed-out connection must be removed"
-    );
-    assert!(
-        connections.contains_key(p2.as_ref()),
-        "surviving connection must remain in connections"
-    );
-    assert!(
-        peer_routes.contains_key(&addr2),
-        "surviving connection peer_route must remain"
-    );
-    assert!(
-        !peer_routes.contains_key(&addr1),
-        "timed-out connection peer_route must be removed"
-    );
-    assert!(
-        cid_radix.longest_prefix_match(p2.as_ref()).is_some(),
-        "surviving connection must remain in radix"
-    );
-    assert!(
-        cid_radix.longest_prefix_match(p1.as_ref()).is_none(),
-        "timed-out connection must be removed from radix"
-    );
-}
-
 // -----------------------------------------------------------------------
 // abort_stream / stream teardown path tests (4.2)
 //
@@ -2015,18 +1530,6 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use crate::resilience::route_queue::RouteQueueLimiter;
 
-fn make_envelope(phase: StreamPhase) -> RequestEnvelope {
-    let start = Instant::now();
-    match phase {
-        StreamPhase::ReceivingRequest => make_dispatch_ready_envelope(start, "GET", false),
-        StreamPhase::AwaitingUpstream => make_awaiting_upstream_envelope(start, "GET", false),
-        StreamPhase::SendingResponse => make_streaming_envelope(start, StatusCode::OK, None),
-        StreamPhase::Completed | StreamPhase::Terminal => {
-            panic!("make_envelope is only defined for active execution phases")
-        }
-    }
-}
-
 fn make_request_context(start: Instant, method: &str) -> RequestContext {
     RequestContext {
         request_id: REQUEST_ID_COUNTER.fetch_add(1, Ordering::Relaxed),
@@ -2038,6 +1541,42 @@ fn make_request_context(start: Instant, method: &str) -> RequestContext {
         total_request_deadline: start + std::time::Duration::from_secs(30),
         completion: crate::edge_core::request_completion::RequestCompletion::default(),
     }
+}
+
+fn make_awaiting_auth_envelope(
+    start: Instant,
+    auth_result_rx: oneshot::Receiver<crate::runtime::connection::auth::ExternalAuthResult>,
+    auth_abort: tokio::task::AbortHandle,
+) -> RequestEnvelope {
+    let mut req = make_dispatch_ready_envelope(start, "POST", false);
+    let context = RequestContext {
+        request_id: req.request_id,
+        tracing: req
+            .processing
+            .as_ref()
+            .and_then(|state| state.tracing.clone()),
+        method: req.method.clone(),
+        path: req.path.clone(),
+        authority: req.authority.clone(),
+        start: req.start,
+        total_request_deadline: req.total_request_deadline,
+        completion: req.completion.clone(),
+    };
+    req.execution = RequestExecutionState::AwaitingAuth(AwaitingAuthState {
+        context,
+        routing: make_routing_snapshot(),
+        request_mode: RequestMode::Normal,
+        request_body: RequestBodyState::Open,
+        request_body_runtime: Some(make_body_runtime(start, false)),
+        pending_forward: make_pending_forward("POST"),
+        auth_result_rx,
+        auth_abort,
+        auth_started_at: start,
+        auth_deadline: start + Duration::from_secs(1),
+        auth_disposition:
+            crate::runtime::connection::auth::ExternalAuthFailureDisposition::FailClosed,
+    });
+    req
 }
 
 fn make_routing_snapshot() -> RoutingSnapshot {
@@ -2060,8 +1599,6 @@ fn make_pending_forward(method: &str) -> Arc<PendingForward> {
         method: Arc::<str>::from(method),
         path: Arc::<str>::from("/"),
         authority: None,
-        route_path_len: 1,
-        route_host_specific: false,
         backend_addr: Arc::<str>::from("http://127.0.0.1:8080"),
         client_addr: "127.0.0.1:443".parse().expect("client addr"),
         request_id: 1,
@@ -2096,10 +1633,10 @@ fn make_test_permits() -> AdmissionPermits {
         .try_acquire(impulse_contracts::RouteId::new(0))
         .expect("route permit");
     AdmissionPermits {
-        global,
-        upstream,
-        adaptive,
-        route_queue,
+        _global: global,
+        _upstream: upstream,
+        _adaptive: adaptive,
+        _route_queue: route_queue,
     }
 }
 
@@ -2196,8 +1733,9 @@ fn make_streaming_envelope(
 ) -> RequestEnvelope {
     let mut req = make_awaiting_upstream_envelope(start, "GET", true);
     let (_tx, rx) = mpsc::channel::<crate::runtime::connection::response::ResponseChunk>(4);
-    req.transition_to_streaming_response(rx, ResponseEmissionState::HeadersSent, status)
+    req.transition_to_streaming_response(rx, ResponseEmissionState::HeadersSent)
         .expect("awaiting upstream to streaming response");
+    req.response_status = Some(status.as_u16());
     if let Some(chunk) = pending_chunk {
         req.set_pending_chunk(Some(chunk));
     }
@@ -2224,15 +1762,14 @@ fn abort_stream_receiving_request_releases_permits() {
     let mut req = make_admitted_envelope(
         Instant::now(),
         AdmissionPermits {
-            global: global_permit,
-            upstream: upstream_permit,
-            adaptive: adaptive_permit,
-            route_queue: route_permit,
+            _global: global_permit,
+            _upstream: upstream_permit,
+            _adaptive: adaptive_permit,
+            _route_queue: route_permit,
         },
     );
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
@@ -2264,72 +1801,32 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
     let (auth_tx, auth_rx) =
         oneshot::channel::<crate::runtime::connection::auth::ExternalAuthResult>();
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
-    let auth_task = runtime.spawn(async {});
-    let mut req = make_envelope(StreamPhase::ReceivingRequest);
-    req.execution = RequestExecutionState::AwaitingAuth(AwaitingAuthState {
-        context: crate::runtime::connection::stream::RequestContext {
-            request_id: req.request_id,
-            tracing: req
-                .processing
-                .as_ref()
-                .and_then(|state| state.tracing.clone()),
-            method: req.method.clone(),
-            path: req.path.clone(),
-            authority: req.authority.clone(),
-            start: req.start,
-            total_request_deadline: req.total_request_deadline,
-            completion: req.completion.clone(),
-        },
-        routing: RoutingSnapshot {
-            route_id: impulse_contracts::RouteId::new(0),
-            upstream_id: impulse_contracts::UpstreamId::new(0),
-            backend_id: impulse_contracts::BackendId::new(0),
-            backend_addr: "http://127.0.0.1:8080".into(),
-            backend_index: 0,
-            upstream_name: "api".into(),
-            route_reason: crate::routing::decision::RouteDecisionReason::DefaultPathLonger,
-            route_path_len: 7,
-            route_host_specific: false,
-            backend_lb: None,
-        },
-        request_mode: RequestMode::Normal,
-        request_body: RequestBodyState::Open,
-        request_body_runtime: Some(RequestBodyRuntime {
-            body_buf: std::collections::VecDeque::new(),
-            body_buf_bytes: 0,
-            body_bytes_received: 0,
-            last_body_activity: req.start,
-            request_fin_received: false,
-        }),
-        pending_forward: Arc::new(crate::runtime::connection::request::PendingForward {
-            method: Arc::<str>::from("POST"),
-            path: Arc::<str>::from("/upload"),
-            authority: Some(Arc::<str>::from("example.com")),
-            route_path_len: 1,
-            route_host_specific: false,
-            backend_addr: Arc::<str>::from("http://127.0.0.1:8080"),
-            client_addr: "127.0.0.1:443".parse().expect("client addr"),
-            request_id: 42,
-            ..crate::runtime::connection::request::PendingForward::sample_for_test(vec![
-                quiche::h3::Header::new(b":method", b"POST"),
-            ])
-        }),
-        auth_result_rx: auth_rx,
-        auth_abort: auth_task.abort_handle(),
-        auth_started_at: req.start,
-        auth_deadline: Instant::now() + std::time::Duration::from_secs(1),
-        auth_disposition:
-            crate::runtime::connection::auth::ExternalAuthFailureDisposition::FailClosed,
+    let capacity = Arc::new(Semaphore::new(1));
+    let task_permit = Arc::clone(&capacity)
+        .try_acquire_owned()
+        .expect("auth task permit");
+    let (started_tx, started_rx) = oneshot::channel();
+    let auth_task = runtime.spawn(async move {
+        let _task_permit = task_permit;
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
     });
+    runtime.block_on(started_rx).expect("auth task started");
+    let mut req = make_awaiting_auth_envelope(Instant::now(), auth_rx, auth_task.abort_handle());
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
 
     assert_eq!(phase, StreamPhase::ReceivingRequest);
+    assert!(req.request_completed());
     assert_ne!(req.admission_state(), StreamAdmissionState::WaitingForAuth);
+    let join_error = runtime
+        .block_on(auth_task)
+        .expect_err("cancelled auth task should stop");
+    assert!(join_error.is_cancelled());
+    assert_eq!(capacity.available_permits(), 1);
     assert!(
         auth_tx
             .send(Ok(
@@ -2339,6 +1836,108 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
             ))
             .is_err()
     );
+}
+
+#[test]
+fn deferred_auth_completion_resumes_dispatch_once_and_releases_generation_capacity() {
+    use crate::runtime::connection::auth::{
+        ExternalAuthDecision, ExternalAuthResult, PendingHeaderMutation,
+    };
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let (auth_tx, auth_rx) = oneshot::channel::<ExternalAuthResult>();
+    let capacity = Arc::new(Semaphore::new(1));
+    let generation_capacity = Arc::downgrade(&capacity);
+    let task_permit = Arc::clone(&capacity)
+        .try_acquire_owned()
+        .expect("auth task permit");
+    let (started_tx, started_rx) = oneshot::channel();
+    let (resume_tx, resume_rx) = oneshot::channel();
+    let auth_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorded_auth_calls = Arc::clone(&auth_calls);
+    let auth_task = runtime.spawn(async move {
+        let _task_permit = task_permit;
+        let _ = started_tx.send(());
+        let _ = resume_rx.await;
+        recorded_auth_calls.fetch_add(1, Ordering::Relaxed);
+        let _ = auth_tx.send(Ok(ExternalAuthDecision::Allow {
+            request_header_mutations: vec![PendingHeaderMutation::Upsert {
+                name: b"x-auth-user".to_vec(),
+                value: b"alice".to_vec(),
+            }],
+        }));
+    });
+    runtime.block_on(started_rx).expect("auth task started");
+
+    let now = Instant::now();
+    let mut req = make_awaiting_auth_envelope(now, auth_rx, auth_task.abort_handle());
+    drop(capacity);
+    assert!(
+        generation_capacity.upgrade().is_some(),
+        "the running auth task must retain its generation-owned capacity"
+    );
+    resume_tx.send(()).expect("resume auth task");
+    runtime.block_on(auth_task).expect("auth task completed");
+
+    let Some((completed_at, false, transition)) = req.poll_awaiting_auth_and_resume(now) else {
+        panic!("deferred auth result should allow the request");
+    };
+    assert!(matches!(
+        transition,
+        crate::runtime::connection::auth::ExternalAuthStateTransition::Admitted { .. }
+    ));
+    assert_eq!(completed_at, now);
+
+    let RequestExecutionState::DispatchReady(state) = &req.execution else {
+        panic!("auth completion should leave the request ready to dispatch");
+    };
+    assert_eq!(
+        state.pending_forward.auth_header_mutations.as_deref(),
+        Some(
+            &[PendingHeaderMutation::Upsert {
+                name: b"x-auth-user".to_vec(),
+                value: b"alice".to_vec(),
+            }][..]
+        )
+    );
+    assert_eq!(auth_calls.load(Ordering::Relaxed), 1);
+    assert!(req.poll_awaiting_auth_and_resume(now).is_none());
+    assert!(
+        generation_capacity.upgrade().is_none(),
+        "completed auth work must release its generation-owned capacity"
+    );
+}
+
+#[test]
+fn deferred_auth_timeout_resumes_lifecycle_and_cancels_task() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let (auth_tx, auth_rx) = oneshot::channel();
+    let auth_task = runtime.spawn(std::future::pending::<()>());
+    let started_at = Instant::now();
+    let mut req = make_awaiting_auth_envelope(started_at, auth_rx, auth_task.abort_handle());
+    let deadline = started_at + Duration::from_secs(2);
+
+    assert_eq!(
+        req.total_request_timeout_reason(),
+        TimeoutReason::ExternalAuth
+    );
+    let Some((_, true, transition)) = req.poll_awaiting_auth_and_resume(deadline) else {
+        panic!("expired auth request should produce a timeout transition");
+    };
+    assert!(matches!(
+        transition,
+        crate::runtime::connection::auth::ExternalAuthStateTransition::TimedOutAuth { .. }
+    ));
+    assert!(matches!(
+        &req.execution,
+        RequestExecutionState::DispatchReady(_)
+    ));
+    assert!(auth_tx.is_closed());
+    let join_error = runtime
+        .block_on(auth_task)
+        .expect_err("timed out auth task should be cancelled");
+    assert!(join_error.is_cancelled());
+    drop(runtime);
 }
 
 #[cfg(feature = "quota")]
@@ -2367,15 +1966,14 @@ fn abort_stream_waiting_for_quota_cancels_task_and_releases_capacity() {
         task.abort_handle(),
         start,
         start + Duration::from_secs(1),
-        0,
     )
     .expect("dispatch ready to awaiting quota");
 
-    terminalize_stream(
-        &mut req,
+    req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
+    assert!(req.request_completed());
 
     let join_error = runtime
         .block_on(task)
@@ -2383,6 +1981,64 @@ fn abort_stream_waiting_for_quota_cancels_task_and_releases_capacity() {
     assert!(join_error.is_cancelled());
     assert_eq!(capacity.available_permits(), 1);
     assert!(quota_tx.send(None).is_err());
+}
+
+#[cfg(feature = "quota")]
+#[test]
+fn deferred_quota_completion_resumes_once_after_generation_owner_drops() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let capacity = Arc::new(Semaphore::new(1));
+    let generation_capacity = Arc::downgrade(&capacity);
+    let task_permit = Arc::clone(&capacity)
+        .try_acquire_owned()
+        .expect("policy task permit");
+    let (started_tx, started_rx) = oneshot::channel();
+    let (resume_tx, resume_rx) = oneshot::channel();
+    let (quota_tx, quota_rx) = oneshot::channel();
+    let quota_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorded_quota_calls = Arc::clone(&quota_calls);
+    let quota_task = runtime.spawn(async move {
+        let _task_permit = task_permit;
+        let _ = started_tx.send(());
+        let _ = resume_rx.await;
+        recorded_quota_calls.fetch_add(1, Ordering::Relaxed);
+        let _ = quota_tx.send(None);
+    });
+    runtime.block_on(started_rx).expect("quota task started");
+
+    let started_at = Instant::now();
+    let mut req = make_dispatch_ready_envelope(started_at, "GET", true);
+    req.transition_dispatch_ready_to_awaiting_quota(
+        quota_rx,
+        quota_task.abort_handle(),
+        started_at,
+        started_at + Duration::from_secs(1),
+    )
+    .expect("dispatch ready to awaiting quota");
+
+    drop(capacity);
+    assert!(
+        generation_capacity.upgrade().is_some(),
+        "the running quota task must retain its generation-owned capacity"
+    );
+    resume_tx.send(()).expect("resume quota task");
+    runtime.block_on(quota_task).expect("quota task completed");
+
+    assert!(matches!(
+        req.poll_awaiting_quota_and_resume(Instant::now()),
+        Some((completed_at, Ok(None))) if completed_at == started_at
+    ));
+    assert!(matches!(
+        &req.execution,
+        crate::runtime::connection::stream::RequestExecutionState::DispatchReady(_)
+    ));
+
+    assert_eq!(quota_calls.load(Ordering::Relaxed), 1);
+    assert!(req.poll_awaiting_quota_and_resume(Instant::now()).is_none());
+    assert!(
+        generation_capacity.upgrade().is_none(),
+        "completed quota work must release its generation-owned capacity"
+    );
 }
 
 #[cfg(feature = "quota")]
@@ -2400,20 +2056,19 @@ fn awaiting_quota_deadline_is_reported_as_quota_timeout() {
         quota_task.abort_handle(),
         start,
         deadline,
-        0,
     )
     .expect("dispatch ready to awaiting quota");
 
+    assert_eq!(req.total_request_timeout_reason(), TimeoutReason::Quota);
     assert!(matches!(
-        req.poll_awaiting_quota_non_blocking(deadline),
+        req.poll_awaiting_quota_and_resume(deadline),
         Some((_, Err(impulse_errors::ProxyError::Timeout)))
     ));
-    assert_eq!(req.total_request_timeout_reason(), TimeoutReason::Quota);
-    terminalize_stream(
-        &mut req,
+    req.transition_to_terminal_with_cleanup(
         TerminalReason::TimedOut(TimeoutReason::Quota),
         &crate::Metrics::default(),
     );
+    assert!(req.request_completed());
     let join_error = runtime
         .block_on(quota_task)
         .expect_err("quota timeout should cancel task");
@@ -2434,8 +2089,7 @@ fn abort_stream_awaiting_upstream_cancels_oneshot() {
     req.transition_admitted_to_awaiting_upstream(None, result_rx)
         .expect("admitted to awaiting upstream");
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
@@ -2468,18 +2122,13 @@ fn abort_stream_sending_response_closes_chunk_channel() {
 
     let start = Instant::now();
     let mut req = make_awaiting_upstream_envelope(start, "GET", true);
-    req.transition_to_streaming_response(
-        chunk_rx,
-        ResponseEmissionState::HeadersSent,
-        StatusCode::OK,
-    )
-    .expect("awaiting upstream to streaming response");
+    req.transition_to_streaming_response(chunk_rx, ResponseEmissionState::HeadersSent)
+        .expect("awaiting upstream to streaming response");
     req.set_pending_chunk(Some(
         crate::runtime::connection::response::ResponseChunk::End,
     ));
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
@@ -2518,28 +2167,23 @@ fn abort_stream_upstream_error_releases_all_resources() {
     let mut req = make_admitted_envelope(
         Instant::now(),
         AdmissionPermits {
-            global: global_permit,
-            upstream: upstream_permit,
-            adaptive: adaptive.try_acquire().unwrap(),
-            route_queue: route_limiter
+            _global: global_permit,
+            _upstream: upstream_permit,
+            _adaptive: adaptive.try_acquire().unwrap(),
+            _route_queue: route_limiter
                 .try_acquire(impulse_contracts::RouteId::new(0))
                 .unwrap(),
         },
     );
     req.transition_admitted_to_awaiting_upstream(None, oneshot::channel().1)
         .expect("admitted to awaiting upstream");
-    req.transition_to_streaming_response(
-        chunk_rx,
-        ResponseEmissionState::HeadersSent,
-        StatusCode::OK,
-    )
-    .expect("awaiting upstream to streaming response");
+    req.transition_to_streaming_response(chunk_rx, ResponseEmissionState::HeadersSent)
+        .expect("awaiting upstream to streaming response");
     req.set_pending_chunk(Some(
         crate::runtime::connection::response::ResponseChunk::End,
     ));
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::BackendFailed(BackendFailureReason::UpstreamTransport),
         &metrics,
     );
@@ -2579,22 +2223,20 @@ fn abort_stream_is_idempotent() {
     let mut req = make_admitted_envelope(
         Instant::now(),
         AdmissionPermits {
-            global: permit,
-            upstream: upstream_sem.try_acquire_owned().unwrap(),
-            adaptive: adaptive.try_acquire().unwrap(),
-            route_queue: route_limiter
+            _global: permit,
+            _upstream: upstream_sem.try_acquire_owned().unwrap(),
+            _adaptive: adaptive.try_acquire().unwrap(),
+            _route_queue: route_limiter
                 .try_acquire(impulse_contracts::RouteId::new(0))
                 .unwrap(),
         },
     );
 
-    terminalize_stream(
-        &mut req,
+    req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ConnectionClosed),
         &metrics,
     );
-    terminalize_stream(
-        &mut req,
+    req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ConnectionClosed),
         &metrics,
     ); // second call must be a no-op
@@ -2659,12 +2301,8 @@ mod response_coalescing {
     fn streaming_envelope() -> (RequestEnvelope, ChunkTx) {
         let mut req = make_awaiting_upstream_envelope(Instant::now(), "GET", true);
         let (tx, rx) = mpsc::channel::<ResponseChunk>(32);
-        req.transition_to_streaming_response(
-            rx,
-            ResponseEmissionState::HeadersSent,
-            StatusCode::OK,
-        )
-        .expect("awaiting upstream to streaming response");
+        req.transition_to_streaming_response(rx, ResponseEmissionState::HeadersSent)
+            .expect("awaiting upstream to streaming response");
         (req, tx)
     }
 

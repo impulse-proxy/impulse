@@ -23,9 +23,9 @@ fn connection_flood_is_rate_limited() {
     }
 
     assert!(
-        listener.connections().len() <= 1,
+        active_connection_count(&listener) <= 1,
         "rate limiter must cap connections at burst=1, got {}",
-        listener.connections().len()
+        active_connection_count(&listener)
     );
 }
 
@@ -50,9 +50,9 @@ fn active_connection_cap_rejects_excess_initial_packets() {
     }
 
     assert!(
-        listener.connections().len() <= 1,
+        active_connection_count(&listener) <= 1,
         "active connection cap must keep at most one connection, got {}",
-        listener.connections().len()
+        active_connection_count(&listener)
     );
     assert!(
         listener
@@ -81,7 +81,7 @@ fn draining_mode_rejects_initial_when_no_connections_exist() {
     send_udp(addr, &pkt);
     listener.poll();
 
-    assert_eq!(listener.connections().len(), 0);
+    assert_eq!(active_connection_count(&listener), 0);
 }
 
 #[test]
@@ -98,12 +98,11 @@ fn draining_mode_rejects_new_initial_after_existing_connection() {
     let first = build_initial_packet(addr);
     send_udp(addr, &first);
     listener.poll();
-    assert_eq!(listener.connections().len(), 1);
-    let known_connection_ids: std::collections::HashSet<Vec<u8>> = listener
-        .connections()
-        .keys()
-        .map(|cid| cid.to_vec())
-        .collect();
+    assert_eq!(active_connection_count(&listener), 1);
+    let accepted_before_drain = listener
+        .metrics
+        .downstream_connections_accepted_total
+        .load(Ordering::Relaxed);
 
     listener.start_draining();
 
@@ -113,12 +112,15 @@ fn draining_mode_rejects_new_initial_after_existing_connection() {
         listener.poll();
     }
 
-    let post_drain_ids: std::collections::HashSet<Vec<u8>> = listener
-        .connections()
-        .keys()
-        .map(|cid| cid.to_vec())
-        .collect();
-    assert!(post_drain_ids.is_subset(&known_connection_ids));
+    // Draining closes idle existing connections; acceptance must still not increase.
+    assert_eq!(
+        listener
+            .metrics
+            .downstream_connections_accepted_total
+            .load(Ordering::Relaxed),
+        accepted_before_drain,
+        "draining listener accepted a new connection"
+    );
 }
 
 #[test]
@@ -139,5 +141,5 @@ fn normal_traffic_below_rate_limit_is_unaffected() {
         listener.poll();
     }
 
-    assert_eq!(listener.connections().len(), REQUEST_COUNT);
+    assert_eq!(active_connection_count(&listener), REQUEST_COUNT as u64);
 }

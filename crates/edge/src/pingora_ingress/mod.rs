@@ -37,10 +37,10 @@ use impulse_pingora_ingress::{
 };
 #[cfg(feature = "response-cache")]
 use impulse_plugins::CachePluginFillDecision;
+#[cfg(feature = "external-auth")]
+use impulse_plugins::CompiledAsyncRequestPlugin;
 #[cfg(feature = "response-cache")]
 use impulse_plugins::ResponseCacheKeyParts;
-#[cfg(feature = "external-auth")]
-use impulse_plugins::{AsyncRequestPluginDecision, CompiledAsyncRequestPlugin};
 use impulse_plugins::{AsyncRequestPluginExecutionGuard, RouteExecutionClass};
 #[cfg(feature = "response-cache")]
 use impulse_policy::ResponseCacheRepresentation;
@@ -90,7 +90,7 @@ use crate::edge_core::response_processing::{CacheLookupProcessingInput, process_
 #[cfg(feature = "connection-rate-limit")]
 use crate::runtime::connection::plugin::execute_listener_connection_plan;
 use crate::{
-    Metrics, OverloadShedReason, REQUEST_ID_COUNTER,
+    OverloadShedReason, REQUEST_ID_COUNTER,
     edge_core::{
         body_guardrails::{
             BodyTimeoutKind, REQUEST_BODY_TOO_LARGE_BODY, RESPONSE_BODY_TOO_LARGE_BODY,
@@ -876,10 +876,10 @@ fn acquire_pingora_admission_permits(
         })?;
 
     Ok(AdmissionPermits {
-        global,
-        upstream,
-        adaptive,
-        route_queue,
+        _global: global,
+        _upstream: upstream,
+        _adaptive: adaptive,
+        _route_queue: route_queue,
     })
 }
 
@@ -1067,8 +1067,6 @@ impl ProxyHttp for PingoraEdgeRequestService {
                     generation: runtime.generation,
                     ingress_protocol,
                     headers: Some(&plugin_header_lookup),
-                    #[cfg(feature = "external-auth")]
-                    external_auth_headers: None,
                     has_body: !request_body_replayable,
                     body_replayable: request_body_replayable,
                 },
@@ -1153,12 +1151,9 @@ impl ProxyHttp for PingoraEdgeRequestService {
                         .inc_external_auth_error(),
                     _ => {}
                 }
-                apply_plugin_terminal_observation(
-                    ctx,
-                    &shared.metrics,
-                    observation,
-                    external_auth_timed_out,
-                );
+                ctx.terminal_classification = Some(PingoraTerminalClassification::Admission(
+                    observation.record_and_classify(&shared.metrics, external_auth_timed_out),
+                ));
                 write_plugin_rejection_response(session, &rejection).await?;
                 return Ok(true);
             }
@@ -1228,63 +1223,60 @@ impl ProxyHttp for PingoraEdgeRequestService {
                     kind: PluginKind::ExternalAuth,
                     phase: PluginPhase::AsyncRequestGate,
                     outcome: match &decision {
-                        AsyncRequestPluginDecision::Continue
-                        | AsyncRequestPluginDecision::Mutate(_) => PluginExecutionOutcome::Continue,
-                        AsyncRequestPluginDecision::Reject(rejection)
+                        PluginRequestExecutionOutcome::Admitted { .. } => {
+                            PluginExecutionOutcome::Continue
+                        }
+                        PluginRequestExecutionOutcome::Rejected { rejection, .. }
                             if rejection.reason() == PluginRejectionReason::ExternalAuthDenied =>
                         {
                             PluginExecutionOutcome::Reject
                         }
-                        AsyncRequestPluginDecision::Reject(_) => PluginExecutionOutcome::Fail,
+                        PluginRequestExecutionOutcome::Rejected { .. }
+                        | PluginRequestExecutionOutcome::AlreadyExecuted => {
+                            PluginExecutionOutcome::Fail
+                        }
                     },
                     async_duration: started_at.map(|started_at| started_at.elapsed()),
                 });
             match decision {
-                AsyncRequestPluginDecision::Continue => {}
-                AsyncRequestPluginDecision::Mutate(mutations) => {
-                    if !mutations.is_empty() {
+                PluginRequestExecutionOutcome::Admitted { mutations, .. } => {
+                    if let Some(mutations) = mutations
+                        && !mutations.is_empty()
+                    {
                         plugin_mutations
                             .get_or_insert_with(SmallVec::new)
                             .extend(mutations);
                     }
+                    PluginTerminalObservation::record_external_auth_admitted(&shared.metrics);
                 }
-                AsyncRequestPluginDecision::Reject(rejection) => {
+                PluginRequestExecutionOutcome::Rejected {
+                    rejection,
+                    observation,
+                } => {
                     let external_auth_timed_out = rejection.reason()
                         == PluginRejectionReason::ExternalAuthUnavailable
                         && rejection.status() == http::StatusCode::GATEWAY_TIMEOUT;
-                    match rejection.reason() {
-                        PluginRejectionReason::ExternalAuthDenied => shared
-                            .metrics
-                            .policy_observations()
-                            .inc_external_auth_denied(),
-                        PluginRejectionReason::ExternalAuthUnavailable
-                            if external_auth_timed_out =>
-                        {
-                            shared
-                                .metrics
-                                .policy_observations()
-                                .inc_external_auth_timeout();
-                        }
-                        PluginRejectionReason::ExternalAuthUnavailable => shared
-                            .metrics
-                            .policy_observations()
-                            .inc_external_auth_error(),
-                        _ => {}
-                    }
-                    apply_plugin_terminal_observation(
-                        ctx,
-                        &shared.metrics,
-                        PluginTerminalObservation::from_rejection_reason(rejection.reason()),
-                        external_auth_timed_out,
-                    );
+                    ctx.terminal_classification = Some(PingoraTerminalClassification::Admission(
+                        observation.record_external_auth_rejection(
+                            &shared.metrics,
+                            external_auth_timed_out,
+                        ),
+                    ));
                     write_plugin_rejection_response(session, &rejection).await?;
                     return Ok(true);
                 }
+                PluginRequestExecutionOutcome::AlreadyExecuted => {
+                    write_local_response(
+                        session,
+                        http::StatusCode::INTERNAL_SERVER_ERROR,
+                        b"internal proxy error\n",
+                        None,
+                        None,
+                    )
+                    .await?;
+                    return Ok(true);
+                }
             }
-            shared
-                .metrics
-                .policy_observations()
-                .inc_external_auth_allowed();
         }
         if let Some(plugin_mutations) = plugin_mutations {
             ctx.auth_header_mutations = Some(
@@ -2589,30 +2581,6 @@ fn pending_header_mutation(mutation: &PluginHeaderMutation) -> PendingHeaderMuta
             name: mutation.name().as_str().as_bytes().to_vec(),
         },
     }
-}
-
-fn apply_plugin_terminal_observation(
-    ctx: &mut PingoraRequestContext,
-    metrics: &Metrics,
-    observation: PluginTerminalObservation,
-    timed_out: bool,
-) {
-    let outcome = match observation {
-        PluginTerminalObservation::AuthDenied => {
-            metrics.policy_observations().inc_policy_denied();
-            AdmissionOutcomeClass::AuthDenied
-        }
-        PluginTerminalObservation::RateLimited => {
-            metrics.policy_observations().inc_request_rate_limited();
-            AdmissionOutcomeClass::RateLimited
-        }
-        PluginTerminalObservation::QuotaDenied => {
-            metrics.policy_observations().inc_request_rate_limited();
-            AdmissionOutcomeClass::QuotaDenied
-        }
-        PluginTerminalObservation::Failed => AdmissionOutcomeClass::Failed { timed_out },
-    };
-    ctx.terminal_classification = Some(PingoraTerminalClassification::Admission(outcome));
 }
 
 async fn write_plugin_rejection_response(

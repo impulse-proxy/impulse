@@ -23,9 +23,7 @@ pub(in crate::quic_listener) use self::resolve::{
 #[cfg(test)]
 pub(in crate::quic_listener) use self::response::RESPONSE_WRITE_COALESCE_BYTES;
 pub(in crate::quic_listener) use self::{
-    outcome::{
-        backend_failure_reason_for_proxy_error, rejection_reason_for_status, terminalize_stream,
-    },
+    outcome::{backend_failure_reason_for_proxy_error, rejection_reason_for_status},
     prepare::RequestFinalizationConfig,
 };
 pub(crate) use self::{
@@ -152,8 +150,6 @@ mod tests {
         PendingForward {
             path: Arc::<str>::from("/"),
             authority: Some(Arc::<str>::from("example.com")),
-            route_path_len: 1,
-            route_host_specific: false,
             backend_addr: Arc::<str>::from("http://127.0.0.1:8080"),
             client_addr: "127.0.0.1:443".parse().expect("client addr"),
             request_id: 7,

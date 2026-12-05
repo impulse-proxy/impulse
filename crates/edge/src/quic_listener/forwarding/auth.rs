@@ -10,26 +10,30 @@ use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use impulse_contracts::{
     PluginExecutionObservation, PluginExecutionOutcome, PluginKind, PluginPhase,
+    PluginRejectionReason,
 };
 use impulse_policy::{ExternalAuthPolicy, ExternalAuthRequestHeader};
 use serde_json::Value;
 use tokio::{sync::Mutex, task::AbortHandle};
 
 use super::*;
-use crate::runtime::connection::{
-    auth::{
-        ExternalAuthDecision, ExternalAuthDenyResponse, ExternalAuthExecutionPolicy,
-        ExternalAuthRequest, ExternalAuthResponseMetadata, ExternalAuthResult,
-        ExternalAuthStateTransition, ExternalAuthTaskConfig, OidcAuthorizationCheck,
-        oidc_audience_matches, oidc_authorization_check, oidc_discovery_target,
-        oidc_scope_satisfied, resolve_external_auth_state_transition,
-        validate_oidc_provider_metadata,
+use crate::{
+    edge_core::request_execution::{
+        PluginRequestExecutionOutcome, PluginTerminalObservation,
+        external_auth_transition_to_execution_outcome,
     },
-    outcome::{
-        AdmissionOutcomeClass, BackendOutcomeTarget, RouteOutcomeTarget, observe_admission_outcome,
+    runtime::connection::{
+        auth::{
+            ExternalAuthDecision, ExternalAuthDenyResponse, ExternalAuthExecutionPolicy,
+            ExternalAuthRequest, ExternalAuthResponseMetadata, ExternalAuthResult,
+            ExternalAuthTaskConfig, OidcAuthorizationCheck, oidc_audience_matches,
+            oidc_authorization_check, oidc_discovery_target, oidc_scope_satisfied,
+            validate_oidc_provider_metadata,
+        },
+        outcome::{BackendOutcomeTarget, RouteOutcomeTarget, observe_admission_outcome},
+        request::{AuthCompletion, PendingForward},
+        stream::{RejectionReason, TerminalReason, TimeoutReason},
     },
-    request::PendingForward,
-    stream::{RejectionReason, RequestExecutionState, TerminalReason, TimeoutReason},
 };
 
 const MAX_AUTH_BODY_BYTES: usize = 64 * 1024;
@@ -674,31 +678,27 @@ impl Http3Service {
     pub(super) fn complete_auth_result(
         stream_id: u64,
         req: &mut RequestEnvelope,
-        result: ExternalAuthResult,
+        (auth_started_at, auth_failed, transition): AuthCompletion,
         h3: &mut quiche::h3::Connection,
         quic: &mut quiche::Connection,
         exec_ctx: &ForwardingExecutionCtx<'_>,
         shared_ctx: &ForwardingSharedCtx<'_>,
     ) -> Result<bool, quiche::h3::Error> {
         let metrics = shared_ctx.metrics.as_ref();
-        let RequestExecutionState::AwaitingAuth(awaiting_auth) = &req.execution else {
-            Self::send_simple_response(
-                h3,
-                quic,
-                stream_id,
-                http::StatusCode::INTERNAL_SERVER_ERROR,
-                b"missing awaiting auth state\n",
-            )?;
-            return Ok(false);
-        };
-        let auth_started_at = awaiting_auth.auth_started_at;
-        let auth_failed = result.is_err();
-        let transition =
-            resolve_external_auth_state_transition(result, awaiting_auth.auth_disposition);
-        match transition {
-            ExternalAuthStateTransition::Admitted {
-                request_header_mutations,
-            } => {
+        if let crate::runtime::connection::auth::ExternalAuthStateTransition::RejectedAuthUnavailable {
+            error: Some(error),
+            ..
+        } = &transition
+        {
+            debug!(
+                "admission denied: request_id={} upstream={} reason=auth_unavailable detail={:?}",
+                req.request_id,
+                req.upstream_name.as_deref().unwrap_or("unrouted"),
+                error
+            );
+        }
+        match external_auth_transition_to_execution_outcome(transition) {
+            PluginRequestExecutionOutcome::Admitted { .. } => {
                 observe_external_auth_plugin_completion(
                     metrics,
                     if auth_failed {
@@ -708,55 +708,29 @@ impl Http3Service {
                     },
                     Some(auth_started_at),
                 );
-                metrics.policy_observations().inc_external_auth_allowed();
-                if let Err(state_err) =
-                    req.transition_awaiting_auth_to_dispatch_ready(request_header_mutations)
-                {
-                    let proxy_err = ProxyError::Transport(format!(
-                        "invalid request execution transition: {} from {:?}",
-                        state_err.attempted(),
-                        req.phase(),
-                    ));
-                    let _ = crate::runtime::connection::outcome::observe_proxy_error_outcome(
-                        metrics,
-                        RouteOutcomeTarget {
-                            route: req.upstream_name.as_deref().unwrap_or("unrouted"),
-                        },
-                        Some(BackendOutcomeTarget {
-                            upstream: req.upstream_name.as_deref().unwrap_or("unrouted"),
-                            backend_addr: req.backend_addr.as_deref(),
-                            backend_index: req.backend_index,
-                        }),
-                        req.start.elapsed(),
-                        Some(http::StatusCode::INTERNAL_SERVER_ERROR),
-                        &proxy_err,
-                        None,
-                    );
-                    error!("auth completion state transition failed: {:?}", state_err);
-                    Self::send_simple_response(
-                        h3,
-                        quic,
-                        stream_id,
-                        http::StatusCode::INTERNAL_SERVER_ERROR,
-                        b"internal server error\n",
-                    )?;
-                    req.transition_to_terminal_with_cleanup(
-                        TerminalReason::Rejected(RejectionReason::ValidationFailed),
-                        metrics,
-                    );
-                    return Ok(false);
-                }
+                PluginTerminalObservation::record_external_auth_admitted(metrics);
                 Self::materialize_forward_after_auth(stream_id, req, h3, quic, exec_ctx, shared_ctx)
             }
-            ExternalAuthStateTransition::RejectedAuthDenied { decision } => {
+            PluginRequestExecutionOutcome::Rejected {
+                rejection,
+                observation,
+            } => {
+                let denied = rejection.reason() == PluginRejectionReason::ExternalAuthDenied;
+                let timed_out = rejection.reason()
+                    == PluginRejectionReason::ExternalAuthUnavailable
+                    && rejection.status() == http::StatusCode::GATEWAY_TIMEOUT;
                 observe_external_auth_plugin_completion(
                     metrics,
-                    PluginExecutionOutcome::Reject,
+                    if denied {
+                        PluginExecutionOutcome::Reject
+                    } else {
+                        PluginExecutionOutcome::Fail
+                    },
                     Some(auth_started_at),
                 );
-                req.response_status = Some(decision.status().as_u16());
-                metrics.policy_observations().inc_policy_denied();
-                metrics.policy_observations().inc_external_auth_denied();
+                req.response_status = Some(rejection.status().as_u16());
+                let admission_outcome =
+                    observation.record_external_auth_rejection(metrics, timed_out);
                 let _ = req.complete_with(|| {
                     observe_admission_outcome(
                         metrics,
@@ -769,93 +743,41 @@ impl Http3Service {
                             backend_index: req.backend_index,
                         }),
                         req.start.elapsed(),
-                        decision.status(),
-                        AdmissionOutcomeClass::AuthDenied,
+                        rejection.status(),
+                        admission_outcome,
                     )
                 });
-                warn!(
-                    "admission denied: request_id={} upstream={} reason=auth_denied status={}",
-                    req.request_id,
-                    req.upstream_name.as_deref().unwrap_or("unrouted"),
-                    req.response_status.unwrap_or(0)
-                );
-                Self::send_external_auth_decision_response(h3, quic, stream_id, &decision)?;
-                req.transition_to_terminal_with_cleanup(
-                    TerminalReason::Rejected(RejectionReason::AuthDenied),
-                    metrics,
-                );
-                Ok(false)
-            }
-            ExternalAuthStateTransition::RejectedAuthUnavailable {
-                status,
-                body,
-                error,
-            } => {
-                observe_external_auth_plugin_completion(
-                    metrics,
-                    PluginExecutionOutcome::Fail,
-                    Some(auth_started_at),
-                );
-                metrics.policy_observations().inc_external_auth_error();
-                if let Some(error) = &error {
-                    debug!(
-                        "admission denied: request_id={} upstream={} reason=auth_unavailable detail={:?}",
+                if denied {
+                    warn!(
+                        "admission denied: request_id={} upstream={} reason=auth_denied status={}",
                         req.request_id,
                         req.upstream_name.as_deref().unwrap_or("unrouted"),
-                        error
+                        req.response_status.unwrap_or(0)
                     );
                 }
-                req.response_status = Some(status.as_u16());
-                let _ = req.complete_with(|| {
-                    observe_admission_outcome(
-                        metrics,
-                        RouteOutcomeTarget {
-                            route: req.upstream_name.as_deref().unwrap_or("unrouted"),
-                        },
-                        Some(BackendOutcomeTarget {
-                            upstream: req.upstream_name.as_deref().unwrap_or("unrouted"),
-                            backend_addr: req.backend_addr.as_deref(),
-                            backend_index: req.backend_index,
-                        }),
-                        req.start.elapsed(),
-                        status,
-                        AdmissionOutcomeClass::Failed { timed_out: false },
-                    )
-                });
-                Self::send_simple_response(h3, quic, stream_id, status, body)?;
+                Self::send_plugin_rejection_response(h3, quic, stream_id, &rejection)?;
                 req.transition_to_terminal_with_cleanup(
-                    TerminalReason::Rejected(RejectionReason::AuthUnavailable),
+                    if denied {
+                        TerminalReason::Rejected(RejectionReason::AuthDenied)
+                    } else if timed_out {
+                        TerminalReason::TimedOut(TimeoutReason::ExternalAuth)
+                    } else {
+                        TerminalReason::Rejected(RejectionReason::AuthUnavailable)
+                    },
                     metrics,
                 );
                 Ok(false)
             }
-            ExternalAuthStateTransition::TimedOutAuth { status, body } => {
-                observe_external_auth_plugin_completion(
-                    metrics,
-                    PluginExecutionOutcome::Fail,
-                    Some(auth_started_at),
-                );
-                metrics.policy_observations().inc_external_auth_timeout();
-                req.response_status = Some(status.as_u16());
-                let _ = req.complete_with(|| {
-                    observe_admission_outcome(
-                        metrics,
-                        RouteOutcomeTarget {
-                            route: req.upstream_name.as_deref().unwrap_or("unrouted"),
-                        },
-                        Some(BackendOutcomeTarget {
-                            upstream: req.upstream_name.as_deref().unwrap_or("unrouted"),
-                            backend_addr: req.backend_addr.as_deref(),
-                            backend_index: req.backend_index,
-                        }),
-                        req.start.elapsed(),
-                        status,
-                        AdmissionOutcomeClass::Failed { timed_out: true },
-                    )
-                });
-                Self::send_simple_response(h3, quic, stream_id, status, body)?;
+            PluginRequestExecutionOutcome::AlreadyExecuted => {
+                Self::send_simple_response(
+                    h3,
+                    quic,
+                    stream_id,
+                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                    b"internal proxy error\n",
+                )?;
                 req.transition_to_terminal_with_cleanup(
-                    TerminalReason::TimedOut(TimeoutReason::ExternalAuth),
+                    TerminalReason::Rejected(RejectionReason::ValidationFailed),
                     metrics,
                 );
                 Ok(false)

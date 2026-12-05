@@ -35,7 +35,6 @@ use crate::{
         },
     },
     runtime::connection::{
-        auth::ExternalAuthDecision,
         direct_response::{
             ChunkPoll, DirectResponseBody, ResponseSource, response_body_guardrail_chunk,
         },
@@ -43,7 +42,10 @@ use crate::{
             ImmediateResponseStart, ResponseBodyPumpPlan, ResponseChunk, ResponseStartDecision,
             ResponseStartMetadata, ResponseStartObservation,
         },
-        stream::{BackendFailureReason, CompletionReason, ResponseEmissionState, TimeoutReason},
+        stream::{
+            BackendFailureReason, CompletionReason, ResponseEmissionState, TerminalReason,
+            TimeoutReason,
+        },
     },
 };
 
@@ -978,71 +980,6 @@ impl Http3Service {
         )
     }
 
-    fn send_response_with_headers_and_extra(
-        h3: &mut quiche::h3::Connection,
-        quic: &mut quiche::Connection,
-        stream_id: u64,
-        status: http::StatusCode,
-        body: &[u8],
-        headers: &[(String, String)],
-        extra_header: Option<(&str, &str)>,
-    ) -> Result<(), quiche::h3::Error> {
-        impulse_http3_ingress::write_complete_response(
-            h3,
-            quic,
-            stream_id,
-            status,
-            body,
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_bytes(), value.as_bytes())),
-            extra_header.map(|(name, value)| (name.as_bytes(), value.as_bytes())),
-        )
-    }
-
-    pub(super) fn send_external_auth_decision_response(
-        h3: &mut quiche::h3::Connection,
-        quic: &mut quiche::Connection,
-        stream_id: u64,
-        decision: &ExternalAuthDecision,
-    ) -> Result<(), quiche::h3::Error> {
-        match decision {
-            ExternalAuthDecision::Allow { .. } => Ok(()),
-            ExternalAuthDecision::Deny(response) => Self::send_response_with_headers_and_extra(
-                h3,
-                quic,
-                stream_id,
-                response.status,
-                &response.body,
-                &response.headers,
-                None,
-            ),
-            ExternalAuthDecision::Redirect(response) => Self::send_response_with_headers_and_extra(
-                h3,
-                quic,
-                stream_id,
-                response.status,
-                &[],
-                &response.headers,
-                Some((http::header::LOCATION.as_str(), response.location.as_str())),
-            ),
-            ExternalAuthDecision::Challenge(response) => {
-                Self::send_response_with_headers_and_extra(
-                    h3,
-                    quic,
-                    stream_id,
-                    response.status,
-                    &response.body,
-                    &response.headers,
-                    Some((
-                        http::header::WWW_AUTHENTICATE.as_str(),
-                        response.www_authenticate.as_str(),
-                    )),
-                )
-            }
-        }
-    }
-
     fn send_response_start_headers(
         h3: &mut quiche::h3::Connection,
         quic: &mut quiche::Connection,
@@ -1440,7 +1377,10 @@ impl Http3Service {
                 let _ = req.complete_with(|| {
                     Self::observe_response_start_transition(req, &observation, shared_ctx)
                 });
-                req.transition_streaming_to_completed(CompletionReason::ImmediateResponse, metrics);
+                req.transition_to_terminal_with_cleanup(
+                    TerminalReason::Completed(CompletionReason::ImmediateResponse),
+                    metrics,
+                );
                 Ok(true)
             }
             ResponseStartDecision::StreamingPrebuilt {
@@ -1453,7 +1393,6 @@ impl Http3Service {
                 if let Err(state_err) = req.transition_to_streaming_response(
                     response_chunk_rx,
                     ResponseEmissionState::HeadersSent,
-                    metadata.status,
                 ) {
                     return Self::fail_response_start_state_transition(
                         stream_id,
@@ -1513,7 +1452,6 @@ impl Http3Service {
                     } else {
                         ResponseEmissionState::DeferredHeaders
                     },
-                    response_status,
                 ) {
                     if let Some(abort) = body_pump_abort {
                         abort.abort();
@@ -1619,8 +1557,10 @@ impl Http3Service {
                     Some(ChunkPoll::Chunk(chunk)) => chunk,
                     Some(ChunkPoll::Empty) => break,
                     Some(ChunkPoll::Disconnected) => {
-                        req.transition_streaming_to_backend_failed(
-                            BackendFailureReason::ResponseStreamAborted,
+                        req.transition_to_terminal_with_cleanup(
+                            TerminalReason::BackendFailed(
+                                BackendFailureReason::ResponseStreamAborted,
+                            ),
                             metrics,
                         );
                         terminal = true;
@@ -1663,8 +1603,10 @@ impl Http3Service {
                             resilience
                                 .adaptive_admission
                                 .observe(req.start.elapsed(), true);
-                            req.transition_streaming_to_backend_failed(
-                                BackendFailureReason::ResponseWriteFailed,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::BackendFailed(
+                                    BackendFailureReason::ResponseWriteFailed,
+                                ),
                                 metrics,
                             );
                             terminal = true;
@@ -1711,8 +1653,10 @@ impl Http3Service {
                             resilience
                                 .adaptive_admission
                                 .observe(req.start.elapsed(), true);
-                            req.transition_streaming_to_backend_failed(
-                                BackendFailureReason::ResponseWriteFailed,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::BackendFailed(
+                                    BackendFailureReason::ResponseWriteFailed,
+                                ),
                                 metrics,
                             );
                             terminal = true;
@@ -1754,8 +1698,10 @@ impl Http3Service {
                             resilience
                                 .adaptive_admission
                                 .observe(req.start.elapsed(), true);
-                            req.transition_streaming_to_backend_failed(
-                                BackendFailureReason::ResponseWriteFailed,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::BackendFailed(
+                                    BackendFailureReason::ResponseWriteFailed,
+                                ),
                                 metrics,
                             );
                             terminal = true;
@@ -1768,8 +1714,8 @@ impl Http3Service {
                     {
                         Ok(_) => {
                             req.set_response_emission_state(ResponseEmissionState::EndPending);
-                            req.transition_streaming_to_completed(
-                                CompletionReason::ResponseStreamFinished,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::Completed(CompletionReason::ResponseStreamFinished),
                                 metrics,
                             );
                             terminal = true;
@@ -1797,8 +1743,10 @@ impl Http3Service {
                             resilience
                                 .adaptive_admission
                                 .observe(req.start.elapsed(), true);
-                            req.transition_streaming_to_backend_failed(
-                                BackendFailureReason::ResponseWriteFailed,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::BackendFailed(
+                                    BackendFailureReason::ResponseWriteFailed,
+                                ),
                                 metrics,
                             );
                             terminal = true;
@@ -1969,8 +1917,8 @@ impl Http3Service {
                             }
                         }
                     }
-                    req.transition_streaming_to_backend_failed(
-                        BackendFailureReason::ResponseStreamAborted,
+                    req.transition_to_terminal_with_cleanup(
+                        TerminalReason::BackendFailed(BackendFailureReason::ResponseStreamAborted),
                         metrics,
                     );
                     terminal = true;
@@ -2005,7 +1953,10 @@ impl Http3Service {
                     resilience
                         .adaptive_admission
                         .observe(req.start.elapsed(), true);
-                    req.transition_streaming_to_timed_out(reason, metrics);
+                    req.transition_to_terminal_with_cleanup(
+                        TerminalReason::TimedOut(reason),
+                        metrics,
+                    );
                     terminal = true;
                     break;
                 }

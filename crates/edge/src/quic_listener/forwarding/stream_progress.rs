@@ -259,8 +259,7 @@ impl Http3Service {
                         .adaptive_admission
                         .observe(req.start.elapsed(), true);
                     if let Some(req) = streams.get_mut(&stream_id) {
-                        terminalize_stream(
-                            req,
+                        req.transition_to_terminal_with_cleanup(
                             TerminalReason::TimedOut(TimeoutReason::RequestBodyTotal),
                             metrics,
                         );
@@ -304,8 +303,7 @@ impl Http3Service {
                         .adaptive_admission
                         .observe(req.start.elapsed(), true);
                     if let Some(req) = streams.get_mut(&stream_id) {
-                        terminalize_stream(
-                            req,
+                        req.transition_to_terminal_with_cleanup(
                             TerminalReason::TimedOut(TimeoutReason::RequestBodyIdle),
                             metrics,
                         );
@@ -335,11 +333,8 @@ impl Http3Service {
                     .adaptive_admission
                     .observe(req.start.elapsed(), true);
                 if let Some(req) = streams.get_mut(&stream_id) {
-                    terminalize_stream(
-                        req,
-                        TerminalReason::TimedOut(req.total_request_timeout_reason()),
-                        metrics,
-                    );
+                    let reason = TerminalReason::TimedOut(req.total_request_timeout_reason());
+                    req.transition_to_terminal_with_cleanup(reason, metrics);
                 }
                 streams.remove(&stream_id);
                 continue;
@@ -351,7 +346,7 @@ impl Http3Service {
 
             let auth_ready = streams
                 .get_mut(&stream_id)
-                .and_then(|req| req.poll_awaiting_auth_non_blocking(now));
+                .and_then(|req| req.poll_awaiting_auth_and_resume(now));
 
             if let Some(auth_result) = auth_ready {
                 let keep_stream = if let Some(req) = streams.get_mut(&stream_id) {
@@ -368,15 +363,6 @@ impl Http3Service {
                     false
                 };
                 if !keep_stream {
-                    if let Some(req) = streams.get_mut(&stream_id)
-                        && !req.execution.is_terminal()
-                    {
-                        terminalize_stream(
-                            req,
-                            TerminalReason::Cancelled(CancellationReason::OperatorAbort),
-                            metrics,
-                        );
-                    }
                     streams.remove(&stream_id);
                     continue;
                 }
@@ -385,7 +371,7 @@ impl Http3Service {
             #[cfg(feature = "quota")]
             let quota_ready = streams
                 .get_mut(&stream_id)
-                .and_then(|req| req.poll_awaiting_quota_non_blocking(now));
+                .and_then(|req| req.poll_awaiting_quota_and_resume(now));
 
             #[cfg(feature = "quota")]
             if let Some(quota_result) = quota_ready {
@@ -403,15 +389,6 @@ impl Http3Service {
                     false
                 };
                 if !keep_stream {
-                    if let Some(req) = streams.get_mut(&stream_id)
-                        && !req.execution.is_terminal()
-                    {
-                        terminalize_stream(
-                            req,
-                            TerminalReason::Cancelled(CancellationReason::OperatorAbort),
-                            metrics,
-                        );
-                    }
                     streams.remove(&stream_id);
                     continue;
                 }
@@ -504,8 +481,7 @@ impl Http3Service {
                             if let Some(req) = streams.get_mut(&stream_id)
                                 && !req.execution.is_terminal()
                             {
-                                terminalize_stream(
-                                    req,
+                                req.transition_to_terminal_with_cleanup(
                                     TerminalReason::Completed(CompletionReason::ImmediateResponse),
                                     metrics,
                                 );
@@ -543,7 +519,7 @@ impl Http3Service {
                                 .observe(req.start.elapsed(), true);
                         }
                         if let Some(req) = streams.get_mut(&stream_id) {
-                            terminalize_stream(req, terminal_reason, metrics);
+                            req.transition_to_terminal_with_cleanup(terminal_reason, metrics);
                         }
                         streams.remove(&stream_id);
                         continue;
@@ -561,8 +537,7 @@ impl Http3Service {
                 if let Some(req) = streams.get_mut(&stream_id)
                     && !req.execution.is_terminal()
                 {
-                    terminalize_stream(
-                        req,
+                    req.transition_to_terminal_with_cleanup(
                         TerminalReason::Cancelled(CancellationReason::OperatorAbort),
                         metrics,
                     );

@@ -11,7 +11,10 @@ use std::{
 
 use http_body_util::BodyExt;
 use impulse_config::{
-    config::{ApiKeyAuth, Config, ResponseCache, ResponseCompression, RouteAuth},
+    config::{
+        ApiKeyAuth, Config, ResponseCache, ResponseCompression, RouteAuth, ScopedRateLimit,
+        ScopedRateLimitScope,
+    },
     runtime::{
         ListenerRuntimeConfig, RuntimeConfig, RuntimeDataPlaneTopology,
         RuntimeListenerWorkerAllocation,
@@ -462,6 +465,63 @@ fn pingora_h1_h2_admission_rejections_match_h3() {
         Some("1"),
         "HTTP/3 retry-after"
     );
+}
+
+#[test]
+fn pingora_and_http3_share_scoped_rate_limit_outcomes() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = ProtocolParityHarness::new();
+    let backend_addr = harness.start_h1_static_backend(b"ok\n");
+    let upstream = make_upstream(
+        "/api",
+        vec![make_backend("backend-a", backend_addr.to_string())],
+        None,
+        "round-robin",
+    );
+    let mut config = harness.make_config(HashMap::from([("api".to_string(), upstream)]));
+    config.resilience.scoped_rate_limits.push(ScopedRateLimit {
+        name: "api-route-limit".to_string(),
+        scope: ScopedRateLimitScope::Route,
+        requests_per_sec: 1,
+        burst: 1,
+        key: None,
+        route_allowlist: vec!["api".to_string()],
+        idle_ttl_secs: 60,
+    });
+
+    let mut pingora_config = config.clone();
+    pingora_config.listen.port = reserve_unused_listener_port();
+    let (_pingora, pingora_addr) =
+        PingoraTestService::start(pingora_config).expect("start Pingora ingress");
+    harness
+        .start_listener(config)
+        .expect("start HTTP/3 ingress");
+
+    let request = ParityRequestSpec {
+        method: "GET",
+        authority: "localhost",
+        path: "/api/items",
+        headers: &[],
+        body: None,
+        user_agent: "impulse-policy-parity-test",
+        selected_response_headers: &["retry-after"],
+    };
+
+    let (first_pingora, first_http3) = protocol_pair(&harness, pingora_addr, request);
+    assert_eq!(first_pingora, first_http3);
+    assert_eq!(first_pingora.status, 200, "first request should pass");
+
+    let (limited_pingora, limited_http3) = protocol_pair(&harness, pingora_addr, request);
+    assert_eq!(limited_pingora, limited_http3);
+    assert_eq!(
+        limited_pingora.status, 429,
+        "second request should be limited"
+    );
+    assert_eq!(limited_pingora.body, b"request rate limited\n");
+    assert_eq!(selected_header(&limited_pingora, "retry-after"), Some("1"));
 }
 
 #[test]

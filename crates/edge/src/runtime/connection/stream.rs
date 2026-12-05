@@ -7,8 +7,10 @@ pub(crate) use impulse_contracts::{
     TerminalReason, TimeoutReason, TraceId, TunnelMode,
 };
 use impulse_errors::ProxyError;
+#[cfg(test)]
+pub(crate) use impulse_http3_ingress::StreamAdmissionState;
 pub(crate) use impulse_http3_ingress::{
-    RequestBodyState, RequestMode, ResponseEmissionState, StreamAdmissionState, StreamPhase,
+    RequestBodyState, RequestMode, ResponseEmissionState, StreamPhase,
 };
 use impulse_policy::AdaptivePermit;
 use tokio::{
@@ -32,55 +34,55 @@ use crate::{
 };
 
 #[derive(Debug, Clone)]
-pub struct RequestContext {
-    pub request_id: impulse_contracts::RequestId,
-    pub tracing: Option<RequestTracingState>,
-    pub method: String,
-    pub path: String,
-    pub authority: Option<String>,
-    pub start: Instant,
-    pub total_request_deadline: Instant,
+pub(crate) struct RequestContext {
+    pub(crate) request_id: impulse_contracts::RequestId,
+    pub(crate) tracing: Option<RequestTracingState>,
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) authority: Option<String>,
+    pub(crate) start: Instant,
+    pub(crate) total_request_deadline: Instant,
     pub(crate) completion: RequestCompletion,
 }
 
 #[derive(Debug, Clone)]
-pub struct RequestTracingState {
-    pub trace_id: Option<TraceId>,
-    pub span_id: Option<SpanId>,
-    pub span: Option<Span>,
+pub(crate) struct RequestTracingState {
+    pub(crate) trace_id: Option<TraceId>,
+    pub(crate) span_id: Option<SpanId>,
+    pub(crate) span: Option<Span>,
 }
 
 #[derive(Debug, Clone)]
-pub struct RoutingSnapshot {
-    pub route_id: impulse_contracts::RouteId,
-    pub upstream_id: impulse_contracts::UpstreamId,
-    pub backend_id: impulse_contracts::BackendId,
-    pub backend_addr: String,
-    pub backend_index: usize,
-    pub upstream_name: Arc<str>,
-    pub route_reason: crate::routing::decision::RouteDecisionReason,
-    pub route_path_len: usize,
-    pub route_host_specific: bool,
-    pub backend_lb: Option<String>,
+pub(crate) struct RoutingSnapshot {
+    pub(crate) route_id: impulse_contracts::RouteId,
+    pub(crate) upstream_id: impulse_contracts::UpstreamId,
+    pub(crate) backend_id: impulse_contracts::BackendId,
+    pub(crate) backend_addr: String,
+    pub(crate) backend_index: usize,
+    pub(crate) upstream_name: Arc<str>,
+    pub(crate) route_reason: crate::routing::decision::RouteDecisionReason,
+    pub(crate) route_path_len: usize,
+    pub(crate) route_host_specific: bool,
+    pub(crate) backend_lb: Option<String>,
 }
 
-pub struct RequestIntakeState {
-    pub context: RequestContext,
-    pub request_mode: RequestMode,
-    pub request_body: RequestBodyState,
+pub(crate) struct RequestIntakeState {
+    pub(crate) context: RequestContext,
+    pub(crate) request_mode: RequestMode,
+    pub(crate) request_body: RequestBodyState,
 }
 
-pub struct AwaitingAuthState {
-    pub context: RequestContext,
-    pub routing: RoutingSnapshot,
-    pub request_mode: RequestMode,
-    pub request_body: RequestBodyState,
-    pub request_body_runtime: Option<RequestBodyRuntime>,
-    pub pending_forward: Arc<PendingForward>,
+pub(crate) struct AwaitingAuthState {
+    pub(crate) context: RequestContext,
+    pub(crate) routing: RoutingSnapshot,
+    pub(crate) request_mode: RequestMode,
+    pub(crate) request_body: RequestBodyState,
+    pub(crate) request_body_runtime: Option<RequestBodyRuntime>,
+    pub(crate) pending_forward: Arc<PendingForward>,
     pub(crate) auth_result_rx: oneshot::Receiver<ExternalAuthResult>,
-    pub auth_abort: AbortHandle,
-    pub auth_started_at: Instant,
-    pub auth_deadline: Instant,
+    pub(crate) auth_abort: AbortHandle,
+    pub(crate) auth_started_at: Instant,
+    pub(crate) auth_deadline: Instant,
     pub(crate) auth_disposition: ExternalAuthFailureDisposition,
 }
 
@@ -101,18 +103,17 @@ impl AwaitingAuthState {
 }
 
 #[cfg(feature = "quota")]
-pub struct AwaitingQuotaState {
-    pub context: RequestContext,
-    pub routing: RoutingSnapshot,
-    pub owner_worker_slot: usize,
-    pub request_mode: RequestMode,
-    pub request_body: RequestBodyState,
-    pub request_body_runtime: Option<RequestBodyRuntime>,
-    pub pending_forward: Arc<PendingForward>,
+pub(crate) struct AwaitingQuotaState {
+    pub(crate) context: RequestContext,
+    pub(crate) routing: RoutingSnapshot,
+    pub(crate) request_mode: RequestMode,
+    pub(crate) request_body: RequestBodyState,
+    pub(crate) request_body_runtime: Option<RequestBodyRuntime>,
+    pub(crate) pending_forward: Arc<PendingForward>,
     pub(crate) quota_result_rx: oneshot::Receiver<Option<QuotaRejectedDecision>>,
-    pub quota_abort: AbortHandle,
-    pub quota_started_at: Instant,
-    pub quota_deadline: Instant,
+    pub(crate) quota_abort: AbortHandle,
+    pub(crate) quota_started_at: Instant,
+    pub(crate) quota_deadline: Instant,
 }
 
 #[cfg(feature = "quota")]
@@ -135,25 +136,26 @@ impl AwaitingQuotaState {
     }
 }
 
-pub struct DispatchReadyState {
-    pub context: RequestContext,
-    pub routing: RoutingSnapshot,
-    pub request_mode: RequestMode,
-    pub request_body: RequestBodyState,
-    pub request_body_runtime: Option<RequestBodyRuntime>,
-    pub pending_forward: Arc<PendingForward>,
+pub(crate) struct DispatchReadyState {
+    pub(crate) context: RequestContext,
+    pub(crate) routing: RoutingSnapshot,
+    pub(crate) request_mode: RequestMode,
+    pub(crate) request_body: RequestBodyState,
+    pub(crate) request_body_runtime: Option<RequestBodyRuntime>,
+    pub(crate) pending_forward: Arc<PendingForward>,
 }
 
-pub struct RequestBodyRuntime {
-    pub body_buf: VecDeque<Bytes>,
-    pub body_buf_bytes: usize,
-    pub body_bytes_received: usize,
-    pub last_body_activity: Instant,
-    pub request_fin_received: bool,
+pub(crate) struct RequestBodyRuntime {
+    pub(crate) body_buf: VecDeque<Bytes>,
+    pub(crate) body_buf_bytes: usize,
+    pub(crate) body_bytes_received: usize,
+    pub(crate) last_body_activity: Instant,
+    pub(crate) request_fin_received: bool,
 }
 
 impl RequestBodyRuntime {
-    pub fn empty(now: Instant) -> Self {
+    #[cfg(test)]
+    pub(crate) fn empty(now: Instant) -> Self {
         Self {
             body_buf: VecDeque::new(),
             body_buf_bytes: 0,
@@ -164,102 +166,100 @@ impl RequestBodyRuntime {
     }
 }
 
-pub struct AdmissionPermits {
-    pub global: OwnedSemaphorePermit,
-    pub upstream: OwnedSemaphorePermit,
-    pub adaptive: AdaptivePermit,
-    pub route_queue: RouteQueuePermit,
+pub(crate) struct AdmissionPermits {
+    pub(crate) _global: OwnedSemaphorePermit,
+    pub(crate) _upstream: OwnedSemaphorePermit,
+    pub(crate) _adaptive: AdaptivePermit,
+    pub(crate) _route_queue: RouteQueuePermit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackendAccountingState {
-    pub response_status: Option<StatusCode>,
-    pub finalized: bool,
+pub(crate) struct BackendAccountingState {
+    pub(crate) response_status: Option<StatusCode>,
+    pub(crate) finalized: bool,
 }
 
 impl BackendAccountingState {
-    pub fn should_finalize(self) -> bool {
+    pub(crate) fn should_finalize(self) -> bool {
         !self.finalized
     }
 }
 
-pub struct BackendDispatchState {
-    pub body_tx: Option<mpsc::Sender<Bytes>>,
+pub(crate) struct BackendDispatchState {
+    pub(crate) body_tx: Option<mpsc::Sender<Bytes>>,
     pub(crate) upstream_result_rx: oneshot::Receiver<UpstreamResult>,
-    pub backend_accounting: BackendAccountingState,
+    pub(crate) backend_accounting: BackendAccountingState,
 }
 
-pub struct AdmittedState {
-    pub context: RequestContext,
-    pub routing: RoutingSnapshot,
-    pub request_mode: RequestMode,
-    pub request_body: RequestBodyState,
-    pub request_body_runtime: Option<RequestBodyRuntime>,
-    pub pending_forward: Arc<PendingForward>,
-    pub permits: AdmissionPermits,
+pub(crate) struct AdmittedState {
+    pub(crate) context: RequestContext,
+    pub(crate) routing: RoutingSnapshot,
+    pub(crate) request_mode: RequestMode,
+    pub(crate) request_body: RequestBodyState,
+    pub(crate) request_body_runtime: Option<RequestBodyRuntime>,
+    pub(crate) pending_forward: Arc<PendingForward>,
+    pub(crate) permits: AdmissionPermits,
 }
 
-pub struct AwaitingUpstreamState {
-    pub context: RequestContext,
-    pub routing: RoutingSnapshot,
-    pub request_mode: RequestMode,
-    pub request_body: RequestBodyState,
-    pub request_body_runtime: Option<RequestBodyRuntime>,
-    pub pending_forward: Arc<PendingForward>,
-    pub permits: AdmissionPermits,
-    pub dispatch: BackendDispatchState,
+pub(crate) struct AwaitingUpstreamState {
+    pub(crate) _context: RequestContext,
+    pub(crate) routing: RoutingSnapshot,
+    pub(crate) request_mode: RequestMode,
+    pub(crate) request_body: RequestBodyState,
+    pub(crate) request_body_runtime: Option<RequestBodyRuntime>,
+    pub(crate) pending_forward: Arc<PendingForward>,
+    pub(crate) permits: AdmissionPermits,
+    pub(crate) dispatch: BackendDispatchState,
 }
 
-pub struct ResponseStreamingState {
-    pub context: RequestContext,
-    pub routing: RoutingSnapshot,
-    pub request_mode: RequestMode,
-    pub request_body_runtime: Option<RequestBodyRuntime>,
-    pub permits: AdmissionPermits,
-    pub final_status: StatusCode,
-    pub emission: ResponseEmissionState,
+pub(crate) struct ResponseStreamingState {
+    pub(crate) routing: RoutingSnapshot,
+    pub(crate) request_mode: RequestMode,
+    pub(crate) request_body_runtime: Option<RequestBodyRuntime>,
+    pub(crate) _permits: AdmissionPermits,
+    pub(crate) emission: ResponseEmissionState,
     pub(crate) response_source: ResponseSource,
     pub(crate) pending_chunks: VecDeque<ResponseChunk>,
     pub(crate) response_body_pump_abort: Option<AbortHandle>,
-    pub backend_accounting: BackendAccountingState,
+    pub(crate) backend_accounting: BackendAccountingState,
 }
 
 #[derive(Debug, Clone)]
-pub struct TerminalSnapshot {
-    pub context: RequestContext,
-    pub routing: Option<RoutingSnapshot>,
-    pub request_mode: RequestMode,
-    pub response_status: Option<StatusCode>,
-    pub overload_reason: Option<OverloadShedReason>,
-    pub backend_accounting: Option<BackendAccountingState>,
+pub(crate) struct TerminalSnapshot {
+    pub(crate) context: RequestContext,
+    pub(crate) routing: Option<RoutingSnapshot>,
+    pub(crate) request_mode: RequestMode,
+    pub(crate) response_status: Option<StatusCode>,
+    pub(crate) overload_reason: Option<OverloadShedReason>,
+    pub(crate) backend_accounting: Option<BackendAccountingState>,
 }
 
-pub struct CompletedState {
-    pub reason: CompletionReason,
-    pub snapshot: TerminalSnapshot,
+pub(crate) struct CompletedState {
+    pub(crate) _reason: CompletionReason,
+    pub(crate) snapshot: TerminalSnapshot,
 }
 
-pub struct CancelledState {
-    pub reason: CancellationReason,
-    pub snapshot: TerminalSnapshot,
+pub(crate) struct CancelledState {
+    pub(crate) _reason: CancellationReason,
+    pub(crate) snapshot: TerminalSnapshot,
 }
 
-pub struct TimedOutState {
-    pub reason: TimeoutReason,
-    pub snapshot: TerminalSnapshot,
+pub(crate) struct TimedOutState {
+    pub(crate) reason: TimeoutReason,
+    pub(crate) snapshot: TerminalSnapshot,
 }
 
-pub struct RejectedState {
-    pub reason: RejectionReason,
-    pub snapshot: TerminalSnapshot,
+pub(crate) struct RejectedState {
+    pub(crate) reason: RejectionReason,
+    pub(crate) snapshot: TerminalSnapshot,
 }
 
-pub struct BackendFailedState {
-    pub reason: BackendFailureReason,
-    pub snapshot: TerminalSnapshot,
+pub(crate) struct BackendFailedState {
+    pub(crate) reason: BackendFailureReason,
+    pub(crate) snapshot: TerminalSnapshot,
 }
 
-pub enum TerminalState {
+pub(crate) enum TerminalState {
     Completed(CompletedState),
     Cancelled(CancelledState),
     TimedOut(TimedOutState),
@@ -270,12 +270,14 @@ pub enum TerminalState {
 impl TerminalState {
     pub(crate) fn from_reason(reason: TerminalReason, snapshot: TerminalSnapshot) -> Self {
         match reason {
-            TerminalReason::Completed(reason) => {
-                Self::Completed(CompletedState { reason, snapshot })
-            }
-            TerminalReason::Cancelled(reason) => {
-                Self::Cancelled(CancelledState { reason, snapshot })
-            }
+            TerminalReason::Completed(reason) => Self::Completed(CompletedState {
+                _reason: reason,
+                snapshot,
+            }),
+            TerminalReason::Cancelled(reason) => Self::Cancelled(CancelledState {
+                _reason: reason,
+                snapshot,
+            }),
             TerminalReason::TimedOut(reason) => Self::TimedOut(TimedOutState { reason, snapshot }),
             TerminalReason::Rejected(reason) => Self::Rejected(RejectedState { reason, snapshot }),
             TerminalReason::BackendFailed(reason) => {
@@ -284,17 +286,7 @@ impl TerminalState {
         }
     }
 
-    pub fn terminal_status(&self) -> Option<StatusCode> {
-        match self {
-            Self::Completed(state) => state.snapshot.response_status,
-            Self::Cancelled(state) => state.snapshot.response_status,
-            Self::TimedOut(state) => state.snapshot.response_status,
-            Self::Rejected(state) => state.snapshot.response_status,
-            Self::BackendFailed(state) => state.snapshot.response_status,
-        }
-    }
-
-    pub fn should_finalize_backend_accounting(&self) -> bool {
+    pub(crate) fn should_finalize_backend_accounting(&self) -> bool {
         match self {
             Self::Completed(state) => state
                 .snapshot
@@ -320,8 +312,7 @@ impl TerminalState {
     }
 }
 
-pub enum RequestExecutionState {
-    Intake(RequestIntakeState),
+pub(crate) enum RequestExecutionState {
     AwaitingAuth(AwaitingAuthState),
     #[cfg(feature = "quota")]
     AwaitingQuota(AwaitingQuotaState),
@@ -333,34 +324,23 @@ pub enum RequestExecutionState {
 }
 
 impl RequestExecutionState {
-    pub fn is_terminal(&self) -> bool {
+    pub(crate) fn is_terminal(&self) -> bool {
         matches!(self, Self::Terminal(_))
     }
 
-    pub fn terminal_status(&self) -> Option<StatusCode> {
-        match self {
-            Self::Terminal(state) => state.terminal_status(),
-            _ => None,
-        }
-    }
-
-    pub fn should_finalize_backend_accounting(&self) -> bool {
+    pub(crate) fn should_finalize_backend_accounting(&self) -> bool {
         match self {
             Self::AwaitingUpstream(state) => state.dispatch.backend_accounting.should_finalize(),
             Self::StreamingResponse(state) => state.backend_accounting.should_finalize(),
             Self::Terminal(state) => state.should_finalize_backend_accounting(),
-            Self::Intake(_)
-            | Self::AwaitingAuth(_)
-            | Self::DispatchReady(_)
-            | Self::Admitted(_) => false,
+            Self::AwaitingAuth(_) | Self::DispatchReady(_) | Self::Admitted(_) => false,
             #[cfg(feature = "quota")]
             Self::AwaitingQuota(_) => false,
         }
     }
 
-    pub fn can_accept_request_body(&self) -> bool {
+    pub(crate) fn can_accept_request_body(&self) -> bool {
         match self {
-            Self::Intake(state) => state.request_body.can_accept_downstream_body(),
             Self::AwaitingAuth(state) => state.request_body.can_accept_downstream_body(),
             #[cfg(feature = "quota")]
             Self::AwaitingQuota(state) => state.request_body.can_accept_downstream_body(),
@@ -371,7 +351,7 @@ impl RequestExecutionState {
         }
     }
 
-    pub fn can_poll_upstream(&self) -> bool {
+    pub(crate) fn can_poll_upstream(&self) -> bool {
         match self {
             Self::AwaitingUpstream(state) => {
                 state.request_mode.is_tunnel() || state.request_body.forwarding_complete()
@@ -380,16 +360,11 @@ impl RequestExecutionState {
         }
     }
 
-    pub fn can_emit_response(&self) -> bool {
-        matches!(self, Self::StreamingResponse(_))
-    }
-
-    pub fn phase(&self) -> StreamPhase {
+    pub(crate) fn phase(&self) -> StreamPhase {
         match self {
-            Self::Intake(_)
-            | Self::AwaitingAuth(_)
-            | Self::DispatchReady(_)
-            | Self::Admitted(_) => StreamPhase::ReceivingRequest,
+            Self::AwaitingAuth(_) | Self::DispatchReady(_) | Self::Admitted(_) => {
+                StreamPhase::ReceivingRequest
+            }
             #[cfg(feature = "quota")]
             Self::AwaitingQuota(_) => StreamPhase::ReceivingRequest,
             Self::AwaitingUpstream(_) => StreamPhase::AwaitingUpstream,
@@ -399,7 +374,8 @@ impl RequestExecutionState {
         }
     }
 
-    pub fn admission_state(&self) -> StreamAdmissionState {
+    #[cfg(test)]
+    pub(crate) fn admission_state(&self) -> StreamAdmissionState {
         match self {
             Self::AwaitingAuth(_) => StreamAdmissionState::WaitingForAuth,
             #[cfg(feature = "quota")]
@@ -409,7 +385,7 @@ impl RequestExecutionState {
             | Self::AwaitingUpstream(_)
             | Self::StreamingResponse(_) => StreamAdmissionState::ReadyToForward,
             Self::Terminal(TerminalState::Rejected(_)) => StreamAdmissionState::Denied,
-            Self::Intake(_) | Self::Terminal(_) => StreamAdmissionState::ReadyToForward,
+            Self::Terminal(_) => StreamAdmissionState::ReadyToForward,
         }
     }
 }

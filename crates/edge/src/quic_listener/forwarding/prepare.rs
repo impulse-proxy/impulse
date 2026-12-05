@@ -23,7 +23,7 @@ use crate::{
         request_completion::RequestCompletion,
         request_execution::{
             EdgeRequestService, PluginRequestExecutionInput, PluginRequestExecutionOutcome,
-            PluginRequestExecutionState, PluginTerminalObservation, RequestExecutionInput,
+            PluginRequestExecutionState, RequestExecutionInput,
         },
     },
     runtime::connection::{
@@ -510,27 +510,6 @@ impl Http3Service {
         }
     }
 
-    fn apply_plugin_terminal_observation(
-        metrics: &Metrics,
-        observation: PluginTerminalObservation,
-    ) -> AdmissionOutcomeClass {
-        match observation {
-            PluginTerminalObservation::AuthDenied => {
-                metrics.policy_observations().inc_policy_denied();
-                AdmissionOutcomeClass::AuthDenied
-            }
-            PluginTerminalObservation::RateLimited => {
-                metrics.policy_observations().inc_request_rate_limited();
-                AdmissionOutcomeClass::RateLimited
-            }
-            PluginTerminalObservation::QuotaDenied => {
-                metrics.policy_observations().inc_request_rate_limited();
-                AdmissionOutcomeClass::QuotaDenied
-            }
-            PluginTerminalObservation::Failed => AdmissionOutcomeClass::Failed { timed_out: false },
-        }
-    }
-
     pub(super) fn prepare_request_for_auth(
         stream_id: u64,
         h3: &mut quiche::h3::Connection,
@@ -602,8 +581,6 @@ impl Http3Service {
                 generation: shared_ctx.generation,
                 ingress_protocol: IngressProtocol::Http3,
                 headers: Some(&plugin_header_lookup),
-                #[cfg(feature = "external-auth")]
-                external_auth_headers: None,
                 has_body: !body_replayable,
                 body_replayable,
             })
@@ -712,7 +689,7 @@ impl Http3Service {
                         rejection,
                         observation,
                     } => {
-                        let outcome = Self::apply_plugin_terminal_observation(metrics, observation);
+                        let outcome = observation.record_and_classify(metrics, false);
                         let _ = intake.state.context.completion.complete_with(|| {
                             observe_admission_outcome(
                                 metrics,
@@ -891,14 +868,10 @@ impl Http3Service {
                     route_id,
                     upstream_id,
                     upstream_name: Arc::clone(&upstream_name),
-                    route_reason,
-                    route_path_len,
-                    route_host_specific,
                     backend_id,
                     backend_addr: Arc::<str>::from(backend_addr.as_str()),
                     backend_index,
                     transport_identity,
-                    backend_lb: Some(Arc::<str>::from(backend_lb.as_str())),
                     lb_key: Arc::<str>::from(lb_key.as_str()),
                     client_addr: peer_address,
                     request_id,

@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     net::{SocketAddr, ToSocketAddrs, UdpSocket},
     sync::Arc,
     time::Duration,
@@ -20,7 +19,7 @@ use crate::{
         builder::RuntimeBuilder,
         bundle::{RuntimeBundle, RuntimeBundleHandle},
         generation::StartupOwnedRuntimeState,
-        listener::{Http3Service, ListenerRuntimeState, ShutdownSignal},
+        listener::{ConnectionRegistry, Http3Service, ListenerRuntimeState, ShutdownSignal},
         shared_state::SharedRuntimeState,
         tls::lifecycle::{
             create_listener_tls_store, record_listener_tls_inventory,
@@ -273,10 +272,7 @@ impl Http3Service {
                 .unknown_length_response_prebuffer_bytes,
             require_client_cert,
             runtime_bundle: None,
-            connections: HashMap::new(),
-            cid_routes: HashMap::new(),
-            peer_routes: HashMap::new(),
-            cid_radix: crate::cid_radix::CidRadix::new(),
+            connection_registry: ConnectionRegistry::new(),
         })
     }
 

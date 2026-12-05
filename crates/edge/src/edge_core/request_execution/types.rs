@@ -6,7 +6,11 @@ use impulse_contracts::{
 };
 
 use super::policy::ResolvedRequestPolicy;
-use crate::{routing::decision::RouteDecisionReason, runtime::generation::RouteRuntime};
+use crate::{
+    Metrics,
+    routing::decision::RouteDecisionReason,
+    runtime::{connection::outcome::AdmissionOutcomeClass, generation::RouteRuntime},
+};
 
 pub(crate) type RequestHeaderLookup<'a> = dyn Fn(&str) -> Option<&'a str> + Sync + 'a;
 
@@ -25,8 +29,6 @@ pub(crate) struct PluginRequestExecutionInput<'a> {
     pub(crate) generation: u64,
     pub(crate) ingress_protocol: IngressProtocol,
     pub(crate) headers: Option<&'a PluginHeaderLookup<'a>>,
-    #[cfg(feature = "external-auth")]
-    pub(crate) external_auth_headers: Option<&'a http::HeaderMap>,
     pub(crate) has_body: bool,
     pub(crate) body_replayable: bool,
 }
@@ -47,6 +49,29 @@ pub(crate) enum PluginRequestExecutionOutcome {
         observation: PluginTerminalObservation,
     },
     AlreadyExecuted,
+}
+
+impl PluginRequestExecutionOutcome {
+    pub(crate) fn from_async_decision(
+        decision: impulse_plugins::AsyncRequestPluginDecision,
+    ) -> Self {
+        match decision {
+            impulse_plugins::AsyncRequestPluginDecision::Continue => Self::Admitted {
+                admission: RequestDecision::AdmitReady,
+                mutations: None,
+            },
+            impulse_plugins::AsyncRequestPluginDecision::Mutate(mutations) => Self::Admitted {
+                admission: RequestDecision::AdmitReady,
+                mutations: Some(impulse_plugins::PluginHeaderMutations::from_vec(
+                    mutations.into_vec(),
+                )),
+            },
+            impulse_plugins::AsyncRequestPluginDecision::Reject(rejection) => Self::Rejected {
+                observation: PluginTerminalObservation::from_rejection_reason(rejection.reason()),
+                rejection,
+            },
+        }
+    }
 }
 
 /// Metadata returned by plugin execution; only the edge completion owner may
@@ -74,6 +99,46 @@ impl PluginTerminalObservation {
             | PluginRejectionReason::ExternalAuthUnavailable
             | PluginRejectionReason::QuotaUnavailable => Self::Failed,
         }
+    }
+
+    pub(crate) fn record_and_classify(
+        self,
+        metrics: &Metrics,
+        timed_out: bool,
+    ) -> AdmissionOutcomeClass {
+        match self {
+            Self::AuthDenied => {
+                metrics.policy_observations().inc_policy_denied();
+                AdmissionOutcomeClass::AuthDenied
+            }
+            Self::RateLimited => {
+                metrics.policy_observations().inc_request_rate_limited();
+                AdmissionOutcomeClass::RateLimited
+            }
+            Self::QuotaDenied => {
+                metrics.policy_observations().inc_request_rate_limited();
+                AdmissionOutcomeClass::QuotaDenied
+            }
+            Self::Failed => AdmissionOutcomeClass::Failed { timed_out },
+        }
+    }
+
+    pub(crate) fn record_external_auth_admitted(metrics: &Metrics) {
+        metrics.policy_observations().inc_external_auth_allowed();
+    }
+
+    pub(crate) fn record_external_auth_rejection(
+        self,
+        metrics: &Metrics,
+        timed_out: bool,
+    ) -> AdmissionOutcomeClass {
+        match self {
+            Self::AuthDenied => metrics.policy_observations().inc_external_auth_denied(),
+            Self::Failed if timed_out => metrics.policy_observations().inc_external_auth_timeout(),
+            Self::Failed => metrics.policy_observations().inc_external_auth_error(),
+            Self::RateLimited | Self::QuotaDenied => {}
+        }
+        self.record_and_classify(metrics, timed_out)
     }
 }
 

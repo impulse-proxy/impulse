@@ -12,7 +12,7 @@ use impulse_contracts::PluginRequestView;
 use impulse_contracts::{
     IngressProtocol, PluginExecutionObservation, PluginExecutionOutcome, PluginPhase,
 };
-#[cfg(any(feature = "external-auth", feature = "quota"))]
+#[cfg(feature = "quota")]
 use impulse_plugins::CompiledAsyncRequestPlugin;
 #[cfg(feature = "jwt-auth")]
 use impulse_plugins::CompiledRequestPlugin;
@@ -146,17 +146,6 @@ impl<'a> EdgeRequestService<'a> {
             body_replayable: input.body_replayable,
             ingress_protocol: input.ingress_protocol,
         };
-        #[cfg(feature = "external-auth")]
-        let external_auth_headers = input.external_auth_headers;
-        #[cfg(feature = "external-auth")]
-        let external_auth_method = request.method;
-        #[cfg(feature = "external-auth")]
-        let external_auth_path = request.path;
-        #[cfg(feature = "external-auth")]
-        let external_auth_authority = request.authority;
-        #[cfg(feature = "external-auth")]
-        let external_auth_upstream = route.upstream_name.as_ref();
-
         let mut mutations = if has_synchronous_plugins {
             match execute_synchronous_request_plugins(
                 plugin_plan,
@@ -206,8 +195,7 @@ impl<'a> EdgeRequestService<'a> {
                 route.runtime.observation_flags.detailed_plugin_timing,
                 |observation| {
                     #[cfg(feature = "external-auth")]
-                    let external_auth_deferred = observation.kind == PluginKind::ExternalAuth
-                        && external_auth_headers.is_none();
+                    let external_auth_deferred = observation.kind == PluginKind::ExternalAuth;
                     #[cfg(not(feature = "external-auth"))]
                     let external_auth_deferred = false;
                     #[cfg(feature = "quota")]
@@ -220,31 +208,7 @@ impl<'a> EdgeRequestService<'a> {
                             .record_execution(observation);
                     }
                 },
-                |plugin, _| async move {
-                    #[cfg(feature = "external-auth")]
-                    {
-                        match (plugin, external_auth_headers) {
-                            (CompiledAsyncRequestPlugin::ExternalAuth(input), Some(headers)) => {
-                                let request =
-                                    crate::runtime::connection::auth::ExternalAuthRequest {
-                                        method: external_auth_method.to_string(),
-                                        path: external_auth_path.to_string(),
-                                        authority: external_auth_authority.map(str::to_string),
-                                        headers: std::borrow::Cow::Borrowed(headers),
-                                        upstream_name: external_auth_upstream.to_string(),
-                                        backend_addr: None,
-                                    };
-                                execute_compiled_external_auth(request, input).await
-                            }
-                            _ => AsyncRequestPluginDecision::Continue,
-                        }
-                    }
-                    #[cfg(not(feature = "external-auth"))]
-                    {
-                        let _ = plugin;
-                        AsyncRequestPluginDecision::Continue
-                    }
-                },
+                |_plugin, _| async move { AsyncRequestPluginDecision::Continue },
             )
             .await
             {
@@ -356,20 +320,27 @@ fn bearer_token(raw: &str) -> Option<&str> {
 pub(crate) async fn execute_compiled_external_auth(
     request: crate::runtime::connection::auth::ExternalAuthRequest<'_>,
     input: &impulse_plugins::ExternalAuthInput,
-) -> AsyncRequestPluginDecision {
-    use impulse_contracts::PluginRejectionReason;
-
+) -> PluginRequestExecutionOutcome {
     use crate::runtime::connection::auth::{
-        ExternalAuthDecision, ExternalAuthExecutionPolicy, ExternalAuthStateTransition,
-        resolve_external_auth_state_transition,
+        ExternalAuthExecutionPolicy, resolve_external_auth_state_transition,
     };
 
     let policy = crate::runtime::connection::auth::external_auth_policy_from_plugin(input);
     let disposition = ExternalAuthExecutionPolicy::from_external_auth(&policy).disposition();
-    match resolve_external_auth_state_transition(
+    external_auth_transition_to_execution_outcome(resolve_external_auth_state_transition(
         crate::quic_listener::execute_external_auth_request(request, policy).await,
         disposition,
-    ) {
+    ))
+}
+
+pub(crate) fn external_auth_transition_to_execution_outcome(
+    transition: crate::runtime::connection::auth::ExternalAuthStateTransition,
+) -> PluginRequestExecutionOutcome {
+    use impulse_contracts::PluginRejectionReason;
+
+    use crate::runtime::connection::auth::{ExternalAuthDecision, ExternalAuthStateTransition};
+
+    match transition {
         ExternalAuthStateTransition::Admitted {
             request_header_mutations,
         } => external_auth_decision(ExternalAuthDecision::Allow {
@@ -388,7 +359,6 @@ pub(crate) async fn execute_compiled_external_auth(
     }
 }
 
-#[cfg(feature = "external-auth")]
 fn plugin_mutation(
     mutation: impulse_contracts::HeaderMutation,
 ) -> Option<impulse_contracts::PluginHeaderMutation> {
@@ -400,7 +370,6 @@ fn plugin_mutation(
     }
 }
 
-#[cfg(feature = "external-auth")]
 fn plugin_response_headers(
     headers: &[(String, String)],
     extra: Option<(&str, &str)>,
@@ -419,33 +388,32 @@ fn plugin_response_headers(
         .collect()
 }
 
-#[cfg(feature = "external-auth")]
 fn plugin_rejection(
     reason: impulse_contracts::PluginRejectionReason,
     status: http::StatusCode,
     headers: Vec<impulse_contracts::PluginResponseHeader>,
     body: Vec<u8>,
-) -> AsyncRequestPluginDecision {
+) -> PluginRequestExecutionOutcome {
     use impulse_contracts::{PluginRejection, PluginRejectionReason};
 
-    match PluginRejection::new(reason, status, headers, body) {
-        Ok(rejection) => AsyncRequestPluginDecision::Reject(rejection),
-        Err(_) => AsyncRequestPluginDecision::Reject(
-            PluginRejection::new(
-                PluginRejectionReason::ExternalAuthUnavailable,
-                http::StatusCode::SERVICE_UNAVAILABLE,
-                Vec::new(),
-                b"external auth unavailable\n".to_vec(),
-            )
-            .unwrap_or_else(|_| unreachable!("static external-auth rejection is bounded")),
-        ),
+    let rejection = PluginRejection::new(reason, status, headers, body).unwrap_or_else(|_| {
+        PluginRejection::new(
+            PluginRejectionReason::ExternalAuthUnavailable,
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            Vec::new(),
+            b"external auth unavailable\n".to_vec(),
+        )
+        .unwrap_or_else(|_| unreachable!("static external-auth rejection is bounded"))
+    });
+    PluginRequestExecutionOutcome::Rejected {
+        observation: PluginTerminalObservation::from_rejection_reason(rejection.reason()),
+        rejection,
     }
 }
 
-#[cfg(feature = "external-auth")]
 fn external_auth_decision(
     decision: crate::runtime::connection::auth::ExternalAuthDecision,
-) -> AsyncRequestPluginDecision {
+) -> PluginRequestExecutionOutcome {
     use impulse_contracts::PluginRejectionReason;
 
     use crate::runtime::connection::auth::ExternalAuthDecision;
@@ -453,13 +421,15 @@ fn external_auth_decision(
     match decision {
         ExternalAuthDecision::Allow {
             request_header_mutations,
-        } => AsyncRequestPluginDecision::Mutate(
-            request_header_mutations
-                .into_iter()
-                .filter_map(plugin_mutation)
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        ),
+        } => PluginRequestExecutionOutcome::Admitted {
+            admission: impulse_contracts::RequestDecision::AdmitReady,
+            mutations: Some(SmallVec::from_vec(
+                request_header_mutations
+                    .into_iter()
+                    .filter_map(plugin_mutation)
+                    .collect(),
+            )),
+        },
         ExternalAuthDecision::Deny(response) => plugin_rejection(
             PluginRejectionReason::ExternalAuthDenied,
             response.status,
