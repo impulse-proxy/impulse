@@ -1813,7 +1813,17 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
     let (auth_tx, auth_rx) =
         oneshot::channel::<crate::runtime::connection::auth::ExternalAuthResult>();
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
-    let auth_task = runtime.spawn(async {});
+    let capacity = Arc::new(Semaphore::new(1));
+    let task_permit = Arc::clone(&capacity)
+        .try_acquire_owned()
+        .expect("auth task permit");
+    let (started_tx, started_rx) = oneshot::channel();
+    let auth_task = runtime.spawn(async move {
+        let _task_permit = task_permit;
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    runtime.block_on(started_rx).expect("auth task started");
     let mut req = make_awaiting_auth_envelope(Instant::now(), auth_rx, auth_task.abort_handle());
 
     let phase = req.transition_to_terminal_with_cleanup(
@@ -1824,6 +1834,11 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
     assert_eq!(phase, StreamPhase::ReceivingRequest);
     assert!(req.request_completed());
     assert_ne!(req.admission_state(), StreamAdmissionState::WaitingForAuth);
+    let join_error = runtime
+        .block_on(auth_task)
+        .expect_err("cancelled auth task should stop");
+    assert!(join_error.is_cancelled());
+    assert_eq!(capacity.available_permits(), 1);
     assert!(
         auth_tx
             .send(Ok(
@@ -1836,16 +1851,26 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
 }
 
 #[test]
-fn deferred_auth_completion_resumes_dispatch_once() {
+fn deferred_auth_completion_resumes_dispatch_once_and_releases_generation_capacity() {
     use crate::runtime::connection::auth::{
         ExternalAuthDecision, ExternalAuthResult, PendingHeaderMutation,
     };
 
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let (auth_tx, auth_rx) = oneshot::channel::<ExternalAuthResult>();
+    let capacity = Arc::new(Semaphore::new(1));
+    let generation_capacity = Arc::downgrade(&capacity);
+    let task_permit = Arc::clone(&capacity)
+        .try_acquire_owned()
+        .expect("auth task permit");
+    let (started_tx, started_rx) = oneshot::channel();
+    let (resume_tx, resume_rx) = oneshot::channel();
     let auth_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let recorded_auth_calls = Arc::clone(&auth_calls);
     let auth_task = runtime.spawn(async move {
+        let _task_permit = task_permit;
+        let _ = started_tx.send(());
+        let _ = resume_rx.await;
         recorded_auth_calls.fetch_add(1, Ordering::Relaxed);
         let _ = auth_tx.send(Ok(ExternalAuthDecision::Allow {
             request_header_mutations: vec![PendingHeaderMutation::Upsert {
@@ -1854,19 +1879,25 @@ fn deferred_auth_completion_resumes_dispatch_once() {
             }],
         }));
     });
+    runtime.block_on(started_rx).expect("auth task started");
 
     let now = Instant::now();
     let mut req = make_awaiting_auth_envelope(now, auth_rx, auth_task.abort_handle());
+    drop(capacity);
+    assert!(
+        generation_capacity.upgrade().is_some(),
+        "the running auth task must retain its generation-owned capacity"
+    );
+    resume_tx.send(()).expect("resume auth task");
     runtime.block_on(auth_task).expect("auth task completed");
 
-    let Some((
-        completed_at,
-        false,
-        crate::runtime::connection::auth::ExternalAuthStateTransition::Admitted { .. },
-    )) = req.poll_awaiting_auth_and_resume(now)
-    else {
+    let Some((completed_at, false, transition)) = req.poll_awaiting_auth_and_resume(now) else {
         panic!("deferred auth result should allow the request");
     };
+    assert!(matches!(
+        transition,
+        crate::runtime::connection::auth::ExternalAuthStateTransition::Admitted { .. }
+    ));
     assert_eq!(completed_at, now);
 
     let RequestExecutionState::DispatchReady(state) = &req.execution else {
@@ -1883,6 +1914,42 @@ fn deferred_auth_completion_resumes_dispatch_once() {
     );
     assert_eq!(auth_calls.load(Ordering::Relaxed), 1);
     assert!(req.poll_awaiting_auth_and_resume(now).is_none());
+    assert!(
+        generation_capacity.upgrade().is_none(),
+        "completed auth work must release its generation-owned capacity"
+    );
+}
+
+#[test]
+fn deferred_auth_timeout_resumes_lifecycle_and_cancels_task() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let (auth_tx, auth_rx) = oneshot::channel();
+    let auth_task = runtime.spawn(std::future::pending::<()>());
+    let started_at = Instant::now();
+    let mut req = make_awaiting_auth_envelope(started_at, auth_rx, auth_task.abort_handle());
+    let deadline = started_at + Duration::from_secs(2);
+
+    assert_eq!(
+        req.total_request_timeout_reason(),
+        TimeoutReason::ExternalAuth
+    );
+    let Some((_, true, transition)) = req.poll_awaiting_auth_and_resume(deadline) else {
+        panic!("expired auth request should produce a timeout transition");
+    };
+    assert!(matches!(
+        transition,
+        crate::runtime::connection::auth::ExternalAuthStateTransition::TimedOutAuth { .. }
+    ));
+    assert!(matches!(
+        &req.execution,
+        RequestExecutionState::DispatchReady(_)
+    ));
+    assert!(auth_tx.is_closed());
+    let join_error = runtime
+        .block_on(auth_task)
+        .expect_err("timed out auth task should be cancelled");
+    assert!(join_error.is_cancelled());
+    drop(runtime);
 }
 
 #[cfg(feature = "quota")]

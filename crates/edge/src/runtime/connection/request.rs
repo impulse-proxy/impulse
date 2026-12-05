@@ -909,7 +909,6 @@ impl RequestEnvelope {
     }
 
     #[cfg(feature = "quota")]
-    #[cfg(feature = "quota")]
     fn take_awaiting_quota_state(&mut self) -> Option<AwaitingQuotaState> {
         match self.take_execution_for_transition() {
             RequestExecutionState::AwaitingQuota(state) => {
