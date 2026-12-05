@@ -6,7 +6,11 @@ use impulse_contracts::{
 };
 
 use super::policy::ResolvedRequestPolicy;
-use crate::{routing::decision::RouteDecisionReason, runtime::generation::RouteRuntime};
+use crate::{
+    Metrics,
+    routing::decision::RouteDecisionReason,
+    runtime::{connection::outcome::AdmissionOutcomeClass, generation::RouteRuntime},
+};
 
 pub(crate) type RequestHeaderLookup<'a> = dyn Fn(&str) -> Option<&'a str> + Sync + 'a;
 
@@ -73,6 +77,28 @@ impl PluginTerminalObservation {
             PluginRejectionReason::JwksUnavailable
             | PluginRejectionReason::ExternalAuthUnavailable
             | PluginRejectionReason::QuotaUnavailable => Self::Failed,
+        }
+    }
+
+    pub(crate) fn record_and_classify(
+        self,
+        metrics: &Metrics,
+        timed_out: bool,
+    ) -> AdmissionOutcomeClass {
+        match self {
+            Self::AuthDenied => {
+                metrics.policy_observations().inc_policy_denied();
+                AdmissionOutcomeClass::AuthDenied
+            }
+            Self::RateLimited => {
+                metrics.policy_observations().inc_request_rate_limited();
+                AdmissionOutcomeClass::RateLimited
+            }
+            Self::QuotaDenied => {
+                metrics.policy_observations().inc_request_rate_limited();
+                AdmissionOutcomeClass::QuotaDenied
+            }
+            Self::Failed => AdmissionOutcomeClass::Failed { timed_out },
         }
     }
 }
