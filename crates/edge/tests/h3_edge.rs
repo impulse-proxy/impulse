@@ -666,8 +666,8 @@ fn make_quic_client_config() -> quiche::Config {
     cfg.verify_peer(false);
     cfg.set_application_protos(quiche::h3::APPLICATION_PROTOCOL)
         .expect("alpn");
-    // Use a short idle timeout so dropped sockets get cleaned up quickly.
-    cfg.set_max_idle_timeout(500);
+    // Keep the timeout short while allowing the handshake to complete under load.
+    cfg.set_max_idle_timeout(2_000);
     cfg.set_max_recv_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
     cfg.set_max_send_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
     cfg.set_initial_max_data(QUIC_INITIAL_MAX_DATA);

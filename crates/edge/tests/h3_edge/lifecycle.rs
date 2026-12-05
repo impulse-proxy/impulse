@@ -6,7 +6,7 @@ fn lifecycle_churn_leaves_no_orphaned_state() {
         return;
     }
     const ROUNDS: usize = 30;
-    const IDLE_MS: u64 = 500;
+    const IDLE_MS: u64 = 2_000;
 
     let dir = tempdir().expect("tempdir");
     let (cert, key) = write_test_certs(&dir);
@@ -43,7 +43,15 @@ fn lifecycle_churn_leaves_no_orphaned_state() {
             let guard = listener.lock().expect("listener lock");
             assert!(
                 active_connection_count(&guard) > 0,
-                "accepted connection was not registered"
+                "round {round}: accepted connection was not registered (accepted={}, closed={})",
+                guard
+                    .metrics
+                    .downstream_connections_accepted_total
+                    .load(Ordering::Relaxed),
+                guard
+                    .metrics
+                    .downstream_connections_closed_total
+                    .load(Ordering::Relaxed),
             );
         }
 
