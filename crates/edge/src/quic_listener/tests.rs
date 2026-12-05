@@ -1556,6 +1556,42 @@ fn make_request_context(start: Instant, method: &str) -> RequestContext {
     }
 }
 
+fn make_awaiting_auth_envelope(
+    start: Instant,
+    auth_result_rx: oneshot::Receiver<crate::runtime::connection::auth::ExternalAuthResult>,
+    auth_abort: tokio::task::AbortHandle,
+) -> RequestEnvelope {
+    let mut req = make_dispatch_ready_envelope(start, "POST", false);
+    let context = RequestContext {
+        request_id: req.request_id,
+        tracing: req
+            .processing
+            .as_ref()
+            .and_then(|state| state.tracing.clone()),
+        method: req.method.clone(),
+        path: req.path.clone(),
+        authority: req.authority.clone(),
+        start: req.start,
+        total_request_deadline: req.total_request_deadline,
+        completion: req.completion.clone(),
+    };
+    req.execution = RequestExecutionState::AwaitingAuth(AwaitingAuthState {
+        context,
+        routing: make_routing_snapshot(),
+        request_mode: RequestMode::Normal,
+        request_body: RequestBodyState::Open,
+        request_body_runtime: Some(make_body_runtime(start, false)),
+        pending_forward: make_pending_forward("POST"),
+        auth_result_rx,
+        auth_abort,
+        auth_started_at: start,
+        auth_deadline: start + Duration::from_secs(1),
+        auth_disposition:
+            crate::runtime::connection::auth::ExternalAuthFailureDisposition::FailClosed,
+    });
+    req
+}
+
 fn make_routing_snapshot() -> RoutingSnapshot {
     RoutingSnapshot {
         route_id: impulse_contracts::RouteId::new(0),
@@ -1780,60 +1816,7 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
         oneshot::channel::<crate::runtime::connection::auth::ExternalAuthResult>();
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let auth_task = runtime.spawn(async {});
-    let mut req = make_envelope(StreamPhase::ReceivingRequest);
-    req.execution = RequestExecutionState::AwaitingAuth(AwaitingAuthState {
-        context: crate::runtime::connection::stream::RequestContext {
-            request_id: req.request_id,
-            tracing: req
-                .processing
-                .as_ref()
-                .and_then(|state| state.tracing.clone()),
-            method: req.method.clone(),
-            path: req.path.clone(),
-            authority: req.authority.clone(),
-            start: req.start,
-            total_request_deadline: req.total_request_deadline,
-            completion: req.completion.clone(),
-        },
-        routing: RoutingSnapshot {
-            route_id: impulse_contracts::RouteId::new(0),
-            upstream_id: impulse_contracts::UpstreamId::new(0),
-            backend_id: impulse_contracts::BackendId::new(0),
-            backend_addr: "http://127.0.0.1:8080".into(),
-            backend_index: 0,
-            upstream_name: "api".into(),
-            route_reason: crate::routing::decision::RouteDecisionReason::DefaultPathLonger,
-            route_path_len: 7,
-            route_host_specific: false,
-            backend_lb: None,
-        },
-        request_mode: RequestMode::Normal,
-        request_body: RequestBodyState::Open,
-        request_body_runtime: Some(RequestBodyRuntime {
-            body_buf: std::collections::VecDeque::new(),
-            body_buf_bytes: 0,
-            body_bytes_received: 0,
-            last_body_activity: req.start,
-            request_fin_received: false,
-        }),
-        pending_forward: Arc::new(crate::runtime::connection::request::PendingForward {
-            method: Arc::<str>::from("POST"),
-            path: Arc::<str>::from("/upload"),
-            authority: Some(Arc::<str>::from("example.com")),
-            backend_addr: Arc::<str>::from("http://127.0.0.1:8080"),
-            client_addr: "127.0.0.1:443".parse().expect("client addr"),
-            request_id: 42,
-            ..crate::runtime::connection::request::PendingForward::sample_for_test(vec![
-                quiche::h3::Header::new(b":method", b"POST"),
-            ])
-        }),
-        auth_result_rx: auth_rx,
-        auth_abort: auth_task.abort_handle(),
-        auth_started_at: req.start,
-        auth_deadline: Instant::now() + std::time::Duration::from_secs(1),
-        auth_disposition:
-            crate::runtime::connection::auth::ExternalAuthFailureDisposition::FailClosed,
-    });
+    let mut req = make_awaiting_auth_envelope(Instant::now(), auth_rx, auth_task.abort_handle());
 
     let phase = terminalize_stream(
         &mut req,
@@ -1842,6 +1825,7 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
     );
 
     assert_eq!(phase, StreamPhase::ReceivingRequest);
+    assert!(req.request_completed());
     assert_ne!(req.admission_state(), StreamAdmissionState::WaitingForAuth);
     assert!(
         auth_tx
@@ -1852,6 +1836,55 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
             ))
             .is_err()
     );
+}
+
+#[test]
+fn deferred_auth_completion_resumes_dispatch_once() {
+    use crate::runtime::connection::auth::{
+        ExternalAuthDecision, ExternalAuthResult, PendingHeaderMutation,
+    };
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let (auth_tx, auth_rx) = oneshot::channel::<ExternalAuthResult>();
+    let auth_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorded_auth_calls = Arc::clone(&auth_calls);
+    let auth_task = runtime.spawn(async move {
+        recorded_auth_calls.fetch_add(1, Ordering::Relaxed);
+        let _ = auth_tx.send(Ok(ExternalAuthDecision::Allow {
+            request_header_mutations: vec![PendingHeaderMutation::Upsert {
+                name: b"x-auth-user".to_vec(),
+                value: b"alice".to_vec(),
+            }],
+        }));
+    });
+
+    let now = Instant::now();
+    let mut req = make_awaiting_auth_envelope(now, auth_rx, auth_task.abort_handle());
+    runtime.block_on(auth_task).expect("auth task completed");
+
+    let Some(Ok(ExternalAuthDecision::Allow {
+        request_header_mutations,
+    })) = req.poll_awaiting_auth_non_blocking(now)
+    else {
+        panic!("deferred auth result should allow the request");
+    };
+    req.transition_awaiting_auth_to_dispatch_ready(request_header_mutations)
+        .expect("auth completion resumes dispatch");
+
+    let RequestExecutionState::DispatchReady(state) = &req.execution else {
+        panic!("auth completion should leave the request ready to dispatch");
+    };
+    assert_eq!(
+        state.pending_forward.auth_header_mutations.as_deref(),
+        Some(
+            &[PendingHeaderMutation::Upsert {
+                name: b"x-auth-user".to_vec(),
+                value: b"alice".to_vec(),
+            }][..]
+        )
+    );
+    assert_eq!(auth_calls.load(Ordering::Relaxed), 1);
+    assert!(req.poll_awaiting_auth_non_blocking(now).is_none());
 }
 
 #[cfg(feature = "quota")]
@@ -1888,6 +1921,7 @@ fn abort_stream_waiting_for_quota_cancels_task_and_releases_capacity() {
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
+    assert!(req.request_completed());
 
     let join_error = runtime
         .block_on(task)
@@ -1895,6 +1929,65 @@ fn abort_stream_waiting_for_quota_cancels_task_and_releases_capacity() {
     assert!(join_error.is_cancelled());
     assert_eq!(capacity.available_permits(), 1);
     assert!(quota_tx.send(None).is_err());
+}
+
+#[cfg(feature = "quota")]
+#[test]
+fn deferred_quota_completion_resumes_once_after_generation_owner_drops() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let capacity = Arc::new(Semaphore::new(1));
+    let generation_capacity = Arc::downgrade(&capacity);
+    let task_permit = Arc::clone(&capacity)
+        .try_acquire_owned()
+        .expect("policy task permit");
+    let (started_tx, started_rx) = oneshot::channel();
+    let (resume_tx, resume_rx) = oneshot::channel();
+    let (quota_tx, quota_rx) = oneshot::channel();
+    let quota_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorded_quota_calls = Arc::clone(&quota_calls);
+    let quota_task = runtime.spawn(async move {
+        let _task_permit = task_permit;
+        let _ = started_tx.send(());
+        let _ = resume_rx.await;
+        recorded_quota_calls.fetch_add(1, Ordering::Relaxed);
+        let _ = quota_tx.send(None);
+    });
+    runtime.block_on(started_rx).expect("quota task started");
+
+    let started_at = Instant::now();
+    let mut req = make_dispatch_ready_envelope(started_at, "GET", true);
+    req.transition_dispatch_ready_to_awaiting_quota(
+        quota_rx,
+        quota_task.abort_handle(),
+        started_at,
+        started_at + Duration::from_secs(1),
+    )
+    .expect("dispatch ready to awaiting quota");
+
+    drop(capacity);
+    assert!(
+        generation_capacity.upgrade().is_some(),
+        "the running quota task must retain its generation-owned capacity"
+    );
+    resume_tx.send(()).expect("resume quota task");
+    runtime.block_on(quota_task).expect("quota task completed");
+
+    assert!(matches!(
+        req.poll_awaiting_quota_non_blocking(Instant::now()),
+        Some((completed_at, Ok(None))) if completed_at == started_at
+    ));
+    req.transition_awaiting_quota_to_dispatch_ready()
+        .expect("quota completion resumes dispatch");
+
+    assert_eq!(quota_calls.load(Ordering::Relaxed), 1);
+    assert!(
+        req.poll_awaiting_quota_non_blocking(Instant::now())
+            .is_none()
+    );
+    assert!(
+        generation_capacity.upgrade().is_none(),
+        "completed quota work must release its generation-owned capacity"
+    );
 }
 
 #[cfg(feature = "quota")]
@@ -1925,6 +2018,7 @@ fn awaiting_quota_deadline_is_reported_as_quota_timeout() {
         TerminalReason::TimedOut(TimeoutReason::Quota),
         &crate::Metrics::default(),
     );
+    assert!(req.request_completed());
     let join_error = runtime
         .block_on(quota_task)
         .expect_err("quota timeout should cancel task");
