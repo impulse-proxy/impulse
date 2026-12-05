@@ -487,7 +487,6 @@ fn assert_cid_sync_invariants(listener: &Http3Service) {
             connection.primary_scid.as_ref(),
             "connection map key must match connection.primary_scid"
         );
-
         for cid in &connection.routing_scids {
             let matched = listener
                 .cid_radix()
@@ -534,6 +533,17 @@ fn assert_cid_sync_invariants(listener: &Http3Service) {
         assert!(
             connection.routing_scids.contains(alias),
             "alias must exist in the owning connection routing SCID set"
+        );
+    }
+
+    for (peer, primary) in listener.peer_routes() {
+        let connection = listener
+            .connections()
+            .get(primary)
+            .unwrap_or_else(|| panic!("peer route points to missing connection: {peer}"));
+        assert_eq!(
+            connection.peer_address, *peer,
+            "peer route key must match the owning connection"
         );
     }
 }

@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn server_rotates_scids_for_active_connection() {
+    const REQUEST_COUNT: usize = 12;
+
     if !local_listener_bind_available() {
         return;
     }
@@ -33,7 +35,7 @@ fn server_rotates_scids_for_active_connection() {
     });
 
     let (max_spare_dcids, completed_requests) =
-        run_h3_client_multiple_requests(addr, 12).expect("client requests failed");
+        run_h3_client_multiple_requests(addr, REQUEST_COUNT).expect("client requests failed");
 
     stop.store(true, Ordering::Relaxed);
     let _ = handle.join();
@@ -48,10 +50,25 @@ fn server_rotates_scids_for_active_connection() {
         max_spare_dcids > 0,
         "client never observed additional destination CIDs"
     );
-    assert!(
-        completed_requests > 0,
-        "client did not complete any request"
+    assert_eq!(
+        completed_requests, REQUEST_COUNT,
+        "connection lookup failed before all requests completed"
     );
     assert!(rotations > 0, "server did not rotate any SCID");
+    assert_eq!(
+        listener_guard.connections().len(),
+        1,
+        "requests should continue using the registered connection"
+    );
+    let (primary, connection) = listener_guard
+        .connections()
+        .iter()
+        .next()
+        .expect("registered connection");
+    assert_eq!(
+        listener_guard.peer_routes().get(&connection.peer_address),
+        Some(primary),
+        "peer lookup must resolve to the registered connection"
+    );
     assert_cid_sync_invariants(&listener_guard);
 }
