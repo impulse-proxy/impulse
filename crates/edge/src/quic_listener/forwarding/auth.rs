@@ -19,7 +19,8 @@ use tokio::{sync::Mutex, task::AbortHandle};
 use super::*;
 use crate::{
     edge_core::request_execution::{
-        PluginRequestExecutionOutcome, external_auth_transition_to_plugin_decision,
+        PluginRequestExecutionOutcome, PluginTerminalObservation,
+        external_auth_transition_to_execution_outcome,
     },
     runtime::connection::{
         auth::{
@@ -696,9 +697,7 @@ impl Http3Service {
                 error
             );
         }
-        match PluginRequestExecutionOutcome::from_async_decision(
-            external_auth_transition_to_plugin_decision(transition),
-        ) {
+        match external_auth_transition_to_execution_outcome(transition) {
             PluginRequestExecutionOutcome::Admitted { .. } => {
                 observe_external_auth_plugin_completion(
                     metrics,
@@ -709,7 +708,7 @@ impl Http3Service {
                     },
                     Some(auth_started_at),
                 );
-                metrics.policy_observations().inc_external_auth_allowed();
+                PluginTerminalObservation::record_external_auth_admitted(metrics);
                 Self::materialize_forward_after_auth(stream_id, req, h3, quic, exec_ctx, shared_ctx)
             }
             PluginRequestExecutionOutcome::Rejected {
@@ -729,15 +728,9 @@ impl Http3Service {
                     },
                     Some(auth_started_at),
                 );
-                if denied {
-                    metrics.policy_observations().inc_external_auth_denied();
-                } else if timed_out {
-                    metrics.policy_observations().inc_external_auth_timeout();
-                } else {
-                    metrics.policy_observations().inc_external_auth_error();
-                }
                 req.response_status = Some(rejection.status().as_u16());
-                let admission_outcome = observation.record_and_classify(metrics, timed_out);
+                let admission_outcome =
+                    observation.record_external_auth_rejection(metrics, timed_out);
                 let _ = req.complete_with(|| {
                     observe_admission_outcome(
                         metrics,

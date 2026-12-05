@@ -1,9 +1,7 @@
 #[cfg(feature = "quota")]
 use http::StatusCode;
 #[cfg(feature = "quota")]
-use impulse_contracts::{
-    BoundedRejectionResponse, PluginRejection, PluginRequestView, RequestDecision, RouteId,
-};
+use impulse_contracts::{PluginRejection, PluginRequestView, RequestDecision, RouteId};
 #[cfg(not(feature = "quota"))]
 use impulse_contracts::{RequestDecision, RouteId};
 #[cfg(feature = "quota")]
@@ -39,15 +37,6 @@ impl QuotaRejectedDecision {
             QuotaDecision::NotApplied
             | QuotaDecision::Allowed(_)
             | QuotaDecision::FailedOpen(_) => None,
-        }
-    }
-
-    pub(crate) fn as_response(&self) -> BoundedRejectionResponse {
-        BoundedRejectionResponse {
-            status: self.status,
-            body: self.body,
-            www_authenticate: None,
-            retry_after_seconds: self.retry_after_seconds,
         }
     }
 

@@ -320,22 +320,22 @@ fn bearer_token(raw: &str) -> Option<&str> {
 pub(crate) async fn execute_compiled_external_auth(
     request: crate::runtime::connection::auth::ExternalAuthRequest<'_>,
     input: &impulse_plugins::ExternalAuthInput,
-) -> AsyncRequestPluginDecision {
+) -> PluginRequestExecutionOutcome {
     use crate::runtime::connection::auth::{
         ExternalAuthExecutionPolicy, resolve_external_auth_state_transition,
     };
 
     let policy = crate::runtime::connection::auth::external_auth_policy_from_plugin(input);
     let disposition = ExternalAuthExecutionPolicy::from_external_auth(&policy).disposition();
-    external_auth_transition_to_plugin_decision(resolve_external_auth_state_transition(
+    external_auth_transition_to_execution_outcome(resolve_external_auth_state_transition(
         crate::quic_listener::execute_external_auth_request(request, policy).await,
         disposition,
     ))
 }
 
-pub(crate) fn external_auth_transition_to_plugin_decision(
+pub(crate) fn external_auth_transition_to_execution_outcome(
     transition: crate::runtime::connection::auth::ExternalAuthStateTransition,
-) -> AsyncRequestPluginDecision {
+) -> PluginRequestExecutionOutcome {
     use impulse_contracts::PluginRejectionReason;
 
     use crate::runtime::connection::auth::{ExternalAuthDecision, ExternalAuthStateTransition};
@@ -393,26 +393,27 @@ fn plugin_rejection(
     status: http::StatusCode,
     headers: Vec<impulse_contracts::PluginResponseHeader>,
     body: Vec<u8>,
-) -> AsyncRequestPluginDecision {
+) -> PluginRequestExecutionOutcome {
     use impulse_contracts::{PluginRejection, PluginRejectionReason};
 
-    match PluginRejection::new(reason, status, headers, body) {
-        Ok(rejection) => AsyncRequestPluginDecision::Reject(rejection),
-        Err(_) => AsyncRequestPluginDecision::Reject(
-            PluginRejection::new(
-                PluginRejectionReason::ExternalAuthUnavailable,
-                http::StatusCode::SERVICE_UNAVAILABLE,
-                Vec::new(),
-                b"external auth unavailable\n".to_vec(),
-            )
-            .unwrap_or_else(|_| unreachable!("static external-auth rejection is bounded")),
-        ),
+    let rejection = PluginRejection::new(reason, status, headers, body).unwrap_or_else(|_| {
+        PluginRejection::new(
+            PluginRejectionReason::ExternalAuthUnavailable,
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            Vec::new(),
+            b"external auth unavailable\n".to_vec(),
+        )
+        .unwrap_or_else(|_| unreachable!("static external-auth rejection is bounded"))
+    });
+    PluginRequestExecutionOutcome::Rejected {
+        observation: PluginTerminalObservation::from_rejection_reason(rejection.reason()),
+        rejection,
     }
 }
 
 fn external_auth_decision(
     decision: crate::runtime::connection::auth::ExternalAuthDecision,
-) -> AsyncRequestPluginDecision {
+) -> PluginRequestExecutionOutcome {
     use impulse_contracts::PluginRejectionReason;
 
     use crate::runtime::connection::auth::ExternalAuthDecision;
@@ -420,13 +421,16 @@ fn external_auth_decision(
     match decision {
         ExternalAuthDecision::Allow {
             request_header_mutations,
-        } => AsyncRequestPluginDecision::Mutate(
-            request_header_mutations
-                .into_iter()
-                .filter_map(plugin_mutation)
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        ),
+        } => PluginRequestExecutionOutcome::Admitted {
+            admission: impulse_contracts::RequestDecision::AdmitReady,
+            mutations: Some(
+                request_header_mutations
+                    .into_iter()
+                    .filter_map(plugin_mutation)
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            ),
+        },
         ExternalAuthDecision::Deny(response) => plugin_rejection(
             PluginRejectionReason::ExternalAuthDenied,
             response.status,

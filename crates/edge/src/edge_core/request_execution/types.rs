@@ -120,6 +120,24 @@ impl PluginTerminalObservation {
             Self::Failed => AdmissionOutcomeClass::Failed { timed_out },
         }
     }
+
+    pub(crate) fn record_external_auth_admitted(metrics: &Metrics) {
+        metrics.policy_observations().inc_external_auth_allowed();
+    }
+
+    pub(crate) fn record_external_auth_rejection(
+        self,
+        metrics: &Metrics,
+        timed_out: bool,
+    ) -> AdmissionOutcomeClass {
+        match self {
+            Self::AuthDenied => metrics.policy_observations().inc_external_auth_denied(),
+            Self::Failed if timed_out => metrics.policy_observations().inc_external_auth_timeout(),
+            Self::Failed => metrics.policy_observations().inc_external_auth_error(),
+            Self::RateLimited | Self::QuotaDenied => {}
+        }
+        self.record_and_classify(metrics, timed_out)
+    }
 }
 
 /// The route selected by the shared routing service before backend selection.
