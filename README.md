@@ -89,13 +89,28 @@ Impulse is a strong fit for:
 
 ## Quick Start
 
+Start a small local backend in a separate terminal. It serves `/api/health` with
+HTTP 200:
+
+```bash
+mkdir -p /tmp/impulse-dev-backend/api
+printf 'ok\n' > /tmp/impulse-dev-backend/api/health
+cd /tmp/impulse-dev-backend
+python3 -m http.server 8080 --bind 127.0.0.1
+```
+
+From the repository root, build Impulse and prepare its development certificate
+and control API token:
+
 ```bash
 cargo build --release
 make certs-selfsigned
+(umask 077; openssl rand -hex 32 > certs/control-api-admin-token)
 ./target/release/impulse --config config/config.development.yaml
 ```
 
-Then test the edge with an HTTP/3 request:
+In another terminal, test the edge with an HTTP/3 request. This requires a `curl`
+build with HTTP/3 support:
 
 ```bash
 curl --http3-only -k \

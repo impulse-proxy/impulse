@@ -5,7 +5,7 @@ listen:
   address: "127.0.0.1"
   port: 9889
   tls:
-    cert: certs/proxy-fullchain.pem
+    cert: certs/proxy-cert.pem
     key: certs/proxy-key-pkcs8.pem
     client_auth:
         enabled: false
@@ -18,14 +18,13 @@ upstream:
       path_prefix: "/"
     backends:
       - id: "frontend1"
-        address: "http://127.0.0.1:443" # local/dev-only cleartext upstream
+        address: "http://127.0.0.1:8080" # local development backend
         protocol: auto
         # health_check is optional — omit it to disable active health checks
 
 upstream_tls:
     verify_certificates: false
     strict_sni: false
-    ca_file: certs/ca-cert.pem
 
 performance:
   worker_threads: 2
