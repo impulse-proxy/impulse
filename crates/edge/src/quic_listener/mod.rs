@@ -523,7 +523,7 @@ impl Http3Service {
         Self::handle_timeout(&self.socket, &mut send_buf, &mut connection);
 
         if !connection.quic.is_closed() {
-            let new_primary = self.connection_registry.store_connection(connection);
+            let new_primary = self.connection_registry.register_connection(connection);
             debug!(
                 "Storing connection with key: {:02x?} (previous: {:02x?})",
                 new_primary, current_primary

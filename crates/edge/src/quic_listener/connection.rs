@@ -144,14 +144,6 @@ pub(super) fn maybe_log_quic_connection_error(
 }
 
 impl Http3Service {
-    pub(super) fn clear_connection_registry(&mut self) {
-        let closed = self.connection_registry.clear();
-        self.metrics
-            .ingress_observations()
-            .add_downstream_connections_closed(closed);
-        self.refresh_active_connection_metric();
-    }
-
     pub(super) fn discard_connection(
         &mut self,
         connection: &crate::runtime::connection::quic::QuicConnection,

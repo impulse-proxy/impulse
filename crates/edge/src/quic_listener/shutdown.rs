@@ -117,11 +117,14 @@ impl Http3Service {
 
     fn close_all_connections(&mut self) {
         let mut send_buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
-        self.connection_registry
-            .for_each_connection_mut(|connection| {
-                Self::close_and_flush_connection(&self.socket, &mut send_buf, connection);
-            });
-        self.clear_connection_registry();
+        let socket = &self.socket;
+        let closed = self.connection_registry.shutdown(|connection| {
+            Self::close_and_flush_connection(socket, &mut send_buf, connection);
+        });
+        self.metrics
+            .ingress_observations()
+            .add_downstream_connections_closed(closed);
+        self.refresh_active_connection_metric();
     }
 
     fn close_and_flush_connection(

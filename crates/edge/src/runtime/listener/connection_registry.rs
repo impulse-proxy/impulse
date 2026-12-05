@@ -35,15 +35,6 @@ impl ConnectionRegistry {
         self.connections.is_empty()
     }
 
-    pub(crate) fn for_each_connection_mut(
-        &mut self,
-        mut operation: impl FnMut(&mut QuicConnection),
-    ) {
-        for connection in self.connections.values_mut() {
-            operation(connection);
-        }
-    }
-
     pub(crate) fn has_active_streams(&self) -> bool {
         self.connections
             .values()
@@ -130,7 +121,7 @@ impl ConnectionRegistry {
         None
     }
 
-    pub(crate) fn store_connection(&mut self, mut connection: QuicConnection) -> Arc<[u8]> {
+    pub(crate) fn register_connection(&mut self, mut connection: QuicConnection) -> Arc<[u8]> {
         let primary = self.sync_connection_routes(&mut connection);
         self.set_peer_route(connection.peer_address, Arc::clone(&primary));
         self.connections.insert(Arc::clone(&primary), connection);
@@ -240,15 +231,6 @@ impl ConnectionRegistry {
         None
     }
 
-    pub(crate) fn clear(&mut self) -> usize {
-        let count = self.connections.len();
-        self.connections.clear();
-        self.cid_routes.clear();
-        self.peer_routes.clear();
-        self.cid_radix.clear();
-        count
-    }
-
     pub(crate) fn sweep(
         &mut self,
         mut should_remove: impl FnMut(&mut QuicConnection) -> bool,
@@ -268,6 +250,22 @@ impl ConnectionRegistry {
             }
         }
         removed
+    }
+
+    pub(crate) fn shutdown(
+        &mut self,
+        mut close_connection: impl FnMut(&mut QuicConnection),
+    ) -> usize {
+        for connection in self.connections.values_mut() {
+            close_connection(connection);
+        }
+
+        let count = self.connections.len();
+        self.connections.clear();
+        self.cid_routes.clear();
+        self.peer_routes.clear();
+        self.cid_radix.clear();
+        count
     }
 }
 
