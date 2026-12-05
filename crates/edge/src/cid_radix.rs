@@ -25,13 +25,13 @@ struct CidTrieNode {
 /// - Longest-prefix naturally found by trie traversal (stop at deepest match)
 /// - Incremental updates on SCID rotation/retirement (O(k) per operation)
 #[derive(Default)]
-pub struct CidRadix {
+pub(crate) struct CidRadix {
     root: CidTrieNode,
 }
 
 impl CidRadix {
     /// Create a new empty radix trie.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         CidRadix {
             root: CidTrieNode::default(),
         }
@@ -49,7 +49,7 @@ impl CidRadix {
     /// If an SCID with the same bytes already exists, it is overwritten.
     /// This is acceptable because we're indexing by SCID content, and duplicate
     /// content SCIDs shouldn't occur in the connections HashMap.
-    pub fn insert(&mut self, scid: Arc<[u8]>) {
+    pub(crate) fn insert(&mut self, scid: Arc<[u8]>) {
         let mut node = &mut self.root;
 
         // Traverse/build trie path byte by byte
@@ -83,7 +83,7 @@ impl CidRadix {
     /// - lookup([1,2,3,4,5,6,7,8,9,10]) returns Some(Arc for [1,2,3,4,5,6,7,8])
     /// - lookup([1,2,3,4]) returns Some(Arc for [1,2,3,4]) if inserted, else None
     /// - lookup([1,2,9]) returns None (no path at byte 9)
-    pub fn longest_prefix_match(&self, dcid: &[u8]) -> Option<Arc<[u8]>> {
+    pub(crate) fn longest_prefix_match(&self, dcid: &[u8]) -> Option<Arc<[u8]>> {
         if dcid.is_empty() {
             return None;
         }
@@ -131,7 +131,7 @@ impl CidRadix {
     /// - On the way back up, drops any node left with no value and no children,
     ///   so the trie does not accumulate dead nodes under SCID churn
     /// - If SCID not found, silently returns (no error)
-    pub fn remove(&mut self, scid: &[u8]) {
+    pub(crate) fn remove(&mut self, scid: &[u8]) {
         Self::prune_remove(&mut self.root, scid);
     }
 
@@ -158,7 +158,7 @@ impl CidRadix {
     ///
     /// # Use Case
     /// Called once during graceful drain shutdown when all connections are being closed.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.root = CidTrieNode::default();
     }
 
@@ -170,7 +170,8 @@ impl CidRadix {
     /// # Note
     /// Due to lazy deletion, this checks if any SCID values are stored,
     /// not if all nodes are gone. Empty nodes may persist.
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
         self.count_scids() == 0
     }
 
@@ -181,6 +182,7 @@ impl CidRadix {
     ///
     /// # Use Case
     /// Testing and debugging only. Not used in hot path.
+    #[cfg(test)]
     fn count_scids(&self) -> usize {
         fn count_recursive(node: &CidTrieNode) -> usize {
             let mut count = if node.scid.is_some() { 1 } else { 0 };

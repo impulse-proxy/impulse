@@ -1576,8 +1576,6 @@ fn make_pending_forward(method: &str) -> Arc<PendingForward> {
         method: Arc::<str>::from(method),
         path: Arc::<str>::from("/"),
         authority: None,
-        route_path_len: 1,
-        route_host_specific: false,
         backend_addr: Arc::<str>::from("http://127.0.0.1:8080"),
         client_addr: "127.0.0.1:443".parse().expect("client addr"),
         request_id: 1,
@@ -1612,10 +1610,10 @@ fn make_test_permits() -> AdmissionPermits {
         .try_acquire(impulse_contracts::RouteId::new(0))
         .expect("route permit");
     AdmissionPermits {
-        global,
-        upstream,
-        adaptive,
-        route_queue,
+        _global: global,
+        _upstream: upstream,
+        _adaptive: adaptive,
+        _route_queue: route_queue,
     }
 }
 
@@ -1712,8 +1710,9 @@ fn make_streaming_envelope(
 ) -> RequestEnvelope {
     let mut req = make_awaiting_upstream_envelope(start, "GET", true);
     let (_tx, rx) = mpsc::channel::<crate::runtime::connection::response::ResponseChunk>(4);
-    req.transition_to_streaming_response(rx, ResponseEmissionState::HeadersSent, status)
+    req.transition_to_streaming_response(rx, ResponseEmissionState::HeadersSent)
         .expect("awaiting upstream to streaming response");
+    req.response_status = Some(status.as_u16());
     if let Some(chunk) = pending_chunk {
         req.set_pending_chunk(Some(chunk));
     }
@@ -1740,10 +1739,10 @@ fn abort_stream_receiving_request_releases_permits() {
     let mut req = make_admitted_envelope(
         Instant::now(),
         AdmissionPermits {
-            global: global_permit,
-            upstream: upstream_permit,
-            adaptive: adaptive_permit,
-            route_queue: route_permit,
+            _global: global_permit,
+            _upstream: upstream_permit,
+            _adaptive: adaptive_permit,
+            _route_queue: route_permit,
         },
     );
 
@@ -1821,8 +1820,6 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
             method: Arc::<str>::from("POST"),
             path: Arc::<str>::from("/upload"),
             authority: Some(Arc::<str>::from("example.com")),
-            route_path_len: 1,
-            route_host_specific: false,
             backend_addr: Arc::<str>::from("http://127.0.0.1:8080"),
             client_addr: "127.0.0.1:443".parse().expect("client addr"),
             request_id: 42,
@@ -1883,7 +1880,6 @@ fn abort_stream_waiting_for_quota_cancels_task_and_releases_capacity() {
         task.abort_handle(),
         start,
         start + Duration::from_secs(1),
-        0,
     )
     .expect("dispatch ready to awaiting quota");
 
@@ -1916,7 +1912,6 @@ fn awaiting_quota_deadline_is_reported_as_quota_timeout() {
         quota_task.abort_handle(),
         start,
         deadline,
-        0,
     )
     .expect("dispatch ready to awaiting quota");
 
@@ -1984,12 +1979,8 @@ fn abort_stream_sending_response_closes_chunk_channel() {
 
     let start = Instant::now();
     let mut req = make_awaiting_upstream_envelope(start, "GET", true);
-    req.transition_to_streaming_response(
-        chunk_rx,
-        ResponseEmissionState::HeadersSent,
-        StatusCode::OK,
-    )
-    .expect("awaiting upstream to streaming response");
+    req.transition_to_streaming_response(chunk_rx, ResponseEmissionState::HeadersSent)
+        .expect("awaiting upstream to streaming response");
     req.set_pending_chunk(Some(
         crate::runtime::connection::response::ResponseChunk::End,
     ));
@@ -2034,22 +2025,18 @@ fn abort_stream_upstream_error_releases_all_resources() {
     let mut req = make_admitted_envelope(
         Instant::now(),
         AdmissionPermits {
-            global: global_permit,
-            upstream: upstream_permit,
-            adaptive: adaptive.try_acquire().unwrap(),
-            route_queue: route_limiter
+            _global: global_permit,
+            _upstream: upstream_permit,
+            _adaptive: adaptive.try_acquire().unwrap(),
+            _route_queue: route_limiter
                 .try_acquire(impulse_contracts::RouteId::new(0))
                 .unwrap(),
         },
     );
     req.transition_admitted_to_awaiting_upstream(None, oneshot::channel().1)
         .expect("admitted to awaiting upstream");
-    req.transition_to_streaming_response(
-        chunk_rx,
-        ResponseEmissionState::HeadersSent,
-        StatusCode::OK,
-    )
-    .expect("awaiting upstream to streaming response");
+    req.transition_to_streaming_response(chunk_rx, ResponseEmissionState::HeadersSent)
+        .expect("awaiting upstream to streaming response");
     req.set_pending_chunk(Some(
         crate::runtime::connection::response::ResponseChunk::End,
     ));
@@ -2095,10 +2082,10 @@ fn abort_stream_is_idempotent() {
     let mut req = make_admitted_envelope(
         Instant::now(),
         AdmissionPermits {
-            global: permit,
-            upstream: upstream_sem.try_acquire_owned().unwrap(),
-            adaptive: adaptive.try_acquire().unwrap(),
-            route_queue: route_limiter
+            _global: permit,
+            _upstream: upstream_sem.try_acquire_owned().unwrap(),
+            _adaptive: adaptive.try_acquire().unwrap(),
+            _route_queue: route_limiter
                 .try_acquire(impulse_contracts::RouteId::new(0))
                 .unwrap(),
         },
@@ -2175,12 +2162,8 @@ mod response_coalescing {
     fn streaming_envelope() -> (RequestEnvelope, ChunkTx) {
         let mut req = make_awaiting_upstream_envelope(Instant::now(), "GET", true);
         let (tx, rx) = mpsc::channel::<ResponseChunk>(32);
-        req.transition_to_streaming_response(
-            rx,
-            ResponseEmissionState::HeadersSent,
-            StatusCode::OK,
-        )
-        .expect("awaiting upstream to streaming response");
+        req.transition_to_streaming_response(rx, ResponseEmissionState::HeadersSent)
+            .expect("awaiting upstream to streaming response");
         (req, tx)
     }
 

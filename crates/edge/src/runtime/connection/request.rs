@@ -19,6 +19,8 @@ use tokio::{
 };
 use tracing::Span;
 
+#[cfg(test)]
+use crate::runtime::connection::stream::StreamAdmissionState;
 use crate::{
     Metrics, OverloadShedReason,
     edge_core::request_completion::RequestCompletion,
@@ -35,9 +37,8 @@ use crate::{
             BackendAccountingState, BackendDispatchState, BackendFailureReason, CancellationReason,
             CancelledState, CompletionReason, DispatchReadyState, RequestBodyRuntime,
             RequestBodyState, RequestContext, RequestExecutionState, RequestMode,
-            RequestTracingState, ResponseEmissionState, ResponseStreamingState,
-            StreamAdmissionState, StreamPhase, TerminalReason, TerminalSnapshot, TerminalState,
-            TimeoutReason, TunnelMode,
+            RequestTracingState, ResponseEmissionState, ResponseStreamingState, StreamPhase,
+            TerminalReason, TerminalSnapshot, TerminalState, TimeoutReason, TunnelMode,
         },
     },
 };
@@ -47,39 +48,39 @@ use crate::{
     runtime::connection::stream::AwaitingQuotaState,
 };
 
-pub struct RequestEnvelope {
-    pub request_id: impulse_contracts::RequestId,
+pub(crate) struct RequestEnvelope {
+    pub(crate) request_id: impulse_contracts::RequestId,
 
-    pub method: String,
-    pub path: String,
-    pub authority: Option<String>,
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) authority: Option<String>,
     /// Resolved backend identity, address, and index (for health marking on response).
-    pub backend_id: Option<impulse_contracts::BackendId>,
-    pub backend_addr: Option<String>,
-    pub backend_index: Option<usize>,
-    pub upstream_name: Option<Arc<str>>,
-    pub route_reason: Option<crate::routing::decision::RouteDecisionReason>,
-    pub route_path_len: Option<usize>,
-    pub route_host_specific: Option<bool>,
-    pub backend_lb: Option<String>,
-    pub upstream_pool: Option<Arc<RwLock<UpstreamPool>>>,
-    pub routing_transparency_enabled: bool,
-    pub routing_transparency_include_reason: bool,
-    pub routing_transparency_expose_header: bool,
-    pub routing_transparency_header_name: String,
-    pub access_log: AccessLog,
-    pub response_status: Option<u16>,
-    pub start: Instant,
-    pub total_request_deadline: Instant,
-    pub bodyless_mode: bool,
+    pub(crate) backend_id: Option<impulse_contracts::BackendId>,
+    pub(crate) backend_addr: Option<String>,
+    pub(crate) backend_index: Option<usize>,
+    pub(crate) upstream_name: Option<Arc<str>>,
+    pub(crate) route_reason: Option<crate::routing::decision::RouteDecisionReason>,
+    pub(crate) route_path_len: Option<usize>,
+    pub(crate) route_host_specific: Option<bool>,
+    pub(crate) backend_lb: Option<String>,
+    pub(crate) upstream_pool: Option<Arc<RwLock<UpstreamPool>>>,
+    pub(crate) routing_transparency_enabled: bool,
+    pub(crate) routing_transparency_include_reason: bool,
+    pub(crate) routing_transparency_expose_header: bool,
+    pub(crate) routing_transparency_header_name: String,
+    pub(crate) access_log: AccessLog,
+    pub(crate) response_status: Option<u16>,
+    pub(crate) start: Instant,
+    pub(crate) total_request_deadline: Instant,
+    pub(crate) bodyless_mode: bool,
     pub(crate) processing: Option<RequestProcessingState>,
     pub(crate) pinned_generation: Option<crate::runtime::bundle::ActiveRuntimeGeneration>,
 
-    pub retry_count: u8,
-    pub error_kind: Option<&'static str>,
-    pub terminal_overload_reason: Option<OverloadShedReason>,
+    pub(crate) retry_count: u8,
+    pub(crate) error_kind: Option<&'static str>,
+    pub(crate) terminal_overload_reason: Option<OverloadShedReason>,
     pub(crate) completion: RequestCompletion,
-    pub execution: RequestExecutionState,
+    pub(crate) execution: RequestExecutionState,
 }
 
 pub(crate) struct RequestProcessingState {
@@ -148,11 +149,7 @@ impl RequestEnvelope {
         (tracing.trace_id.as_ref(), tracing.span_id.as_ref())
     }
 
-    pub fn request_id(&self) -> impulse_contracts::RequestId {
-        self.request_id
-    }
-
-    pub fn set_terminal_overload_reason(&mut self, reason: Option<OverloadShedReason>) {
+    pub(crate) fn set_terminal_overload_reason(&mut self, reason: Option<OverloadShedReason>) {
         self.terminal_overload_reason = reason;
     }
 
@@ -280,7 +277,7 @@ impl RequestEnvelope {
         self.completion.complete();
     }
 
-    pub fn complete_with<T>(&self, record: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn complete_with<T>(&self, record: impl FnOnce() -> T) -> Option<T> {
         self.completion.complete_with(record)
     }
 
@@ -289,27 +286,29 @@ impl RequestEnvelope {
         self.completion.is_complete()
     }
 
-    pub fn phase(&self) -> StreamPhase {
+    pub(crate) fn phase(&self) -> StreamPhase {
         self.execution.phase()
     }
 
-    pub fn admission_state(&self) -> StreamAdmissionState {
+    #[cfg(test)]
+    pub(crate) fn admission_state(&self) -> StreamAdmissionState {
         self.execution.admission_state()
     }
 
-    pub fn request_fin_received(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn request_fin_received(&self) -> bool {
         self.request_body_state().request_fin_received()
     }
 
-    pub fn set_request_fin_received(&mut self, value: bool) {
+    #[cfg(test)]
+    pub(crate) fn set_request_fin_received(&mut self, value: bool) {
         if let Some(runtime) = self.request_body_runtime_mut() {
             runtime.request_fin_received = value;
         }
     }
 
-    pub fn request_mode(&self) -> RequestMode {
+    pub(crate) fn request_mode(&self) -> RequestMode {
         match &self.execution {
-            RequestExecutionState::Intake(state) => state.request_mode,
             RequestExecutionState::AwaitingAuth(state) => state.request_mode,
             #[cfg(feature = "quota")]
             RequestExecutionState::AwaitingQuota(state) => state.request_mode,
@@ -321,9 +320,8 @@ impl RequestEnvelope {
         }
     }
 
-    pub fn request_body_state(&self) -> RequestBodyState {
+    pub(crate) fn request_body_state(&self) -> RequestBodyState {
         match &self.execution {
-            RequestExecutionState::Intake(state) => state.request_body,
             RequestExecutionState::AwaitingAuth(state) => state.request_body,
             #[cfg(feature = "quota")]
             RequestExecutionState::AwaitingQuota(state) => state.request_body,
@@ -339,12 +337,11 @@ impl RequestEnvelope {
         }
     }
 
-    pub fn set_request_body_state(&mut self, next: RequestBodyState) {
+    pub(crate) fn set_request_body_state(&mut self, next: RequestBodyState) {
         if let Some(runtime) = self.request_body_runtime_mut() {
             runtime.request_fin_received = next.request_fin_received();
         }
         match &mut self.execution {
-            RequestExecutionState::Intake(state) => state.request_body = next,
             RequestExecutionState::AwaitingAuth(state) => state.request_body = next,
             #[cfg(feature = "quota")]
             RequestExecutionState::AwaitingQuota(state) => state.request_body = next,
@@ -355,25 +352,25 @@ impl RequestEnvelope {
         }
     }
 
-    pub fn refresh_request_body_state(&mut self) -> RequestBodyState {
+    pub(crate) fn refresh_request_body_state(&mut self) -> RequestBodyState {
         let next = self.request_body_state_from_runtime(self.body_tx().is_some());
         self.set_request_body_state(next);
         next
     }
 
-    pub fn transition_request_body_buffered(&mut self) -> RequestBodyState {
+    pub(crate) fn transition_request_body_buffered(&mut self) -> RequestBodyState {
         let next = self.request_body_state().on_buffered();
         self.set_request_body_state(next);
         next
     }
 
-    pub fn transition_request_body_finished(&mut self) -> RequestBodyState {
+    pub(crate) fn transition_request_body_finished(&mut self) -> RequestBodyState {
         let next = self.request_body_state().on_downstream_finished();
         self.set_request_body_state(next);
         next
     }
 
-    pub fn transition_request_body_forward_closed(
+    pub(crate) fn transition_request_body_forward_closed(
         &mut self,
         metrics: &Metrics,
     ) -> RequestBodyState {
@@ -382,21 +379,22 @@ impl RequestEnvelope {
         self.refresh_request_body_state()
     }
 
-    pub fn should_close_request_body_forwarding(&self) -> bool {
+    pub(crate) fn should_close_request_body_forwarding(&self) -> bool {
         matches!(self.request_body_state(), RequestBodyState::FinReceived)
             && self.body_buf().is_empty()
             && self.body_tx().is_some()
     }
 
-    pub fn can_accept_request_body(&self) -> bool {
+    pub(crate) fn can_accept_request_body(&self) -> bool {
         self.execution.can_accept_request_body()
     }
 
-    pub fn can_poll_upstream(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn can_poll_upstream(&self) -> bool {
         self.execution.can_poll_upstream()
     }
 
-    pub fn can_poll_upstream_result(&self) -> bool {
+    pub(crate) fn can_poll_upstream_result(&self) -> bool {
         match &self.execution {
             RequestExecutionState::AwaitingUpstream(_) => {
                 self.has_upstream_result_rx() && self.execution.can_poll_upstream()
@@ -405,7 +403,7 @@ impl RequestEnvelope {
         }
     }
 
-    pub fn total_request_timeout_reason(&self) -> TimeoutReason {
+    pub(crate) fn total_request_timeout_reason(&self) -> TimeoutReason {
         match &self.execution {
             RequestExecutionState::AwaitingAuth(_) => TimeoutReason::ExternalAuth,
             #[cfg(feature = "quota")]
@@ -420,7 +418,6 @@ impl RequestEnvelope {
             RequestExecutionState::Admitted(state) => {
                 Self::pre_response_timeout_reason(state.request_mode, state.request_body)
             }
-            RequestExecutionState::Intake(_) => TimeoutReason::RequestBodyTotal,
             RequestExecutionState::Terminal(state) => match state {
                 TerminalState::TimedOut(state) => state.reason,
                 _ => TimeoutReason::TotalRequest,
@@ -442,7 +439,7 @@ impl RequestEnvelope {
         }
     }
 
-    pub fn upstream_timeout_reason(&self) -> TimeoutReason {
+    pub(crate) fn upstream_timeout_reason(&self) -> TimeoutReason {
         match &self.execution {
             RequestExecutionState::StreamingResponse(_) => TimeoutReason::ResponseBodyTotal,
             RequestExecutionState::AwaitingUpstream(_)
@@ -451,20 +448,18 @@ impl RequestEnvelope {
             | RequestExecutionState::AwaitingAuth(_) => TimeoutReason::AwaitingUpstream,
             #[cfg(feature = "quota")]
             RequestExecutionState::AwaitingQuota(_) => TimeoutReason::Quota,
-            RequestExecutionState::Intake(_) | RequestExecutionState::Terminal(_) => {
-                TimeoutReason::AwaitingUpstream
-            }
+            RequestExecutionState::Terminal(_) => TimeoutReason::AwaitingUpstream,
         }
     }
 
-    pub fn body_tx(&self) -> Option<&mpsc::Sender<Bytes>> {
+    pub(crate) fn body_tx(&self) -> Option<&mpsc::Sender<Bytes>> {
         match &self.execution {
             RequestExecutionState::AwaitingUpstream(state) => state.dispatch.body_tx.as_ref(),
             _ => None,
         }
     }
 
-    pub fn clear_body_tx(&mut self) {
+    pub(crate) fn clear_body_tx(&mut self) {
         if let RequestExecutionState::AwaitingUpstream(state) = &mut self.execution {
             state.dispatch.body_tx = None;
         }
@@ -484,7 +479,7 @@ impl RequestEnvelope {
         runtime.body_buf_bytes = 0;
     }
 
-    pub fn body_buf(&self) -> &VecDeque<Bytes> {
+    pub(crate) fn body_buf(&self) -> &VecDeque<Bytes> {
         match self.request_body_runtime() {
             Some(runtime) => &runtime.body_buf,
             None => empty_body_buf(),
@@ -492,46 +487,46 @@ impl RequestEnvelope {
     }
 
     /// Mutable access to the request body buffer, or `None` when the request has
-    /// no body runtime (bodyless requests, and the intake and terminal states).
-    pub fn body_buf_mut(&mut self) -> Option<&mut VecDeque<Bytes>> {
+    /// no body runtime (bodyless requests and terminal states).
+    pub(crate) fn body_buf_mut(&mut self) -> Option<&mut VecDeque<Bytes>> {
         self.request_body_runtime_mut()
             .map(|runtime| &mut runtime.body_buf)
     }
 
-    pub fn body_buf_bytes(&self) -> usize {
+    pub(crate) fn body_buf_bytes(&self) -> usize {
         self.request_body_runtime()
             .map_or(0, |runtime| runtime.body_buf_bytes)
     }
 
-    pub fn set_body_buf_bytes(&mut self, value: usize) {
+    pub(crate) fn set_body_buf_bytes(&mut self, value: usize) {
         if let Some(runtime) = self.request_body_runtime_mut() {
             runtime.body_buf_bytes = value;
         }
     }
 
-    pub fn body_bytes_received(&self) -> usize {
+    pub(crate) fn body_bytes_received(&self) -> usize {
         self.request_body_runtime()
             .map_or(0, |runtime| runtime.body_bytes_received)
     }
 
-    pub fn set_body_bytes_received(&mut self, value: usize) {
+    pub(crate) fn set_body_bytes_received(&mut self, value: usize) {
         if let Some(runtime) = self.request_body_runtime_mut() {
             runtime.body_bytes_received = value;
         }
     }
 
-    pub fn last_body_activity(&self) -> Instant {
+    pub(crate) fn last_body_activity(&self) -> Instant {
         self.request_body_runtime()
             .map_or(self.start, |runtime| runtime.last_body_activity)
     }
 
-    pub fn set_last_body_activity(&mut self, value: Instant) {
+    pub(crate) fn set_last_body_activity(&mut self, value: Instant) {
         if let Some(runtime) = self.request_body_runtime_mut() {
             runtime.last_body_activity = value;
         }
     }
 
-    pub fn pending_forward(&self) -> Option<&Arc<PendingForward>> {
+    pub(crate) fn pending_forward(&self) -> Option<&Arc<PendingForward>> {
         match &self.execution {
             RequestExecutionState::AwaitingAuth(state) => Some(&state.pending_forward),
             #[cfg(feature = "quota")]
@@ -539,23 +534,9 @@ impl RequestEnvelope {
             RequestExecutionState::DispatchReady(state) => Some(&state.pending_forward),
             RequestExecutionState::Admitted(state) => Some(&state.pending_forward),
             RequestExecutionState::AwaitingUpstream(state) => Some(&state.pending_forward),
-            RequestExecutionState::Intake(_)
-            | RequestExecutionState::StreamingResponse(_)
-            | RequestExecutionState::Terminal(_) => None,
-        }
-    }
-
-    pub fn pending_forward_mut(&mut self) -> Option<&mut Arc<PendingForward>> {
-        match &mut self.execution {
-            RequestExecutionState::AwaitingAuth(state) => Some(&mut state.pending_forward),
-            #[cfg(feature = "quota")]
-            RequestExecutionState::AwaitingQuota(state) => Some(&mut state.pending_forward),
-            RequestExecutionState::DispatchReady(state) => Some(&mut state.pending_forward),
-            RequestExecutionState::Admitted(state) => Some(&mut state.pending_forward),
-            RequestExecutionState::AwaitingUpstream(state) => Some(&mut state.pending_forward),
-            RequestExecutionState::Intake(_)
-            | RequestExecutionState::StreamingResponse(_)
-            | RequestExecutionState::Terminal(_) => None,
+            RequestExecutionState::StreamingResponse(_) | RequestExecutionState::Terminal(_) => {
+                None
+            }
         }
     }
 
@@ -610,30 +591,21 @@ impl RequestEnvelope {
         }
     }
 
-    pub fn has_upstream_result_rx(&self) -> bool {
+    pub(crate) fn has_upstream_result_rx(&self) -> bool {
         matches!(&self.execution, RequestExecutionState::AwaitingUpstream(_))
     }
 
-    pub fn has_response_chunk_rx(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_response_chunk_rx(&self) -> bool {
         matches!(&self.execution, RequestExecutionState::StreamingResponse(_))
     }
 
-    pub fn response_headers_sent(&self) -> bool {
+    pub(crate) fn response_headers_sent(&self) -> bool {
         match &self.execution {
             RequestExecutionState::StreamingResponse(state) => {
                 !matches!(state.emission, ResponseEmissionState::DeferredHeaders)
             }
             _ => false,
-        }
-    }
-
-    pub fn set_response_headers_sent(&mut self, sent: bool) {
-        if let RequestExecutionState::StreamingResponse(state) = &mut self.execution {
-            state.emission = if sent {
-                ResponseEmissionState::HeadersSent
-            } else {
-                ResponseEmissionState::DeferredHeaders
-            };
         }
     }
 
@@ -660,58 +632,21 @@ impl RequestEnvelope {
         }
     }
 
-    pub fn has_pending_chunk(&self) -> bool {
+    pub(crate) fn has_pending_chunk(&self) -> bool {
         match &self.execution {
             RequestExecutionState::StreamingResponse(state) => !state.pending_chunks.is_empty(),
             _ => false,
         }
     }
 
-    pub fn response_emission_state(&self) -> Option<ResponseEmissionState> {
-        match &self.execution {
-            RequestExecutionState::StreamingResponse(state) => Some(state.emission),
-            _ => None,
-        }
-    }
-
-    pub fn set_response_emission_state(&mut self, emission: ResponseEmissionState) {
+    pub(crate) fn set_response_emission_state(&mut self, emission: ResponseEmissionState) {
         if let RequestExecutionState::StreamingResponse(state) = &mut self.execution {
             state.emission = emission;
         }
     }
 
-    pub fn backend_request_started(&self) -> bool {
-        match &self.execution {
-            RequestExecutionState::Admitted(_) => false,
-            RequestExecutionState::AwaitingUpstream(_)
-            | RequestExecutionState::StreamingResponse(_) => true,
-            _ => false,
-        }
-    }
-
-    pub fn backend_request_finished(&self) -> bool {
-        match &self.execution {
-            RequestExecutionState::AwaitingUpstream(state) => {
-                state.dispatch.backend_accounting.finalized
-            }
-            RequestExecutionState::StreamingResponse(state) => state.backend_accounting.finalized,
-            _ => false,
-        }
-    }
-
-    pub fn set_backend_request_state(&mut self, started: bool, finished: bool) {
-        match &mut self.execution {
-            RequestExecutionState::AwaitingUpstream(state) => {
-                state.dispatch.backend_accounting.finalized = started && finished;
-            }
-            RequestExecutionState::StreamingResponse(state) => {
-                state.backend_accounting.finalized = started && finished;
-            }
-            _ => {}
-        }
-    }
-
-    pub fn has_global_inflight_permit(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_global_inflight_permit(&self) -> bool {
         matches!(
             &self.execution,
             RequestExecutionState::Admitted(_)
@@ -720,7 +655,8 @@ impl RequestEnvelope {
         )
     }
 
-    pub fn has_upstream_inflight_permit(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_upstream_inflight_permit(&self) -> bool {
         matches!(
             &self.execution,
             RequestExecutionState::Admitted(_)
@@ -729,7 +665,8 @@ impl RequestEnvelope {
         )
     }
 
-    pub fn has_adaptive_admission_permit(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_adaptive_admission_permit(&self) -> bool {
         matches!(
             &self.execution,
             RequestExecutionState::Admitted(_)
@@ -738,7 +675,8 @@ impl RequestEnvelope {
         )
     }
 
-    pub fn has_route_queue_permit(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_route_queue_permit(&self) -> bool {
         matches!(
             &self.execution,
             RequestExecutionState::Admitted(_)
@@ -755,7 +693,7 @@ impl RequestEnvelope {
         let state = match std::mem::replace(
             &mut self.execution,
             RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                reason: CancellationReason::OperatorAbort,
+                _reason: CancellationReason::OperatorAbort,
                 snapshot,
             })),
         ) {
@@ -789,7 +727,7 @@ impl RequestEnvelope {
         let admitted = match std::mem::replace(
             &mut self.execution,
             RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                reason: CancellationReason::OperatorAbort,
+                _reason: CancellationReason::OperatorAbort,
                 snapshot,
             })),
         ) {
@@ -827,7 +765,7 @@ impl RequestEnvelope {
         let request_body =
             Self::body_state_for_runtime(request_body_runtime.as_ref(), dispatch_body_tx.is_some());
         self.execution = RequestExecutionState::AwaitingUpstream(AwaitingUpstreamState {
-            context,
+            _context: context,
             routing,
             request_mode,
             request_body,
@@ -847,24 +785,21 @@ impl RequestEnvelope {
         &mut self,
         response_source: impl Into<ResponseSource>,
         emission: ResponseEmissionState,
-        final_status: http::StatusCode,
     ) -> Result<(), RequestStateError> {
         let snapshot = self.terminal_snapshot();
         match std::mem::replace(
             &mut self.execution,
             RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                reason: CancellationReason::OperatorAbort,
+                _reason: CancellationReason::OperatorAbort,
                 snapshot,
             })),
         ) {
             RequestExecutionState::AwaitingUpstream(state) => {
                 self.execution = RequestExecutionState::StreamingResponse(ResponseStreamingState {
-                    context: state.context,
                     routing: state.routing,
                     request_mode: state.request_mode,
                     request_body_runtime: state.request_body_runtime,
-                    permits: state.permits,
-                    final_status,
+                    _permits: state.permits,
                     emission,
                     response_source: response_source.into(),
                     pending_chunks: VecDeque::new(),
@@ -905,25 +840,6 @@ impl RequestEnvelope {
         metrics: &Metrics,
     ) {
         self.transition_to_terminal_with_cleanup(TerminalReason::TimedOut(reason), metrics);
-    }
-
-    pub fn transition_to_terminal(
-        &mut self,
-        terminal: crate::runtime::connection::stream::TerminalState,
-    ) {
-        let prior_execution = std::mem::replace(
-            &mut self.execution,
-            RequestExecutionState::Terminal(terminal),
-        );
-        if let RequestExecutionState::StreamingResponse(state) = &prior_execution
-            && let Some(abort) = &state.response_body_pump_abort
-        {
-            abort.abort();
-        }
-        #[cfg(feature = "quota")]
-        if let RequestExecutionState::AwaitingQuota(state) = &prior_execution {
-            state.quota_abort.abort();
-        }
     }
 
     pub(crate) fn set_response_body_pump_abort(&mut self, abort: Option<AbortHandle>) {
@@ -983,11 +899,10 @@ impl RequestEnvelope {
         quota_abort: AbortHandle,
         quota_started_at: Instant,
         quota_deadline: Instant,
-        owner_worker_slot: usize,
     ) -> Result<(), RequestStateError> {
         let placeholder =
             RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                reason: CancellationReason::OperatorAbort,
+                _reason: CancellationReason::OperatorAbort,
                 snapshot: self.terminal_snapshot(),
             }));
         let state = match std::mem::replace(&mut self.execution, placeholder) {
@@ -1004,7 +919,6 @@ impl RequestEnvelope {
         self.execution = RequestExecutionState::AwaitingQuota(AwaitingQuotaState {
             context: state.context,
             routing: state.routing,
-            owner_worker_slot,
             request_mode: state.request_mode,
             request_body: state.request_body,
             request_body_runtime: state.request_body_runtime,
@@ -1045,7 +959,7 @@ impl RequestEnvelope {
     fn take_awaiting_quota_state(&mut self) -> Option<AwaitingQuotaState> {
         let placeholder =
             RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                reason: CancellationReason::OperatorAbort,
+                _reason: CancellationReason::OperatorAbort,
                 snapshot: self.terminal_snapshot(),
             }));
         match std::mem::replace(&mut self.execution, placeholder) {
@@ -1063,7 +977,7 @@ impl RequestEnvelope {
     pub(crate) fn take_awaiting_auth_state(&mut self) -> Option<AwaitingAuthState> {
         let placeholder =
             RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                reason: CancellationReason::OperatorAbort,
+                _reason: CancellationReason::OperatorAbort,
                 snapshot: self.terminal_snapshot(),
             }));
         match std::mem::replace(&mut self.execution, placeholder) {
@@ -1102,7 +1016,7 @@ impl RequestEnvelope {
 
         let placeholder =
             RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                reason: CancellationReason::OperatorAbort,
+                _reason: CancellationReason::OperatorAbort,
                 snapshot: snapshot.clone(),
             }));
         let prior_execution = std::mem::replace(&mut self.execution, placeholder);
@@ -1165,7 +1079,7 @@ impl RequestEnvelope {
 
     fn request_body_runtime(&self) -> Option<&RequestBodyRuntime> {
         match &self.execution {
-            RequestExecutionState::Intake(_) | RequestExecutionState::Terminal(_) => None,
+            RequestExecutionState::Terminal(_) => None,
             RequestExecutionState::AwaitingAuth(state) => state.request_body_runtime.as_ref(),
             #[cfg(feature = "quota")]
             RequestExecutionState::AwaitingQuota(state) => state.request_body_runtime.as_ref(),
@@ -1178,7 +1092,7 @@ impl RequestEnvelope {
 
     fn request_body_runtime_mut(&mut self) -> Option<&mut RequestBodyRuntime> {
         match &mut self.execution {
-            RequestExecutionState::Intake(_) | RequestExecutionState::Terminal(_) => None,
+            RequestExecutionState::Terminal(_) => None,
             RequestExecutionState::AwaitingAuth(state) => state.request_body_runtime.as_mut(),
             #[cfg(feature = "quota")]
             RequestExecutionState::AwaitingQuota(state) => state.request_body_runtime.as_mut(),
@@ -1216,7 +1130,7 @@ impl RequestEnvelope {
                 .request_body_runtime
                 .as_ref()
                 .map_or(0, |runtime| runtime.body_buf_bytes),
-            RequestExecutionState::Intake(_) | RequestExecutionState::Terminal(_) => 0,
+            RequestExecutionState::Terminal(_) => 0,
         }
     }
 
@@ -1229,7 +1143,6 @@ impl RequestEnvelope {
             RequestExecutionState::Admitted(state) => Some(state.routing.clone()),
             RequestExecutionState::AwaitingUpstream(state) => Some(state.routing.clone()),
             RequestExecutionState::StreamingResponse(state) => Some(state.routing.clone()),
-            RequestExecutionState::Intake(_) => None,
             RequestExecutionState::Terminal(state) => match state {
                 TerminalState::Completed(state) => state.snapshot.routing.clone(),
                 TerminalState::Cancelled(state) => state.snapshot.routing.clone(),
@@ -1281,30 +1194,26 @@ fn terminal_request_mode(state: &TerminalState) -> RequestMode {
 }
 
 #[derive(Debug, Clone)]
-pub struct PendingForward {
-    pub method: Arc<str>,
-    pub path: Arc<str>,
-    pub authority: Option<Arc<str>>,
-    pub headers: Arc<Vec<quiche::h3::Header>>,
-    pub route_id: impulse_contracts::RouteId,
-    pub upstream_id: impulse_contracts::UpstreamId,
-    pub upstream_name: Arc<str>,
-    pub route_reason: crate::routing::decision::RouteDecisionReason,
-    pub route_path_len: usize,
-    pub route_host_specific: bool,
-    pub backend_id: impulse_contracts::BackendId,
-    pub backend_addr: Arc<str>,
-    pub backend_index: usize,
-    pub transport_identity: BackendEndpoint,
-    pub backend_lb: Option<Arc<str>>,
-    pub lb_key: Arc<str>,
-    pub client_addr: SocketAddr,
-    pub request_id: impulse_contracts::RequestId,
-    pub trace_id: Option<impulse_contracts::TraceId>,
-    pub span_id: Option<impulse_contracts::SpanId>,
-    pub host_policy: UpstreamHostPolicy,
-    pub forwarded_header_policy: ForwardedHeaderPolicy,
-    pub plugin_plan: Arc<CompiledPluginPlan>,
+pub(crate) struct PendingForward {
+    pub(crate) method: Arc<str>,
+    pub(crate) path: Arc<str>,
+    pub(crate) authority: Option<Arc<str>>,
+    pub(crate) headers: Arc<Vec<quiche::h3::Header>>,
+    pub(crate) route_id: impulse_contracts::RouteId,
+    pub(crate) upstream_id: impulse_contracts::UpstreamId,
+    pub(crate) upstream_name: Arc<str>,
+    pub(crate) backend_id: impulse_contracts::BackendId,
+    pub(crate) backend_addr: Arc<str>,
+    pub(crate) backend_index: usize,
+    pub(crate) transport_identity: BackendEndpoint,
+    pub(crate) lb_key: Arc<str>,
+    pub(crate) client_addr: SocketAddr,
+    pub(crate) request_id: impulse_contracts::RequestId,
+    pub(crate) trace_id: Option<impulse_contracts::TraceId>,
+    pub(crate) span_id: Option<impulse_contracts::SpanId>,
+    pub(crate) host_policy: UpstreamHostPolicy,
+    pub(crate) forwarded_header_policy: ForwardedHeaderPolicy,
+    pub(crate) plugin_plan: Arc<CompiledPluginPlan>,
     pub(crate) auth_header_mutations: Option<SmallVec<[PendingHeaderMutation; 4]>>,
 }
 
@@ -1322,15 +1231,11 @@ impl PendingForward {
             route_id: impulse_contracts::RouteId::new(0),
             upstream_id: impulse_contracts::UpstreamId::new(0),
             upstream_name: Arc::<str>::from("api"),
-            route_reason: crate::routing::decision::RouteDecisionReason::DefaultPathLonger,
-            route_path_len: 8,
-            route_host_specific: true,
             backend_id: impulse_contracts::BackendId::new(0),
             backend_addr: Arc::<str>::from("backend.internal:443"),
             backend_index: 0,
             transport_identity: BackendEndpoint::parse("backend.internal:443")
                 .expect("test transport identity"),
-            backend_lb: None,
             lb_key: Arc::<str>::from(""),
             client_addr: "203.0.113.55:43210".parse().expect("client addr"),
             request_id: 17,
@@ -1353,7 +1258,6 @@ mod tests {
     };
 
     use bytes::Bytes;
-    use http::StatusCode;
     use impulse_policy::AdaptiveAdmission;
     use tokio::sync::{Semaphore, mpsc, oneshot};
 
@@ -1394,8 +1298,6 @@ mod tests {
             path: Arc::<str>::from("/upload"),
             authority: Some(Arc::<str>::from("example.com")),
             upstream_name: Arc::<str>::from("api"),
-            route_path_len: 1,
-            route_host_specific: false,
             backend_addr: Arc::<str>::from("http://127.0.0.1:8080"),
             client_addr: "127.0.0.1:443".parse().expect("client addr"),
             request_id: 42,
@@ -1465,16 +1367,16 @@ mod tests {
                 }),
                 pending_forward: make_pending_forward(),
                 permits: AdmissionPermits {
-                    global: global_sem
+                    _global: global_sem
                         .clone()
                         .try_acquire_owned()
                         .expect("global permit"),
-                    upstream: upstream_sem
+                    _upstream: upstream_sem
                         .clone()
                         .try_acquire_owned()
                         .expect("upstream permit"),
-                    adaptive: adaptive.try_acquire().expect("adaptive permit"),
-                    route_queue: route_limiter
+                    _adaptive: adaptive.try_acquire().expect("adaptive permit"),
+                    _route_queue: route_limiter
                         .try_acquire(impulse_contracts::RouteId::new(0))
                         .expect("route queue permit"),
                 },
@@ -1544,12 +1446,8 @@ mod tests {
 
         req.transition_admitted_to_awaiting_upstream(None, result_rx)
             .expect("admitted to awaiting upstream");
-        req.transition_to_streaming_response(
-            chunk_rx,
-            ResponseEmissionState::HeadersSent,
-            StatusCode::OK,
-        )
-        .expect("awaiting upstream to streaming response");
+        req.transition_to_streaming_response(chunk_rx, ResponseEmissionState::HeadersSent)
+            .expect("awaiting upstream to streaming response");
         req.mark_request_completed();
 
         let phase = req.transition_to_terminal_with_cleanup(
@@ -1629,7 +1527,6 @@ mod tests {
             .transition_to_streaming_response(
                 mpsc::channel(1).1,
                 ResponseEmissionState::HeadersSent,
-                StatusCode::OK,
             )
             .expect_err("admitted must reject streaming transition");
         assert_eq!(

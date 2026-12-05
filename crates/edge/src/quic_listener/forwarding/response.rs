@@ -1453,7 +1453,6 @@ impl Http3Service {
                 if let Err(state_err) = req.transition_to_streaming_response(
                     response_chunk_rx,
                     ResponseEmissionState::HeadersSent,
-                    metadata.status,
                 ) {
                     return Self::fail_response_start_state_transition(
                         stream_id,
@@ -1513,7 +1512,6 @@ impl Http3Service {
                     } else {
                         ResponseEmissionState::DeferredHeaders
                     },
-                    response_status,
                 ) {
                     if let Some(abort) = body_pump_abort {
                         abort.abort();

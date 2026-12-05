@@ -55,7 +55,6 @@ struct QuotaTaskStart {
     abort: tokio::task::AbortHandle,
     started_at: Instant,
     deadline: Instant,
-    owner_worker_slot: usize,
 }
 
 #[cfg(feature = "quota")]
@@ -126,7 +125,6 @@ fn start_deferred_quota_plugin(
         abort: join.abort_handle(),
         started_at,
         deadline,
-        owner_worker_slot,
     }))
 }
 
@@ -154,7 +152,6 @@ impl Http3Service {
                         task.abort,
                         task.started_at,
                         task.deadline,
-                        task.owner_worker_slot,
                     ) {
                         let proxy_error = ProxyError::Transport(format!(
                             "invalid request execution transition: {} from {:?}",
@@ -511,10 +508,10 @@ impl Http3Service {
             }
         };
         if let Err(state_err) = req.transition_to_admitted(AdmissionPermits {
-            global: global_permit,
-            upstream: upstream_permit,
-            adaptive: adaptive_permit,
-            route_queue: route_queue_permit,
+            _global: global_permit,
+            _upstream: upstream_permit,
+            _adaptive: adaptive_permit,
+            _route_queue: route_queue_permit,
         }) {
             let proxy_err = ProxyError::Transport(format!(
                 "invalid request execution transition: {} from {:?}",

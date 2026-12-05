@@ -876,10 +876,10 @@ fn acquire_pingora_admission_permits(
         })?;
 
     Ok(AdmissionPermits {
-        global,
-        upstream,
-        adaptive,
-        route_queue,
+        _global: global,
+        _upstream: upstream,
+        _adaptive: adaptive,
+        _route_queue: route_queue,
     })
 }
 

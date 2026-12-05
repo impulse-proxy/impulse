@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     net::{SocketAddr, ToSocketAddrs, UdpSocket},
     sync::Arc,
     time::Duration,
