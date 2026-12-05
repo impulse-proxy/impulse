@@ -10,6 +10,12 @@ pub use impulse_http3_ingress::{ShardWakeSignal, ShutdownSignal};
 use impulse_operations::watchdog::WatchdogCoordinator;
 use tokio::sync::Semaphore;
 
+mod connection_registry;
+pub(crate) use connection_registry::{
+    ConnectionRegistry, ConnectionRoutes, purge_connection_routes,
+    resolve_primary_from_radix_prefix, sweep_closed_connections,
+};
+
 use crate::{
     Metrics,
     cid_radix::CidRadix,
@@ -53,7 +59,7 @@ impl ListenerRuntimeState {
 
 /// Live listener worker state for the edge data plane.
 ///
-/// This type owns the socket, routing/runtime handles, connection tables, and
+/// This type owns the socket, routing/runtime handles, connection registry, and
 /// per-listener limits needed by a running worker. Runtime generation assembly
 /// happens in [`crate::runtime::bundle`]; request execution details live under
 /// [`crate::runtime::connection`].
@@ -95,26 +101,23 @@ pub struct Http3Service {
     pub unknown_length_response_prebuffer_bytes: usize,
     pub require_client_cert: bool,
 
-    pub(crate) connections: HashMap<Arc<[u8]>, QuicConnection>, // KEY: SCID(server connection id)
-    pub(crate) cid_routes: HashMap<Arc<[u8]>, Arc<[u8]>>, // KEY: alias SCID, VALUE: primary SCID
-    pub(crate) peer_routes: HashMap<SocketAddr, Arc<[u8]>>, // KEY: peer address, VALUE: primary SCID
-    pub(crate) cid_radix: CidRadix,
+    pub(crate) connection_registry: ConnectionRegistry,
 }
 
 impl Http3Service {
     pub fn connections(&self) -> &HashMap<Arc<[u8]>, QuicConnection> {
-        &self.connections
+        self.connection_registry.connections()
     }
 
     pub fn cid_routes(&self) -> &HashMap<Arc<[u8]>, Arc<[u8]>> {
-        &self.cid_routes
+        self.connection_registry.cid_routes()
     }
 
     pub fn peer_routes(&self) -> &HashMap<SocketAddr, Arc<[u8]>> {
-        &self.peer_routes
+        self.connection_registry.peer_routes()
     }
 
     pub fn cid_radix(&self) -> &CidRadix {
-        &self.cid_radix
+        self.connection_registry.cid_radix()
     }
 }

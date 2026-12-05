@@ -113,11 +113,6 @@ pub(in crate::quic_listener) use async_runtime::{
     control_plane_runtime_handle, runtime_handle, spawn_async_task,
 };
 use connection::maybe_log_quic_connection_error;
-#[cfg(test)]
-pub(crate) use connection::purge_connection_routes;
-#[cfg(test)]
-use connection::resolve_primary_from_radix_prefix;
-pub(crate) use connection::{ConnectionRoutes, sweep_closed_connections};
 #[cfg(feature = "external-auth")]
 pub(crate) use forwarding::execute_external_auth_request;
 pub(crate) use forwarding::{
@@ -144,6 +139,11 @@ pub use workers::{
 };
 use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
+#[cfg(test)]
+pub(crate) use crate::runtime::listener::{
+    ConnectionRegistry, ConnectionRoutes, purge_connection_routes,
+    resolve_primary_from_radix_prefix, sweep_closed_connections,
+};
 #[cfg(test)]
 pub(crate) use crate::runtime::subsystem_mapping::{
     load_balancing_backend_inputs, load_balancing_strategy_input, upstream_pool_from_runtime,
@@ -516,7 +516,7 @@ impl Http3Service {
     }
 
     fn handle_timeouts(&mut self) {
-        if self.connections.is_empty() {
+        if self.connection_registry.is_empty() {
             return;
         }
 
@@ -570,7 +570,7 @@ impl Http3Service {
             listen_port: self.config.listen.listen.port,
         };
 
-        for (scid, connection) in self.connections.iter_mut() {
+        for (scid, connection) in self.connection_registry.iter_mut() {
             let timeout = match connection.quic.timeout() {
                 Some(timeout) => timeout,
                 None => {
@@ -609,14 +609,7 @@ impl Http3Service {
             );
         }
 
-        let closed_connections = sweep_closed_connections(
-            &mut self.connections,
-            &mut self.cid_routes,
-            &mut self.cid_radix,
-            &mut self.peer_routes,
-            to_remove,
-            |c| ConnectionRoutes::from(c),
-        );
+        let closed_connections = self.connection_registry.sweep_closed(to_remove);
         self.metrics
             .ingress_observations()
             .add_downstream_connections_closed(closed_connections);

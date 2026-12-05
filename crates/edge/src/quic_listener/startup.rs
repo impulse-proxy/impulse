@@ -273,10 +273,7 @@ impl Http3Service {
                 .unknown_length_response_prebuffer_bytes,
             require_client_cert,
             runtime_bundle: None,
-            connections: HashMap::new(),
-            cid_routes: HashMap::new(),
-            peer_routes: HashMap::new(),
-            cid_radix: crate::cid_radix::CidRadix::new(),
+            connection_registry: ConnectionRegistry::new(),
         })
     }
 
