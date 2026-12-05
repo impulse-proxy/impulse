@@ -31,6 +31,7 @@ fn lifecycle_churn_leaves_no_orphaned_state() {
             if let Ok(mut g) = listener_poll.lock() {
                 g.poll();
             }
+            thread::yield_now();
         }
     });
 

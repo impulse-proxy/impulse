@@ -372,6 +372,24 @@ fn run_h3_client_multiple_requests(
     let start = Instant::now();
 
     while requests_done < request_count {
+        if conn.is_established()
+            && !in_flight
+            && requests_sent < request_count
+            && let Some(h3) = h3_conn.as_mut()
+        {
+            let req = vec![
+                quiche::h3::Header::new(b":method", b"GET"),
+                quiche::h3::Header::new(b":scheme", b"https"),
+                quiche::h3::Header::new(b":authority", b"localhost"),
+                quiche::h3::Header::new(b":path", b"/"),
+                quiche::h3::Header::new(b"user-agent", b"impulse-rotation-test"),
+            ];
+            h3.send_request(&mut conn, &req, true)
+                .map_err(|e| format!("send_request: {e:?}"))?;
+            requests_sent += 1;
+            in_flight = true;
+        }
+
         loop {
             match conn.send(&mut out) {
                 Ok((write, send_info)) => {
@@ -406,11 +424,10 @@ fn run_h3_client_multiple_requests(
         }
 
         if conn.is_closed() {
-            if requests_done > 0 {
-                return Ok((max_spare_dcids, requests_done));
-            }
             return Err(format!(
-                "connection closed early (sent={requests_sent}, done={requests_done}, spare={max_spare_dcids})"
+                "connection closed before all requests completed (sent={requests_sent}, done={requests_done}, spare={max_spare_dcids}, local_error={:?}, peer_error={:?})",
+                conn.local_error(),
+                conn.peer_error(),
             ));
         }
 
@@ -424,20 +441,6 @@ fn run_h3_client_multiple_requests(
         }
 
         if let Some(h3) = h3_conn.as_mut() {
-            if conn.is_established() && !in_flight && requests_sent < request_count {
-                let req = vec![
-                    quiche::h3::Header::new(b":method", b"GET"),
-                    quiche::h3::Header::new(b":scheme", b"https"),
-                    quiche::h3::Header::new(b":authority", b"localhost"),
-                    quiche::h3::Header::new(b":path", b"/"),
-                    quiche::h3::Header::new(b"user-agent", b"impulse-rotation-test"),
-                ];
-                h3.send_request(&mut conn, &req, true)
-                    .map_err(|e| format!("send_request: {e:?}"))?;
-                requests_sent += 1;
-                in_flight = true;
-            }
-
             loop {
                 match h3.poll(&mut conn) {
                     Ok((stream_id, quiche::h3::Event::Data)) => loop {
@@ -464,11 +467,10 @@ fn run_h3_client_multiple_requests(
         }
 
         if start.elapsed() > Duration::from_secs(20) {
-            if requests_done > 0 {
-                return Ok((max_spare_dcids, requests_done));
-            }
             return Err(format!(
-                "timeout waiting for responses (sent={requests_sent}, done={requests_done}, inflight={in_flight}, spare={max_spare_dcids})"
+                "timeout waiting for all responses (sent={requests_sent}, done={requests_done}, inflight={in_flight}, spare={max_spare_dcids}, local_error={:?}, peer_error={:?})",
+                conn.local_error(),
+                conn.peer_error(),
             ));
         }
     }

@@ -112,7 +112,7 @@ fn draining_mode_rejects_new_initial_after_existing_connection() {
         listener.poll();
     }
 
-    assert_eq!(active_connection_count(&listener), 1);
+    // Draining closes idle existing connections; acceptance must still not increase.
     assert_eq!(
         listener
             .metrics

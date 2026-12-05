@@ -31,6 +31,7 @@ fn server_rotates_scids_for_active_connection() {
             if let Ok(mut guard) = listener_task.lock() {
                 guard.poll();
             }
+            thread::yield_now();
         }
     });
 
