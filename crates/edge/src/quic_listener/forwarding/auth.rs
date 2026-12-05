@@ -22,14 +22,13 @@ use crate::runtime::connection::{
         ExternalAuthRequest, ExternalAuthResponseMetadata, ExternalAuthResult,
         ExternalAuthStateTransition, ExternalAuthTaskConfig, OidcAuthorizationCheck,
         oidc_audience_matches, oidc_authorization_check, oidc_discovery_target,
-        oidc_scope_satisfied, resolve_external_auth_state_transition,
-        validate_oidc_provider_metadata,
+        oidc_scope_satisfied, validate_oidc_provider_metadata,
     },
     outcome::{
         AdmissionOutcomeClass, BackendOutcomeTarget, RouteOutcomeTarget, observe_admission_outcome,
     },
-    request::PendingForward,
-    stream::{RejectionReason, RequestExecutionState, TerminalReason, TimeoutReason},
+    request::{AuthCompletion, PendingForward},
+    stream::{RejectionReason, TerminalReason, TimeoutReason},
 };
 
 const MAX_AUTH_BODY_BYTES: usize = 64 * 1024;
@@ -674,31 +673,15 @@ impl Http3Service {
     pub(super) fn complete_auth_result(
         stream_id: u64,
         req: &mut RequestEnvelope,
-        result: ExternalAuthResult,
+        (auth_started_at, auth_failed, transition): AuthCompletion,
         h3: &mut quiche::h3::Connection,
         quic: &mut quiche::Connection,
         exec_ctx: &ForwardingExecutionCtx<'_>,
         shared_ctx: &ForwardingSharedCtx<'_>,
     ) -> Result<bool, quiche::h3::Error> {
         let metrics = shared_ctx.metrics.as_ref();
-        let RequestExecutionState::AwaitingAuth(awaiting_auth) = &req.execution else {
-            Self::send_simple_response(
-                h3,
-                quic,
-                stream_id,
-                http::StatusCode::INTERNAL_SERVER_ERROR,
-                b"missing awaiting auth state\n",
-            )?;
-            return Ok(false);
-        };
-        let auth_started_at = awaiting_auth.auth_started_at;
-        let auth_failed = result.is_err();
-        let transition =
-            resolve_external_auth_state_transition(result, awaiting_auth.auth_disposition);
         match transition {
-            ExternalAuthStateTransition::Admitted {
-                request_header_mutations,
-            } => {
+            ExternalAuthStateTransition::Admitted { .. } => {
                 observe_external_auth_plugin_completion(
                     metrics,
                     if auth_failed {
@@ -709,43 +692,6 @@ impl Http3Service {
                     Some(auth_started_at),
                 );
                 metrics.policy_observations().inc_external_auth_allowed();
-                if let Err(state_err) =
-                    req.transition_awaiting_auth_to_dispatch_ready(request_header_mutations)
-                {
-                    let proxy_err = ProxyError::Transport(format!(
-                        "invalid request execution transition: {} from {:?}",
-                        state_err.attempted(),
-                        req.phase(),
-                    ));
-                    let _ = crate::runtime::connection::outcome::observe_proxy_error_outcome(
-                        metrics,
-                        RouteOutcomeTarget {
-                            route: req.upstream_name.as_deref().unwrap_or("unrouted"),
-                        },
-                        Some(BackendOutcomeTarget {
-                            upstream: req.upstream_name.as_deref().unwrap_or("unrouted"),
-                            backend_addr: req.backend_addr.as_deref(),
-                            backend_index: req.backend_index,
-                        }),
-                        req.start.elapsed(),
-                        Some(http::StatusCode::INTERNAL_SERVER_ERROR),
-                        &proxy_err,
-                        None,
-                    );
-                    error!("auth completion state transition failed: {:?}", state_err);
-                    Self::send_simple_response(
-                        h3,
-                        quic,
-                        stream_id,
-                        http::StatusCode::INTERNAL_SERVER_ERROR,
-                        b"internal server error\n",
-                    )?;
-                    req.transition_to_terminal_with_cleanup(
-                        TerminalReason::Rejected(RejectionReason::ValidationFailed),
-                        metrics,
-                    );
-                    return Ok(false);
-                }
                 Self::materialize_forward_after_auth(stream_id, req, h3, quic, exec_ctx, shared_ctx)
             }
             ExternalAuthStateTransition::RejectedAuthDenied { decision } => {

@@ -25,7 +25,10 @@ use crate::{
     Metrics, OverloadShedReason,
     edge_core::request_completion::RequestCompletion,
     runtime::connection::{
-        auth::{ExternalAuthResult, PendingHeaderMutation},
+        auth::{
+            ExternalAuthStateTransition, PendingHeaderMutation,
+            resolve_external_auth_state_transition,
+        },
         direct_response::{ChunkPoll, ResponseSource},
         outcome::{
             BackendRequestFinishInput, finalize_backend_request_cleanup,
@@ -53,6 +56,8 @@ pub(crate) type QuotaCompletion = (
     Instant,
     Result<Option<QuotaRejectedDecision>, impulse_errors::ProxyError>,
 );
+
+pub(crate) type AuthCompletion = (Instant, bool, ExternalAuthStateTransition);
 
 pub(crate) struct RequestEnvelope {
     pub(crate) request_id: impulse_contracts::RequestId,
@@ -546,14 +551,52 @@ impl RequestEnvelope {
         }
     }
 
-    pub(crate) fn poll_awaiting_auth_non_blocking(
-        &mut self,
-        now: Instant,
-    ) -> Option<ExternalAuthResult> {
-        match &mut self.execution {
-            RequestExecutionState::AwaitingAuth(state) => state.poll_non_blocking(now),
+    pub(crate) fn poll_awaiting_auth_and_resume(&mut self, now: Instant) -> Option<AuthCompletion> {
+        let (auth_started_at, auth_failed, transition) = match &mut self.execution {
+            RequestExecutionState::AwaitingAuth(state) => {
+                state.poll_non_blocking(now).map(|result| {
+                    let auth_failed = result.is_err();
+                    (
+                        state.auth_started_at,
+                        auth_failed,
+                        resolve_external_auth_state_transition(result, state.auth_disposition),
+                    )
+                })
+            }
             _ => None,
+        }?;
+
+        let Some(mut state) = self.take_awaiting_auth_state() else {
+            return None;
+        };
+        if let ExternalAuthStateTransition::Admitted {
+            request_header_mutations,
+        } = &transition
+        {
+            let pending = Arc::make_mut(&mut state.pending_forward);
+            let mut mutations = request_header_mutations.iter().cloned();
+            if let Some(first) = mutations.next() {
+                let mut existing = pending
+                    .auth_header_mutations
+                    .take()
+                    .unwrap_or_default()
+                    .into_vec();
+                crate::runtime::connection::auth::merge_auth_request_mutations(
+                    &mut existing,
+                    std::iter::once(first).chain(mutations),
+                );
+                pending.auth_header_mutations = Some(SmallVec::from_vec(existing));
+            }
         }
+        self.execution = RequestExecutionState::DispatchReady(DispatchReadyState {
+            context: state.context,
+            routing: state.routing,
+            request_mode: state.request_mode,
+            request_body: state.request_body,
+            request_body_runtime: state.request_body_runtime,
+            pending_forward: state.pending_forward,
+        });
+        Some((auth_started_at, auth_failed, transition))
     }
 
     #[cfg(feature = "quota")]
@@ -829,50 +872,6 @@ impl RequestEnvelope {
         if let RequestExecutionState::StreamingResponse(state) = &mut self.execution {
             state.response_body_pump_abort = abort;
         }
-    }
-
-    pub(crate) fn transition_awaiting_auth_to_dispatch_ready<I>(
-        &mut self,
-        mutations: I,
-    ) -> Result<(), RequestStateError>
-    where
-        I: IntoIterator<Item = PendingHeaderMutation>,
-    {
-        let state = match self.take_awaiting_auth_state() {
-            Some(state) => {
-                let mut state = state;
-                let mut mutations = mutations.into_iter();
-                if let Some(first) = mutations.next() {
-                    let pending = Arc::make_mut(&mut state.pending_forward);
-                    let mut existing = pending
-                        .auth_header_mutations
-                        .take()
-                        .unwrap_or_default()
-                        .into_vec();
-                    crate::runtime::connection::auth::merge_auth_request_mutations(
-                        &mut existing,
-                        std::iter::once(first).chain(mutations),
-                    );
-                    pending.auth_header_mutations = Some(SmallVec::from_vec(existing));
-                }
-                state
-            }
-            None => {
-                return Err(RequestStateError::InvalidTransition {
-                    from: self.phase(),
-                    attempted: "transition_awaiting_auth_to_dispatch_ready",
-                });
-            }
-        };
-        self.execution = RequestExecutionState::DispatchReady(DispatchReadyState {
-            context: state.context,
-            routing: state.routing,
-            request_mode: state.request_mode,
-            request_body: state.request_body,
-            request_body_runtime: state.request_body_runtime,
-            pending_forward: state.pending_forward,
-        });
-        Ok(())
     }
 
     #[cfg(feature = "quota")]

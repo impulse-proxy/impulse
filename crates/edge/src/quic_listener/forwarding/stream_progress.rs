@@ -346,7 +346,7 @@ impl Http3Service {
 
             let auth_ready = streams
                 .get_mut(&stream_id)
-                .and_then(|req| req.poll_awaiting_auth_non_blocking(now));
+                .and_then(|req| req.poll_awaiting_auth_and_resume(now));
 
             if let Some(auth_result) = auth_ready {
                 let keep_stream = if let Some(req) = streams.get_mut(&stream_id) {

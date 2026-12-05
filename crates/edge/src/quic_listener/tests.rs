@@ -1859,14 +1859,15 @@ fn deferred_auth_completion_resumes_dispatch_once() {
     let mut req = make_awaiting_auth_envelope(now, auth_rx, auth_task.abort_handle());
     runtime.block_on(auth_task).expect("auth task completed");
 
-    let Some(Ok(ExternalAuthDecision::Allow {
-        request_header_mutations,
-    })) = req.poll_awaiting_auth_non_blocking(now)
+    let Some((
+        completed_at,
+        false,
+        crate::runtime::connection::auth::ExternalAuthStateTransition::Admitted { .. },
+    )) = req.poll_awaiting_auth_and_resume(now)
     else {
         panic!("deferred auth result should allow the request");
     };
-    req.transition_awaiting_auth_to_dispatch_ready(request_header_mutations)
-        .expect("auth completion resumes dispatch");
+    assert_eq!(completed_at, now);
 
     let RequestExecutionState::DispatchReady(state) = &req.execution else {
         panic!("auth completion should leave the request ready to dispatch");
@@ -1881,7 +1882,7 @@ fn deferred_auth_completion_resumes_dispatch_once() {
         )
     );
     assert_eq!(auth_calls.load(Ordering::Relaxed), 1);
-    assert!(req.poll_awaiting_auth_non_blocking(now).is_none());
+    assert!(req.poll_awaiting_auth_and_resume(now).is_none());
 }
 
 #[cfg(feature = "quota")]
