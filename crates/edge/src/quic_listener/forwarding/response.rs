@@ -43,7 +43,10 @@ use crate::{
             ImmediateResponseStart, ResponseBodyPumpPlan, ResponseChunk, ResponseStartDecision,
             ResponseStartMetadata, ResponseStartObservation,
         },
-        stream::{BackendFailureReason, CompletionReason, ResponseEmissionState, TimeoutReason},
+        stream::{
+            BackendFailureReason, CompletionReason, ResponseEmissionState, TerminalReason,
+            TimeoutReason,
+        },
     },
 };
 
@@ -1440,7 +1443,10 @@ impl Http3Service {
                 let _ = req.complete_with(|| {
                     Self::observe_response_start_transition(req, &observation, shared_ctx)
                 });
-                req.transition_streaming_to_completed(CompletionReason::ImmediateResponse, metrics);
+                req.transition_to_terminal_with_cleanup(
+                    TerminalReason::Completed(CompletionReason::ImmediateResponse),
+                    metrics,
+                );
                 Ok(true)
             }
             ResponseStartDecision::StreamingPrebuilt {
@@ -1617,8 +1623,10 @@ impl Http3Service {
                     Some(ChunkPoll::Chunk(chunk)) => chunk,
                     Some(ChunkPoll::Empty) => break,
                     Some(ChunkPoll::Disconnected) => {
-                        req.transition_streaming_to_backend_failed(
-                            BackendFailureReason::ResponseStreamAborted,
+                        req.transition_to_terminal_with_cleanup(
+                            TerminalReason::BackendFailed(
+                                BackendFailureReason::ResponseStreamAborted,
+                            ),
                             metrics,
                         );
                         terminal = true;
@@ -1661,8 +1669,10 @@ impl Http3Service {
                             resilience
                                 .adaptive_admission
                                 .observe(req.start.elapsed(), true);
-                            req.transition_streaming_to_backend_failed(
-                                BackendFailureReason::ResponseWriteFailed,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::BackendFailed(
+                                    BackendFailureReason::ResponseWriteFailed,
+                                ),
                                 metrics,
                             );
                             terminal = true;
@@ -1709,8 +1719,10 @@ impl Http3Service {
                             resilience
                                 .adaptive_admission
                                 .observe(req.start.elapsed(), true);
-                            req.transition_streaming_to_backend_failed(
-                                BackendFailureReason::ResponseWriteFailed,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::BackendFailed(
+                                    BackendFailureReason::ResponseWriteFailed,
+                                ),
                                 metrics,
                             );
                             terminal = true;
@@ -1752,8 +1764,10 @@ impl Http3Service {
                             resilience
                                 .adaptive_admission
                                 .observe(req.start.elapsed(), true);
-                            req.transition_streaming_to_backend_failed(
-                                BackendFailureReason::ResponseWriteFailed,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::BackendFailed(
+                                    BackendFailureReason::ResponseWriteFailed,
+                                ),
                                 metrics,
                             );
                             terminal = true;
@@ -1766,8 +1780,8 @@ impl Http3Service {
                     {
                         Ok(_) => {
                             req.set_response_emission_state(ResponseEmissionState::EndPending);
-                            req.transition_streaming_to_completed(
-                                CompletionReason::ResponseStreamFinished,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::Completed(CompletionReason::ResponseStreamFinished),
                                 metrics,
                             );
                             terminal = true;
@@ -1795,8 +1809,10 @@ impl Http3Service {
                             resilience
                                 .adaptive_admission
                                 .observe(req.start.elapsed(), true);
-                            req.transition_streaming_to_backend_failed(
-                                BackendFailureReason::ResponseWriteFailed,
+                            req.transition_to_terminal_with_cleanup(
+                                TerminalReason::BackendFailed(
+                                    BackendFailureReason::ResponseWriteFailed,
+                                ),
                                 metrics,
                             );
                             terminal = true;
@@ -1967,8 +1983,8 @@ impl Http3Service {
                             }
                         }
                     }
-                    req.transition_streaming_to_backend_failed(
-                        BackendFailureReason::ResponseStreamAborted,
+                    req.transition_to_terminal_with_cleanup(
+                        TerminalReason::BackendFailed(BackendFailureReason::ResponseStreamAborted),
                         metrics,
                     );
                     terminal = true;
@@ -2003,7 +2019,10 @@ impl Http3Service {
                     resilience
                         .adaptive_admission
                         .observe(req.start.elapsed(), true);
-                    req.transition_streaming_to_timed_out(reason, metrics);
+                    req.transition_to_terminal_with_cleanup(
+                        TerminalReason::TimedOut(reason),
+                        metrics,
+                    );
                     terminal = true;
                     break;
                 }

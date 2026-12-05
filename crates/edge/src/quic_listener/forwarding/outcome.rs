@@ -2,16 +2,8 @@ use super::{orchestration_service::ForwardingOrchestrationService, *};
 use crate::runtime::connection::{
     outcome::{BackendOutcomeTarget, RouteOutcomeTarget, observe_route_decision},
     request::RequestEnvelope,
-    stream::{BackendFailureReason, RejectionReason, StreamPhase, TerminalReason},
+    stream::{BackendFailureReason, RejectionReason},
 };
-
-pub(in crate::quic_listener) fn terminalize_stream(
-    req: &mut RequestEnvelope,
-    reason: TerminalReason,
-    metrics: &Metrics,
-) -> StreamPhase {
-    ForwardingOrchestrationService::terminalize(req, reason, metrics)
-}
 
 pub(in crate::quic_listener) fn backend_failure_reason_for_proxy_error(
     err: &ProxyError,

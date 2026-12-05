@@ -180,8 +180,7 @@ impl Http3Service {
                             http::StatusCode::INTERNAL_SERVER_ERROR,
                             b"internal server error\n",
                         )?;
-                        terminalize_stream(
-                            req,
+                        req.transition_to_terminal_with_cleanup(
                             TerminalReason::Rejected(RejectionReason::ValidationFailed),
                             shared_ctx.metrics.as_ref(),
                         );
@@ -237,8 +236,7 @@ impl Http3Service {
                 http::StatusCode::INTERNAL_SERVER_ERROR,
                 b"missing deferred forward snapshot\n",
             )?;
-            terminalize_stream(
-                req,
+            req.transition_to_terminal_with_cleanup(
                 TerminalReason::Rejected(RejectionReason::ValidationFailed),
                 metrics,
             );
@@ -261,8 +259,7 @@ impl Http3Service {
                 http::StatusCode::INTERNAL_SERVER_ERROR,
                 b"missing upstream route\n",
             )?;
-            terminalize_stream(
-                req,
+            req.transition_to_terminal_with_cleanup(
                 TerminalReason::Rejected(RejectionReason::ValidationFailed),
                 metrics,
             );
@@ -334,8 +331,7 @@ impl Http3Service {
                     stream_id,
                     &decision.as_response(),
                 )?;
-                terminalize_stream(
-                    req,
+                req.transition_to_terminal_with_cleanup(
                     TerminalReason::Rejected(RejectionReason::QuotaDenied),
                     metrics,
                 );
@@ -370,8 +366,7 @@ impl Http3Service {
                     http::StatusCode::INTERNAL_SERVER_ERROR,
                     b"internal server error\n",
                 )?;
-                terminalize_stream(
-                    req,
+                req.transition_to_terminal_with_cleanup(
                     TerminalReason::Rejected(RejectionReason::ValidationFailed),
                     metrics,
                 );
@@ -451,8 +446,7 @@ impl Http3Service {
                 req.set_terminal_overload_reason(Some(
                     crate::quic_listener::admission::overload_metrics_reason(decision.reason),
                 ));
-                terminalize_stream(
-                    req,
+                req.transition_to_terminal_with_cleanup(
                     TerminalReason::Rejected(RejectionReason::Overloaded),
                     metrics,
                 );
@@ -499,8 +493,7 @@ impl Http3Service {
                         crate::quic_listener::admission::overload_metrics_reason(reason),
                     ));
                 }
-                terminalize_stream(
-                    req,
+                req.transition_to_terminal_with_cleanup(
                     TerminalReason::Rejected(rejection_reason_for_status(decision.status)),
                     metrics,
                 );
@@ -541,8 +534,7 @@ impl Http3Service {
                 http::StatusCode::INTERNAL_SERVER_ERROR,
                 b"internal server error\n",
             )?;
-            terminalize_stream(
-                req,
+            req.transition_to_terminal_with_cleanup(
                 TerminalReason::Rejected(RejectionReason::ValidationFailed),
                 metrics,
             );
@@ -577,8 +569,7 @@ impl Http3Service {
                 http::StatusCode::NOT_IMPLEMENTED,
                 b"request trailers require an HTTP/2 upstream\n",
             )?;
-            terminalize_stream(
-                req,
+            req.transition_to_terminal_with_cleanup(
                 TerminalReason::Rejected(RejectionReason::ValidationFailed),
                 metrics,
             );
@@ -637,8 +628,7 @@ impl Http3Service {
                     resilience
                         .adaptive_admission
                         .observe(req.start.elapsed(), true);
-                    terminalize_stream(
-                        req,
+                    req.transition_to_terminal_with_cleanup(
                         TerminalReason::Rejected(RejectionReason::ValidationFailed),
                         metrics,
                     );
@@ -684,8 +674,7 @@ impl Http3Service {
                 resilience
                     .adaptive_admission
                     .observe(req.start.elapsed(), true);
-                terminalize_stream(
-                    req,
+                req.transition_to_terminal_with_cleanup(
                     TerminalReason::BackendFailed(BackendFailureReason::DispatchSpawnFailed),
                     metrics,
                 );
@@ -724,8 +713,7 @@ impl Http3Service {
                 http::StatusCode::INTERNAL_SERVER_ERROR,
                 b"internal server error\n",
             )?;
-            terminalize_stream(
-                req,
+            req.transition_to_terminal_with_cleanup(
                 TerminalReason::Rejected(RejectionReason::ValidationFailed),
                 metrics,
             );
@@ -969,8 +957,7 @@ impl Http3Service {
                             if let Some(req) = connection.streams.get_mut(&stream_id)
                                 && !req.execution.is_terminal()
                             {
-                                terminalize_stream(
-                                    req,
+                                req.transition_to_terminal_with_cleanup(
                                     TerminalReason::Cancelled(CancellationReason::OperatorAbort),
                                     metrics,
                                 );
@@ -1117,8 +1104,7 @@ impl Http3Service {
                                     b"request body not allowed for this request\n",
                                 )?;
                                 if let Some(req) = connection.streams.get_mut(&stream_id) {
-                                    terminalize_stream(
-                                        req,
+                                    req.transition_to_terminal_with_cleanup(
                                         TerminalReason::Rejected(
                                             RejectionReason::RequestBodyNotAllowed,
                                         ),
@@ -1151,8 +1137,7 @@ impl Http3Service {
                                     REQUEST_BODY_TOO_LARGE_BODY,
                                 )?;
                                 if let Some(req) = connection.streams.get_mut(&stream_id) {
-                                    terminalize_stream(
-                                        req,
+                                    req.transition_to_terminal_with_cleanup(
                                         TerminalReason::Rejected(
                                             RejectionReason::RequestBodyTooLarge,
                                         ),
@@ -1205,8 +1190,7 @@ impl Http3Service {
                                     req.set_terminal_overload_reason(Some(
                                         OverloadShedReason::RequestBufferCap,
                                     ));
-                                    terminalize_stream(
-                                        req,
+                                    req.transition_to_terminal_with_cleanup(
                                         TerminalReason::Rejected(RejectionReason::Overloaded),
                                         metrics,
                                     );
@@ -1251,8 +1235,7 @@ impl Http3Service {
                                     .observe(req.start.elapsed(), true);
                             }
                             if let Some(req) = connection.streams.get_mut(&stream_id) {
-                                terminalize_stream(
-                                    req,
+                                req.transition_to_terminal_with_cleanup(
                                     TerminalReason::Rejected(RejectionReason::ValidationFailed),
                                     metrics,
                                 );
@@ -1277,8 +1260,7 @@ impl Http3Service {
                 }
                 Ok((stream_id, quiche::h3::Event::Reset(error_code))) => {
                     if let Some(req) = connection.streams.get_mut(&stream_id) {
-                        let phase = terminalize_stream(
-                            req,
+                        let phase = req.transition_to_terminal_with_cleanup(
                             TerminalReason::Cancelled(CancellationReason::ClientReset),
                             metrics,
                         );

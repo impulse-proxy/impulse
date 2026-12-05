@@ -9,7 +9,7 @@ use crate::{
         outcome::{BackendOutcomeTarget, RouteOutcomeTarget},
         request::RequestEnvelope,
         response::ForwardingPolicyTelemetry,
-        stream::{BackendFailureReason, RejectionReason, StreamPhase, TerminalReason},
+        stream::{BackendFailureReason, RejectionReason},
     },
 };
 
@@ -30,14 +30,6 @@ impl fmt::Display for OptionalRequestId {
 }
 
 impl ForwardingOrchestrationService {
-    pub(super) fn terminalize(
-        request: &mut RequestEnvelope,
-        reason: TerminalReason,
-        metrics: &Metrics,
-    ) -> StreamPhase {
-        request.transition_to_terminal_with_cleanup(reason, metrics)
-    }
-
     pub(super) fn backend_failure_reason(error: &ProxyError) -> BackendFailureReason {
         match error {
             ProxyError::Timeout => BackendFailureReason::UpstreamTimeout,

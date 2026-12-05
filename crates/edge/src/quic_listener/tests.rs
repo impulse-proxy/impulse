@@ -31,7 +31,6 @@ use crate::{
         BodyLimitKind, ResponseBodyGuardrailConfig, ResponseBodyGuardrailDecision,
         ResponseBodyGuardrailInput, checked_response_body_guardrails,
     },
-    quic_listener::forwarding::terminalize_stream,
     runtime::connection::{
         request::{PendingForward, RequestEnvelope},
         stream::{
@@ -1782,8 +1781,7 @@ fn abort_stream_receiving_request_releases_permits() {
         },
     );
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
@@ -1818,8 +1816,7 @@ fn abort_stream_waiting_for_auth_clears_async_auth_state() {
     let auth_task = runtime.spawn(async {});
     let mut req = make_awaiting_auth_envelope(Instant::now(), auth_rx, auth_task.abort_handle());
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
@@ -1916,8 +1913,7 @@ fn abort_stream_waiting_for_quota_cancels_task_and_releases_capacity() {
     )
     .expect("dispatch ready to awaiting quota");
 
-    terminalize_stream(
-        &mut req,
+    req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
@@ -2013,8 +2009,7 @@ fn awaiting_quota_deadline_is_reported_as_quota_timeout() {
         Some((_, Err(impulse_errors::ProxyError::Timeout)))
     ));
     assert_eq!(req.total_request_timeout_reason(), TimeoutReason::Quota);
-    terminalize_stream(
-        &mut req,
+    req.transition_to_terminal_with_cleanup(
         TerminalReason::TimedOut(TimeoutReason::Quota),
         &crate::Metrics::default(),
     );
@@ -2039,8 +2034,7 @@ fn abort_stream_awaiting_upstream_cancels_oneshot() {
     req.transition_admitted_to_awaiting_upstream(None, result_rx)
         .expect("admitted to awaiting upstream");
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
@@ -2079,8 +2073,7 @@ fn abort_stream_sending_response_closes_chunk_channel() {
         crate::runtime::connection::response::ResponseChunk::End,
     ));
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ClientReset),
         &metrics,
     );
@@ -2135,8 +2128,7 @@ fn abort_stream_upstream_error_releases_all_resources() {
         crate::runtime::connection::response::ResponseChunk::End,
     ));
 
-    let phase = terminalize_stream(
-        &mut req,
+    let phase = req.transition_to_terminal_with_cleanup(
         TerminalReason::BackendFailed(BackendFailureReason::UpstreamTransport),
         &metrics,
     );
@@ -2185,13 +2177,11 @@ fn abort_stream_is_idempotent() {
         },
     );
 
-    terminalize_stream(
-        &mut req,
+    req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ConnectionClosed),
         &metrics,
     );
-    terminalize_stream(
-        &mut req,
+    req.transition_to_terminal_with_cleanup(
         TerminalReason::Cancelled(CancellationReason::ConnectionClosed),
         &metrics,
     ); // second call must be a no-op

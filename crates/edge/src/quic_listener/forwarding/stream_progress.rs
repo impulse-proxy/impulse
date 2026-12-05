@@ -259,8 +259,7 @@ impl Http3Service {
                         .adaptive_admission
                         .observe(req.start.elapsed(), true);
                     if let Some(req) = streams.get_mut(&stream_id) {
-                        terminalize_stream(
-                            req,
+                        req.transition_to_terminal_with_cleanup(
                             TerminalReason::TimedOut(TimeoutReason::RequestBodyTotal),
                             metrics,
                         );
@@ -304,8 +303,7 @@ impl Http3Service {
                         .adaptive_admission
                         .observe(req.start.elapsed(), true);
                     if let Some(req) = streams.get_mut(&stream_id) {
-                        terminalize_stream(
-                            req,
+                        req.transition_to_terminal_with_cleanup(
                             TerminalReason::TimedOut(TimeoutReason::RequestBodyIdle),
                             metrics,
                         );
@@ -335,11 +333,8 @@ impl Http3Service {
                     .adaptive_admission
                     .observe(req.start.elapsed(), true);
                 if let Some(req) = streams.get_mut(&stream_id) {
-                    terminalize_stream(
-                        req,
-                        TerminalReason::TimedOut(req.total_request_timeout_reason()),
-                        metrics,
-                    );
+                    let reason = TerminalReason::TimedOut(req.total_request_timeout_reason());
+                    req.transition_to_terminal_with_cleanup(reason, metrics);
                 }
                 streams.remove(&stream_id);
                 continue;
@@ -371,8 +366,7 @@ impl Http3Service {
                     if let Some(req) = streams.get_mut(&stream_id)
                         && !req.execution.is_terminal()
                     {
-                        terminalize_stream(
-                            req,
+                        req.transition_to_terminal_with_cleanup(
                             TerminalReason::Cancelled(CancellationReason::OperatorAbort),
                             metrics,
                         );
@@ -406,8 +400,7 @@ impl Http3Service {
                     if let Some(req) = streams.get_mut(&stream_id)
                         && !req.execution.is_terminal()
                     {
-                        terminalize_stream(
-                            req,
+                        req.transition_to_terminal_with_cleanup(
                             TerminalReason::Cancelled(CancellationReason::OperatorAbort),
                             metrics,
                         );
@@ -504,8 +497,7 @@ impl Http3Service {
                             if let Some(req) = streams.get_mut(&stream_id)
                                 && !req.execution.is_terminal()
                             {
-                                terminalize_stream(
-                                    req,
+                                req.transition_to_terminal_with_cleanup(
                                     TerminalReason::Completed(CompletionReason::ImmediateResponse),
                                     metrics,
                                 );
@@ -543,7 +535,7 @@ impl Http3Service {
                                 .observe(req.start.elapsed(), true);
                         }
                         if let Some(req) = streams.get_mut(&stream_id) {
-                            terminalize_stream(req, terminal_reason, metrics);
+                            req.transition_to_terminal_with_cleanup(terminal_reason, metrics);
                         }
                         streams.remove(&stream_id);
                         continue;
@@ -561,8 +553,7 @@ impl Http3Service {
                 if let Some(req) = streams.get_mut(&stream_id)
                     && !req.execution.is_terminal()
                 {
-                    terminalize_stream(
-                        req,
+                    req.transition_to_terminal_with_cleanup(
                         TerminalReason::Cancelled(CancellationReason::OperatorAbort),
                         metrics,
                     );

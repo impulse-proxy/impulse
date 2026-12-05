@@ -673,8 +673,7 @@ impl Http3Service {
 
     fn release_connection_streams(connection: &mut QuicConnection, metrics: &Metrics) {
         for req in connection.streams.values_mut() {
-            forwarding::terminalize_stream(
-                req,
+            req.transition_to_terminal_with_cleanup(
                 TerminalReason::Cancelled(CancellationReason::ConnectionClosed),
                 metrics,
             );

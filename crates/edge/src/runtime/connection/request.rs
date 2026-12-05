@@ -20,7 +20,7 @@ use tokio::{
 use tracing::Span;
 
 #[cfg(test)]
-use crate::runtime::connection::stream::StreamAdmissionState;
+use crate::runtime::connection::stream::{BackendFailureReason, StreamAdmissionState};
 use crate::{
     Metrics, OverloadShedReason,
     edge_core::request_completion::RequestCompletion,
@@ -34,11 +34,11 @@ use crate::{
         response::{ResponseChunk, UpstreamResult},
         stream::{
             AdmissionPermits, AdmittedState, AwaitingAuthState, AwaitingUpstreamState,
-            BackendAccountingState, BackendDispatchState, BackendFailureReason, CancellationReason,
-            CancelledState, CompletionReason, DispatchReadyState, RequestBodyRuntime,
-            RequestBodyState, RequestContext, RequestExecutionState, RequestMode,
-            RequestTracingState, ResponseEmissionState, ResponseStreamingState, StreamPhase,
-            TerminalReason, TerminalSnapshot, TerminalState, TimeoutReason, TunnelMode,
+            BackendAccountingState, BackendDispatchState, CancellationReason, CancelledState,
+            DispatchReadyState, RequestBodyRuntime, RequestBodyState, RequestContext,
+            RequestExecutionState, RequestMode, RequestTracingState, ResponseEmissionState,
+            ResponseStreamingState, StreamPhase, TerminalReason, TerminalSnapshot, TerminalState,
+            TimeoutReason, TunnelMode,
         },
     },
 };
@@ -685,18 +685,20 @@ impl RequestEnvelope {
         )
     }
 
+    fn take_execution_for_transition(&mut self) -> RequestExecutionState {
+        let placeholder =
+            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
+                _reason: CancellationReason::OperatorAbort,
+                snapshot: self.terminal_snapshot(),
+            }));
+        std::mem::replace(&mut self.execution, placeholder)
+    }
+
     pub(crate) fn transition_to_admitted(
         &mut self,
         permits: AdmissionPermits,
     ) -> Result<(), RequestStateError> {
-        let snapshot = self.terminal_snapshot();
-        let state = match std::mem::replace(
-            &mut self.execution,
-            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                _reason: CancellationReason::OperatorAbort,
-                snapshot,
-            })),
-        ) {
+        let state = match self.take_execution_for_transition() {
             RequestExecutionState::DispatchReady(state) => state,
             other => {
                 self.execution = other;
@@ -723,14 +725,7 @@ impl RequestEnvelope {
         body_tx: Option<mpsc::Sender<Bytes>>,
         upstream_result_rx: oneshot::Receiver<UpstreamResult>,
     ) -> Result<(), RequestStateError> {
-        let snapshot = self.terminal_snapshot();
-        let admitted = match std::mem::replace(
-            &mut self.execution,
-            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                _reason: CancellationReason::OperatorAbort,
-                snapshot,
-            })),
-        ) {
+        let admitted = match self.take_execution_for_transition() {
             RequestExecutionState::Admitted(state) => state,
             other => {
                 self.execution = other;
@@ -786,14 +781,7 @@ impl RequestEnvelope {
         response_source: impl Into<ResponseSource>,
         emission: ResponseEmissionState,
     ) -> Result<(), RequestStateError> {
-        let snapshot = self.terminal_snapshot();
-        match std::mem::replace(
-            &mut self.execution,
-            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                _reason: CancellationReason::OperatorAbort,
-                snapshot,
-            })),
-        ) {
+        match self.take_execution_for_transition() {
             RequestExecutionState::AwaitingUpstream(state) => {
                 self.execution = RequestExecutionState::StreamingResponse(ResponseStreamingState {
                     routing: state.routing,
@@ -816,30 +804,6 @@ impl RequestEnvelope {
                 })
             }
         }
-    }
-
-    pub(crate) fn transition_streaming_to_completed(
-        &mut self,
-        reason: CompletionReason,
-        metrics: &Metrics,
-    ) {
-        self.transition_to_terminal_with_cleanup(TerminalReason::Completed(reason), metrics);
-    }
-
-    pub(crate) fn transition_streaming_to_backend_failed(
-        &mut self,
-        reason: BackendFailureReason,
-        metrics: &Metrics,
-    ) {
-        self.transition_to_terminal_with_cleanup(TerminalReason::BackendFailed(reason), metrics);
-    }
-
-    pub(crate) fn transition_streaming_to_timed_out(
-        &mut self,
-        reason: TimeoutReason,
-        metrics: &Metrics,
-    ) {
-        self.transition_to_terminal_with_cleanup(TerminalReason::TimedOut(reason), metrics);
     }
 
     pub(crate) fn set_response_body_pump_abort(&mut self, abort: Option<AbortHandle>) {
@@ -900,12 +864,7 @@ impl RequestEnvelope {
         quota_started_at: Instant,
         quota_deadline: Instant,
     ) -> Result<(), RequestStateError> {
-        let placeholder =
-            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                _reason: CancellationReason::OperatorAbort,
-                snapshot: self.terminal_snapshot(),
-            }));
-        let state = match std::mem::replace(&mut self.execution, placeholder) {
+        let state = match self.take_execution_for_transition() {
             RequestExecutionState::DispatchReady(state) => state,
             other => {
                 quota_abort.abort();
@@ -957,12 +916,7 @@ impl RequestEnvelope {
 
     #[cfg(feature = "quota")]
     fn take_awaiting_quota_state(&mut self) -> Option<AwaitingQuotaState> {
-        let placeholder =
-            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                _reason: CancellationReason::OperatorAbort,
-                snapshot: self.terminal_snapshot(),
-            }));
-        match std::mem::replace(&mut self.execution, placeholder) {
+        match self.take_execution_for_transition() {
             RequestExecutionState::AwaitingQuota(state) => {
                 state.quota_abort.abort();
                 Some(state)
@@ -974,13 +928,8 @@ impl RequestEnvelope {
         }
     }
 
-    pub(crate) fn take_awaiting_auth_state(&mut self) -> Option<AwaitingAuthState> {
-        let placeholder =
-            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                _reason: CancellationReason::OperatorAbort,
-                snapshot: self.terminal_snapshot(),
-            }));
-        match std::mem::replace(&mut self.execution, placeholder) {
+    fn take_awaiting_auth_state(&mut self) -> Option<AwaitingAuthState> {
+        match self.take_execution_for_transition() {
             RequestExecutionState::AwaitingAuth(state) => {
                 state.auth_abort.abort();
                 Some(state)
@@ -1014,12 +963,10 @@ impl RequestEnvelope {
             .map(|status| status.as_u16())
             .or(Some(503));
 
-        let placeholder =
-            RequestExecutionState::Terminal(TerminalState::Cancelled(CancelledState {
-                _reason: CancellationReason::OperatorAbort,
-                snapshot: snapshot.clone(),
-            }));
-        let prior_execution = std::mem::replace(&mut self.execution, placeholder);
+        let prior_execution = std::mem::replace(
+            &mut self.execution,
+            RequestExecutionState::Terminal(terminal_state),
+        );
 
         if let RequestExecutionState::AwaitingAuth(state) = &prior_execution {
             state.auth_abort.abort();
@@ -1053,7 +1000,6 @@ impl RequestEnvelope {
         }
 
         drop(prior_execution);
-        self.execution = RequestExecutionState::Terminal(terminal_state);
         prior_phase
     }
 

@@ -23,9 +23,7 @@ pub(in crate::quic_listener) use self::resolve::{
 #[cfg(test)]
 pub(in crate::quic_listener) use self::response::RESPONSE_WRITE_COALESCE_BYTES;
 pub(in crate::quic_listener) use self::{
-    outcome::{
-        backend_failure_reason_for_proxy_error, rejection_reason_for_status, terminalize_stream,
-    },
+    outcome::{backend_failure_reason_for_proxy_error, rejection_reason_for_status},
     prepare::RequestFinalizationConfig,
 };
 pub(crate) use self::{
