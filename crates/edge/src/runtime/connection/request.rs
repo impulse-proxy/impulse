@@ -566,9 +566,7 @@ impl RequestEnvelope {
             _ => None,
         }?;
 
-        let Some(mut state) = self.take_awaiting_auth_state() else {
-            return None;
-        };
+        let mut state = self.take_awaiting_auth_state()?;
         if let ExternalAuthStateTransition::Admitted {
             request_header_mutations,
         } = &transition

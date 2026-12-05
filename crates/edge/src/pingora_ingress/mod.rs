@@ -1240,12 +1240,12 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 });
             match decision {
                 PluginRequestExecutionOutcome::Admitted { mutations, .. } => {
-                    if let Some(mutations) = mutations {
-                        if !mutations.is_empty() {
-                            plugin_mutations
-                                .get_or_insert_with(SmallVec::new)
-                                .extend(mutations);
-                        }
+                    if let Some(mutations) = mutations
+                        && !mutations.is_empty()
+                    {
+                        plugin_mutations
+                            .get_or_insert_with(SmallVec::new)
+                            .extend(mutations);
                     }
                     PluginTerminalObservation::record_external_auth_admitted(&shared.metrics);
                 }
