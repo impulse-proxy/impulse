@@ -542,7 +542,6 @@ impl Http3Service {
         }
 
         let mut send_buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
-        let mut to_remove = Vec::new();
         let shared_ctx = ForwardingSharedCtx {
             metrics: Arc::clone(&self.metrics),
             pinned_generation: self.runtime_state.pinned_generation(),
@@ -591,15 +590,17 @@ impl Http3Service {
             listen_port: self.config.listen.listen.port,
         };
 
-        self.connection_registry.for_each_mut(|scid, connection| {
+        let socket = &self.socket;
+        let metrics = Arc::clone(&self.metrics);
+        let closed_connections = self.connection_registry.sweep(|connection| {
             let timeout = match connection.quic.timeout() {
                 Some(timeout) => timeout,
                 None => {
                     if connection.quic.is_closed() {
-                        Self::release_connection_streams(connection, &self.metrics);
-                        to_remove.push(scid.clone());
+                        Self::release_connection_streams(connection, &metrics);
+                        return true;
                     }
-                    return;
+                    return false;
                 }
             };
 
@@ -609,18 +610,17 @@ impl Http3Service {
                 // resets it.  Resetting on timeout would prevent quiche
                 // from receiving on_timeout() again during the drain
                 // period, causing draining connections to linger.
-                Self::flush_send(&self.socket, &mut send_buf, connection);
+                Self::flush_send(socket, &mut send_buf, connection);
             }
 
             if connection.quic.is_closed() {
-                Self::release_connection_streams(connection, &self.metrics);
-                to_remove.push(scid.clone());
-                return;
+                Self::release_connection_streams(connection, &metrics);
+                return true;
             }
 
             // Advance in-flight streams independent of inbound packets.
             Self::advance_connection_streams(
-                &self.socket,
+                socket,
                 connection,
                 &mut send_buf,
                 &shared_ctx,
@@ -628,9 +628,9 @@ impl Http3Service {
                 &progress_config,
                 "timeout path",
             );
+            false
         });
 
-        let closed_connections = self.connection_registry.sweep_closed(to_remove);
         self.metrics
             .ingress_observations()
             .add_downstream_connections_closed(closed_connections);

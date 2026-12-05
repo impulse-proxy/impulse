@@ -35,15 +35,6 @@ impl ConnectionRegistry {
         self.connections.is_empty()
     }
 
-    pub(crate) fn for_each_mut(
-        &mut self,
-        mut operation: impl FnMut(&Arc<[u8]>, &mut QuicConnection),
-    ) {
-        for (primary_scid, connection) in &mut self.connections {
-            operation(primary_scid, connection);
-        }
-    }
-
     pub(crate) fn for_each_connection_mut(
         &mut self,
         mut operation: impl FnMut(&mut QuicConnection),
@@ -258,7 +249,17 @@ impl ConnectionRegistry {
         count
     }
 
-    pub(crate) fn sweep_closed(&mut self, to_remove: Vec<Arc<[u8]>>) -> usize {
+    pub(crate) fn sweep(
+        &mut self,
+        mut should_remove: impl FnMut(&mut QuicConnection) -> bool,
+    ) -> usize {
+        let mut to_remove = Vec::new();
+        for (primary_scid, connection) in &mut self.connections {
+            if should_remove(connection) {
+                to_remove.push(Arc::clone(primary_scid));
+            }
+        }
+
         let mut removed = 0;
         for primary_scid in to_remove {
             if let Some(connection) = self.connections.remove(&primary_scid) {
