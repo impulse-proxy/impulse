@@ -81,9 +81,6 @@ Impulse gives teams one runtime to receive traffic, make explicit decisions, pro
 
 Impulse is a strong fit for:
 
-- fintech and payment infrastructure
-- banking and wallet APIs
-- trading and market-data edges
 - B2B API platforms with strict traffic contracts
 - internal platform teams that want modern ingress with stronger operational clarity
 
