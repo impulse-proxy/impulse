@@ -1,75 +1,20 @@
-## Contributing to Impulse
+# Community Contributions
 
-Impulse is an HTTP/3 edge proxy in Rust. It terminates QUIC at the
-edge and forwards to HTTP/2 backends.
+We welcome community contributions through GitHub issues. At this time, we are
+not accepting external pull requests.
 
-### Setup
+## Bug Reports
 
-Requirements: Rust 1.85+, cmake, pkg-config
+Before opening an issue, search existing issues for the same problem. Include:
 
-```sh
-git clone https://github.com/Supernova-Labs-Org/impulse.git
-cd impulse
-cargo build
-cargo test
-```
+- The Impulse version or commit and your operating system.
+- The protocol in use (HTTP/1.1, HTTP/2, or HTTP/3).
+- A minimal configuration with secrets and private values removed.
+- Steps to reproduce, the behavior you expected, and what happened instead.
+- Relevant logs or error messages.
 
-Before touching anything:
+## Feature Requests
 
-```sh
-cargo fmt --check
-cargo clippy --workspace -- -D warnings
-cargo test --workspace
-```
-
-### Code Layout
-
-```text
-    impulse/            entry point and initialization
-    crates/config/     YAML parsing and validation
-    crates/edge/       QUIC/HTTP3 listener, TLS handshake
-    crates/bridge/     HTTP/3 to HTTP/2 header and stream conversion
-    crates/transport/  HTTP/2 client, connection pool
-    crates/lb/         load balancing algorithms (random, round-robin, consistent-hash, least-connections, latency-aware, sticky-cid)
-    crates/utils/      logging, TLS helpers
-    crates/errors/     shared error types
-```
-
-### Submitting Patches
-
-Branch off master. One thing per branch. Keep commits atomic.
-
-```sh
-Commit format (conventional commits):
-
-    feat: per-upstream load balancing
-    fix: route matching with empty path prefix
-    docs: update TLS configuration reference
-    refactor: simplify connection state machine
-```
-
-Do not force-push after a review has started.
-
-### Testing
-
-Unit tests go in the same file as the code. Integration tests go under
-crates/<name>/tests/.
-
-All tests must pass:
-
-    cargo test --workspace
-
-### Coding Style
-
-Clippy catches the obvious mistakes.
-
-```sh
-cargo clippy
-```
-
-Use Result for fallible operations. Name things clearly. No abbreviations
-in public APIs.
-
-## Questions
-
-Open an issue on GitHub.
+Describe the problem you want to solve, the expected behavior, and any relevant
+configuration or operational requirements. For proposed code changes, open an
+issue to discuss the approach; please do not submit a pull request.
