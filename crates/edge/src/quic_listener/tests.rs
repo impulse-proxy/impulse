@@ -1530,18 +1530,6 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use crate::resilience::route_queue::RouteQueueLimiter;
 
-fn make_envelope(phase: StreamPhase) -> RequestEnvelope {
-    let start = Instant::now();
-    match phase {
-        StreamPhase::ReceivingRequest => make_dispatch_ready_envelope(start, "GET", false),
-        StreamPhase::AwaitingUpstream => make_awaiting_upstream_envelope(start, "GET", false),
-        StreamPhase::SendingResponse => make_streaming_envelope(start, StatusCode::OK, None),
-        StreamPhase::Completed | StreamPhase::Terminal => {
-            panic!("make_envelope is only defined for active execution phases")
-        }
-    }
-}
-
 fn make_request_context(start: Instant, method: &str) -> RequestContext {
     RequestContext {
         request_id: REQUEST_ID_COUNTER.fetch_add(1, Ordering::Relaxed),
