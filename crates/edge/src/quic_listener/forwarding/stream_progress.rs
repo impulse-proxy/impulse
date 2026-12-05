@@ -363,14 +363,6 @@ impl Http3Service {
                     false
                 };
                 if !keep_stream {
-                    if let Some(req) = streams.get_mut(&stream_id)
-                        && !req.execution.is_terminal()
-                    {
-                        req.transition_to_terminal_with_cleanup(
-                            TerminalReason::Cancelled(CancellationReason::OperatorAbort),
-                            metrics,
-                        );
-                    }
                     streams.remove(&stream_id);
                     continue;
                 }
@@ -397,14 +389,6 @@ impl Http3Service {
                     false
                 };
                 if !keep_stream {
-                    if let Some(req) = streams.get_mut(&stream_id)
-                        && !req.execution.is_terminal()
-                    {
-                        req.transition_to_terminal_with_cleanup(
-                            TerminalReason::Cancelled(CancellationReason::OperatorAbort),
-                            metrics,
-                        );
-                    }
                     streams.remove(&stream_id);
                     continue;
                 }
