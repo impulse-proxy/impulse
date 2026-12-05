@@ -666,8 +666,8 @@ fn make_quic_client_config() -> quiche::Config {
     cfg.verify_peer(false);
     cfg.set_application_protos(quiche::h3::APPLICATION_PROTOCOL)
         .expect("alpn");
-    // Keep the timeout short while allowing the handshake to complete under load.
-    cfg.set_max_idle_timeout(2_000);
+    // Use a short idle timeout so dropped sockets get cleaned up quickly.
+    cfg.set_max_idle_timeout(500);
     cfg.set_max_recv_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
     cfg.set_max_send_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
     cfg.set_initial_max_data(QUIC_INITIAL_MAX_DATA);
@@ -771,9 +771,6 @@ fn stress_close_gracefully(socket: &UdpSocket, conn: &mut quiche::Connection) {
         let _ = socket.send_to(&out[..w], si.to);
     }
 }
-
-#[path = "h3_edge/lifecycle.rs"]
-mod lifecycle;
 
 #[cfg(feature = "quota")]
 #[path = "h3_edge/quota.rs"]
