@@ -102,8 +102,8 @@ use crate::{
         request_completion::RequestCompletion,
         request_execution::{
             EdgeRequestService, PluginRequestExecutionInput, PluginRequestExecutionOutcome,
-            PluginTerminalObservation, RequestExecutionInput, ResolvedRequestPolicy,
-            ResolvedRouteTarget, RouteResolutionError,
+            RequestExecutionInput, ResolvedRequestPolicy, ResolvedRouteTarget,
+            RouteResolutionError,
         },
         request_validation::validate_http_request_parts,
         response_processing::{
@@ -1234,16 +1234,24 @@ impl ProxyHttp for PingoraEdgeRequestService {
                     },
                     async_duration: started_at.map(|started_at| started_at.elapsed()),
                 });
-            match decision {
-                AsyncRequestPluginDecision::Continue => {}
-                AsyncRequestPluginDecision::Mutate(mutations) => {
-                    if !mutations.is_empty() {
-                        plugin_mutations
-                            .get_or_insert_with(SmallVec::new)
-                            .extend(mutations);
+            match PluginRequestExecutionOutcome::from_async_decision(decision) {
+                PluginRequestExecutionOutcome::Admitted { mutations, .. } => {
+                    if let Some(mutations) = mutations {
+                        if !mutations.is_empty() {
+                            plugin_mutations
+                                .get_or_insert_with(SmallVec::new)
+                                .extend(mutations);
+                        }
                     }
+                    shared
+                        .metrics
+                        .policy_observations()
+                        .inc_external_auth_allowed();
                 }
-                AsyncRequestPluginDecision::Reject(rejection) => {
+                PluginRequestExecutionOutcome::Rejected {
+                    rejection,
+                    observation,
+                } => {
                     let external_auth_timed_out = rejection.reason()
                         == PluginRejectionReason::ExternalAuthUnavailable
                         && rejection.status() == http::StatusCode::GATEWAY_TIMEOUT;
@@ -1267,17 +1275,23 @@ impl ProxyHttp for PingoraEdgeRequestService {
                         _ => {}
                     }
                     ctx.terminal_classification = Some(PingoraTerminalClassification::Admission(
-                        PluginTerminalObservation::from_rejection_reason(rejection.reason())
-                            .record_and_classify(&shared.metrics, external_auth_timed_out),
+                        observation.record_and_classify(&shared.metrics, external_auth_timed_out),
                     ));
                     write_plugin_rejection_response(session, &rejection).await?;
                     return Ok(true);
                 }
+                PluginRequestExecutionOutcome::AlreadyExecuted => {
+                    write_local_response(
+                        session,
+                        http::StatusCode::INTERNAL_SERVER_ERROR,
+                        b"internal proxy error\n",
+                        None,
+                        None,
+                    )
+                    .await?;
+                    return Ok(true);
+                }
             }
-            shared
-                .metrics
-                .policy_observations()
-                .inc_external_auth_allowed();
         }
         if let Some(plugin_mutations) = plugin_mutations {
             ctx.auth_header_mutations = Some(

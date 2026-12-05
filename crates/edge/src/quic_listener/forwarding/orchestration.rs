@@ -13,7 +13,7 @@ use super::{
     *,
 };
 #[cfg(feature = "quota")]
-use crate::edge_core::request_execution::QuotaRejectedDecision;
+use crate::edge_core::request_execution::{PluginRequestExecutionOutcome, QuotaRejectedDecision};
 #[cfg(feature = "quota")]
 use crate::runtime::connection::request::QuotaCompletion;
 use crate::{
@@ -304,37 +304,58 @@ impl Http3Service {
                         .then(|| started_at.elapsed()),
                 });
 
-            if let Some(decision) = decision {
-                if decision.status == http::StatusCode::TOO_MANY_REQUESTS {
-                    metrics.policy_observations().inc_request_rate_limited();
-                }
-                let _ = req.complete_with(|| {
-                    observe_admission_outcome(
-                        metrics,
-                        RouteOutcomeTarget {
-                            route: &upstream_name,
-                        },
-                        Some(BackendOutcomeTarget {
-                            upstream: &upstream_name,
-                            backend_addr: Some(pending_forward.backend_addr.as_ref()),
-                            backend_index: Some(pending_forward.backend_index),
-                        }),
-                        req.start.elapsed(),
-                        decision.status,
-                        crate::runtime::connection::outcome::AdmissionOutcomeClass::QuotaDenied,
+            let plugin_decision = decision.map_or(
+                impulse_plugins::AsyncRequestPluginDecision::Continue,
+                |decision| {
+                    impulse_plugins::AsyncRequestPluginDecision::Reject(
+                        decision.as_plugin_rejection(),
                     )
-                });
-                Self::send_admission_rejection_response(
-                    h3,
-                    quic,
-                    stream_id,
-                    &decision.as_response(),
-                )?;
-                req.transition_to_terminal_with_cleanup(
-                    TerminalReason::Rejected(RejectionReason::QuotaDenied),
-                    metrics,
-                );
-                return Ok(false);
+                },
+            );
+            match PluginRequestExecutionOutcome::from_async_decision(plugin_decision) {
+                PluginRequestExecutionOutcome::Rejected {
+                    rejection,
+                    observation,
+                } => {
+                    let outcome = observation.record_and_classify(metrics, false);
+                    let _ = req.complete_with(|| {
+                        observe_admission_outcome(
+                            metrics,
+                            RouteOutcomeTarget {
+                                route: &upstream_name,
+                            },
+                            Some(BackendOutcomeTarget {
+                                upstream: &upstream_name,
+                                backend_addr: Some(pending_forward.backend_addr.as_ref()),
+                                backend_index: Some(pending_forward.backend_index),
+                            }),
+                            req.start.elapsed(),
+                            rejection.status(),
+                            outcome,
+                        )
+                    });
+                    Self::send_plugin_rejection_response(h3, quic, stream_id, &rejection)?;
+                    req.transition_to_terminal_with_cleanup(
+                        TerminalReason::Rejected(RejectionReason::QuotaDenied),
+                        metrics,
+                    );
+                    return Ok(false);
+                }
+                PluginRequestExecutionOutcome::Admitted { .. } => {}
+                PluginRequestExecutionOutcome::AlreadyExecuted => {
+                    Self::send_simple_response(
+                        h3,
+                        quic,
+                        stream_id,
+                        http::StatusCode::INTERNAL_SERVER_ERROR,
+                        b"internal proxy error\n",
+                    )?;
+                    req.transition_to_terminal_with_cleanup(
+                        TerminalReason::Rejected(RejectionReason::ValidationFailed),
+                        metrics,
+                    );
+                    return Ok(false);
+                }
             }
         }
 

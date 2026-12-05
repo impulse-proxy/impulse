@@ -51,6 +51,27 @@ pub(crate) enum PluginRequestExecutionOutcome {
     AlreadyExecuted,
 }
 
+impl PluginRequestExecutionOutcome {
+    pub(crate) fn from_async_decision(
+        decision: impulse_plugins::AsyncRequestPluginDecision,
+    ) -> Self {
+        match decision {
+            impulse_plugins::AsyncRequestPluginDecision::Continue => Self::Admitted {
+                admission: RequestDecision::AdmitReady,
+                mutations: None,
+            },
+            impulse_plugins::AsyncRequestPluginDecision::Mutate(mutations) => Self::Admitted {
+                admission: RequestDecision::AdmitReady,
+                mutations: Some(mutations),
+            },
+            impulse_plugins::AsyncRequestPluginDecision::Reject(rejection) => Self::Rejected {
+                observation: PluginTerminalObservation::from_rejection_reason(rejection.reason()),
+                rejection,
+            },
+        }
+    }
+}
+
 /// Metadata returned by plugin execution; only the edge completion owner may
 /// record it as a terminal request outcome.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
