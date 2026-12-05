@@ -62,7 +62,9 @@ impl PluginRequestExecutionOutcome {
             },
             impulse_plugins::AsyncRequestPluginDecision::Mutate(mutations) => Self::Admitted {
                 admission: RequestDecision::AdmitReady,
-                mutations: Some(mutations),
+                mutations: Some(impulse_plugins::PluginHeaderMutations::from_vec(
+                    mutations.into_vec(),
+                )),
             },
             impulse_plugins::AsyncRequestPluginDecision::Reject(rejection) => Self::Rejected {
                 observation: PluginTerminalObservation::from_rejection_reason(rejection.reason()),

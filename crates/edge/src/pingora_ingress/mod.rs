@@ -90,7 +90,7 @@ use crate::edge_core::response_processing::{CacheLookupProcessingInput, process_
 #[cfg(feature = "connection-rate-limit")]
 use crate::runtime::connection::plugin::execute_listener_connection_plan;
 use crate::{
-    Metrics, OverloadShedReason, REQUEST_ID_COUNTER,
+    OverloadShedReason, REQUEST_ID_COUNTER,
     edge_core::{
         body_guardrails::{
             BodyTimeoutKind, REQUEST_BODY_TOO_LARGE_BODY, RESPONSE_BODY_TOO_LARGE_BODY,

@@ -423,13 +423,12 @@ fn external_auth_decision(
             request_header_mutations,
         } => PluginRequestExecutionOutcome::Admitted {
             admission: impulse_contracts::RequestDecision::AdmitReady,
-            mutations: Some(
+            mutations: Some(SmallVec::from_vec(
                 request_header_mutations
                     .into_iter()
                     .filter_map(plugin_mutation)
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-            ),
+                    .collect(),
+            )),
         },
         ExternalAuthDecision::Deny(response) => plugin_rejection(
             PluginRejectionReason::ExternalAuthDenied,

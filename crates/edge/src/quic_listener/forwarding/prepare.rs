@@ -23,7 +23,7 @@ use crate::{
         request_completion::RequestCompletion,
         request_execution::{
             EdgeRequestService, PluginRequestExecutionInput, PluginRequestExecutionOutcome,
-            PluginRequestExecutionState, PluginTerminalObservation, RequestExecutionInput,
+            PluginRequestExecutionState, RequestExecutionInput,
         },
     },
     runtime::connection::{
