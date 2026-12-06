@@ -551,7 +551,7 @@ impl Http3Service {
             return;
         }
 
-        let mut send_buf = self.worker_context.send_buf.as_mut_slice();
+        let send_buf = self.worker_context.send_buf.as_mut_slice();
         let shared_ctx = ForwardingSharedCtx {
             metrics: Arc::clone(&self.metrics),
             pinned_generation: self.runtime_state.pinned_generation(),
@@ -620,7 +620,7 @@ impl Http3Service {
                 // resets it.  Resetting on timeout would prevent quiche
                 // from receiving on_timeout() again during the drain
                 // period, causing draining connections to linger.
-                Self::flush_send(socket, &mut send_buf, connection);
+                Self::flush_send(socket, send_buf, connection);
             }
 
             if connection.quic.is_closed() {
@@ -632,7 +632,7 @@ impl Http3Service {
             Self::advance_connection_streams(
                 socket,
                 connection,
-                &mut send_buf,
+                send_buf,
                 &shared_ctx,
                 &exec_ctx,
                 &progress_config,
