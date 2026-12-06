@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 pub(super) use impulse_http3_ingress::{
     extract_header_value, generated_span_id, generated_trace_id, parse_traceparent, trace_id_seed,
 };
@@ -15,11 +17,10 @@ pub(super) enum RequestBufferError {
     Stream,
     Global,
 }
-
 pub(super) fn validate_request_headers(
     headers: &[quiche::h3::Header],
     resilience: &RuntimeResilience,
-) -> Result<RequestValidationResult, (http::StatusCode, &'static [u8], bool)> {
+) -> Result<RequestValidationResult<'static>, (http::StatusCode, &'static [u8], bool)> {
     let head = impulse_http3_ingress::parse_request_head(
         headers,
         impulse_http3_ingress::Http3RequestLimits {
@@ -30,8 +31,8 @@ pub(super) fn validate_request_headers(
     .map_err(|error| (error.status, error.body, false))?;
 
     validate_request_parts(
-        head.method,
-        head.path,
+        Cow::Owned(head.method),
+        Cow::Owned(head.path),
         head.authority,
         head.host,
         head.content_length,

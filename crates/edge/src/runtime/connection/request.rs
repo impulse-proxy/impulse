@@ -62,8 +62,8 @@ pub(crate) type AuthCompletion = (Instant, bool, ExternalAuthStateTransition);
 pub(crate) struct RequestEnvelope {
     pub(crate) request_id: impulse_contracts::RequestId,
 
-    pub(crate) method: String,
-    pub(crate) path: String,
+    pub(crate) method: Arc<str>,
+    pub(crate) path: Arc<str>,
     pub(crate) authority: Option<String>,
     /// Resolved backend identity, address, and index (for health marking on response).
     pub(crate) backend_id: Option<impulse_contracts::BackendId>,
@@ -187,8 +187,8 @@ impl RequestEnvelope {
 
         Self {
             request_id: context.request_id,
-            method: context.method.clone(),
-            path: context.path.clone(),
+            method: Arc::clone(&context.method),
+            path: Arc::clone(&context.path),
             authority: context.authority.clone(),
             backend_id: Some(routing.backend_id),
             backend_addr: Some(routing.backend_addr.clone()),
@@ -249,8 +249,8 @@ impl RequestEnvelope {
 
         Self {
             request_id: context.request_id,
-            method: context.method.clone(),
-            path: context.path.clone(),
+            method: Arc::clone(&context.method),
+            path: Arc::clone(&context.path),
             authority: context.authority.clone(),
             backend_id: Some(routing.backend_id),
             backend_addr: Some(routing.backend_addr.clone()),

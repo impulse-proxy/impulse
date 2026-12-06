@@ -1114,8 +1114,8 @@ impl ProxyHttp for PingoraEdgeRequestService {
         ctx.passthrough =
             route.runtime.plugin_plan.execution_class() == RouteExecutionClass::Passthrough;
         ctx.route = Some(route.clone());
-        ctx.method = Some(validated.method);
-        ctx.path = Some(validated.path);
+        ctx.method = Some(validated.method.into_owned());
+        ctx.path = Some(validated.path.into_owned());
         ctx.authority = validated.authority;
         ctx.content_length = validated.content_length;
         ctx.tunnel = tunnel_mode

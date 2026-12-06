@@ -65,10 +65,21 @@ pub fn canonical_uri_path(path_and_query: &str) -> Cow<'_, str> {
 
 /// Return a canonical request-target with the query preserved verbatim.
 pub fn canonical_request_target(path_and_query: &str) -> String {
+    canonical_request_target_cow(path_and_query).into_owned()
+}
+
+/// Canonicalize a request-target without allocating when its path is already
+/// canonical. The query component is preserved verbatim.
+pub fn canonical_request_target_cow(path_and_query: &str) -> Cow<'_, str> {
     let path = canonical_uri_path(path_and_query);
-    match path_and_query.split_once('?') {
-        Some((_, query)) => format!("{path}?{query}"),
-        None => path.into_owned(),
+    let Some((_, query)) = path_and_query.split_once('?') else {
+        return path;
+    };
+
+    if matches!(&path, Cow::Borrowed(_)) {
+        Cow::Borrowed(path_and_query)
+    } else {
+        Cow::Owned(format!("{path}?{query}"))
     }
 }
 

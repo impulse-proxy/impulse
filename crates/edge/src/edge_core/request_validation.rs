@@ -1,22 +1,24 @@
+use std::borrow::Cow;
+
 use impulse_contracts::RequestHeadView;
 
 use crate::{
     resilience::runtime::RuntimeResilience,
-    routing::util::{canonical_request_target, request_path_is_ambiguous},
+    routing::util::{canonical_request_target_cow, request_path_is_ambiguous},
 };
 
 pub(crate) type RequestValidationError = (http::StatusCode, &'static [u8], bool);
 
 #[derive(Debug)]
-pub(crate) struct RequestValidationResult {
-    pub(crate) method: String,
-    pub(crate) path: String,
+pub(crate) struct RequestValidationResult<'a> {
+    pub(crate) method: Cow<'a, str>,
+    pub(crate) path: Cow<'a, str>,
     pub(crate) authority: Option<String>,
     pub(crate) content_length: Option<usize>,
     pub(crate) websocket_tunnel: bool,
 }
 
-impl RequestValidationResult {
+impl RequestValidationResult<'_> {
     pub(crate) fn head(&self) -> RequestHeadView<'_> {
         RequestHeadView::new(&self.method, &self.path, self.authority.as_deref())
     }
@@ -39,12 +41,12 @@ struct NormalizedAuthority {
     port: Option<u16>,
 }
 
-pub(crate) fn validate_http_request_parts(
-    method: &http::Method,
-    uri: &http::Uri,
+pub(crate) fn validate_http_request_parts<'a>(
+    method: &'a http::Method,
+    uri: &'a http::Uri,
     headers: &http::HeaderMap,
     resilience: &RuntimeResilience,
-) -> Result<RequestValidationResult, RequestValidationError> {
+) -> Result<RequestValidationResult<'a>, RequestValidationError> {
     let header_count = headers.len().saturating_add(2);
     if header_count > resilience.max_headers_count {
         return Err((
@@ -110,8 +112,8 @@ pub(crate) fn validate_http_request_parts(
             });
 
     validate_request_parts(
-        method.as_str().to_string(),
-        path.to_string(),
+        Cow::Borrowed(method.as_str()),
+        Cow::Borrowed(path),
         authority,
         host,
         content_length,
@@ -161,16 +163,16 @@ fn authorities_match(authority: &NormalizedAuthority, host: &NormalizedAuthority
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn validate_request_parts(
-    method: String,
-    path: String,
+pub(crate) fn validate_request_parts<'a>(
+    method: Cow<'a, str>,
+    path: Cow<'a, str>,
     authority: Option<String>,
     host: Option<String>,
     content_length: Option<usize>,
     websocket_tunnel: bool,
     resilience: &RuntimeResilience,
     errors: RequestPartErrors,
-) -> Result<RequestValidationResult, RequestValidationError> {
+) -> Result<RequestValidationResult<'a>, RequestValidationError> {
     let is_connect = method.eq_ignore_ascii_case("CONNECT");
     if method.trim().is_empty()
         || method
@@ -181,14 +183,18 @@ pub(crate) fn validate_request_parts(
         return Err((http::StatusCode::BAD_REQUEST, errors.invalid_method, false));
     }
 
-    if request_path_is_ambiguous(&path) {
+    if request_path_is_ambiguous(path.as_ref()) {
         return Err((
             http::StatusCode::BAD_REQUEST,
             b"ambiguous request path\n",
             false,
         ));
     }
-    let path = canonical_request_target(&path);
+    let canonical_path = canonical_request_target_cow(path.as_ref());
+    let path = match canonical_path {
+        Cow::Borrowed(_) => path,
+        Cow::Owned(path) => Cow::Owned(path),
+    };
 
     if is_connect {
         if websocket_tunnel {
