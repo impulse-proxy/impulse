@@ -672,13 +672,23 @@ pub fn spawn_pingora_ingress_listener(
         .find(|allocation| allocation.pingora_workers > 0)
         .is_some_and(|allocation| allocation.listener_index == listener.listen.index);
     if first_pingora_listener {
-        log::info!(
-            "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={}",
-            total_pingora_workers,
-            configured_total_idle_capacity,
-            fd_limited_idle_capacity,
-            total_idle_capacity,
-        );
+        if fd_limited_idle_capacity < configured_total_idle_capacity {
+            log::warn!(
+                "Pingora keepalive capacity limited by file descriptor budget scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={}",
+                total_pingora_workers,
+                configured_total_idle_capacity,
+                fd_limited_idle_capacity,
+                total_idle_capacity,
+            );
+        } else {
+            log::info!(
+                "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={}",
+                total_pingora_workers,
+                configured_total_idle_capacity,
+                fd_limited_idle_capacity,
+                total_idle_capacity,
+            );
+        }
     }
     log::info!(
         "Pingora keepalive capacity scope=listener listener={} listener_workers={} total_capacity={} per_worker_capacity={}",
