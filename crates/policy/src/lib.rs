@@ -51,6 +51,7 @@ pub use response_compression::{
     ResponseCompressionAction, ResponseCompressionBypassReason, ResponseCompressionEvaluation,
     ResponseCompressionInput, ResponseCompressionPolicyInput, apply_gzip_response_headers,
     ensure_vary_accept_encoding, evaluate_response_compression,
+    evaluate_response_compression_with_content_length,
 };
 pub use scoped_rate_limit::{
     RequestKeySpec, ScopedRateLimitEvaluation, ScopedRateLimitHeaderLookup,

@@ -24,6 +24,18 @@ pub struct ResponseCompressionInput<'a> {
 pub fn evaluate_response_compression(
     input: ResponseCompressionInput<'_>,
 ) -> ResponseCompressionEvaluation {
+    let content_length = input
+        .response_headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok());
+    evaluate_response_compression_with_content_length(input, content_length)
+}
+
+pub fn evaluate_response_compression_with_content_length(
+    input: ResponseCompressionInput<'_>,
+    content_length: Option<usize>,
+) -> ResponseCompressionEvaluation {
     let bypass = |reason| ResponseCompressionEvaluation {
         action: ResponseCompressionAction::Bypass(reason),
         vary_accept_encoding: false,
@@ -63,12 +75,7 @@ pub fn evaluate_response_compression(
     if !compressible_content_type(input.response_headers) {
         return bypass(ResponseCompressionBypassReason::ContentType);
     }
-    let Some(content_length) = input
-        .response_headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<usize>().ok())
-    else {
+    let Some(content_length) = content_length else {
         return bypass(ResponseCompressionBypassReason::UnknownLength);
     };
     if content_length < policy.minimum_size_bytes {
