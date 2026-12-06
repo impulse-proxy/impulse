@@ -73,7 +73,6 @@ pub trait PacketWorkerObserver: Send + Sync + 'static {
 pub struct ShardWakeSignal {
     thread: thread::Thread,
     generation: Arc<AtomicUsize>,
-    parked_shard: bool,
     #[cfg(unix)]
     poll_waker: Option<Arc<Waker>>,
 }
@@ -83,17 +82,6 @@ impl ShardWakeSignal {
         Self {
             thread: thread::current(),
             generation: Arc::new(AtomicUsize::new(0)),
-            parked_shard: false,
-            #[cfg(unix)]
-            poll_waker: None,
-        }
-    }
-
-    fn current_shard() -> Self {
-        Self {
-            thread: thread::current(),
-            generation: Arc::new(AtomicUsize::new(0)),
-            parked_shard: true,
             #[cfg(unix)]
             poll_waker: None,
         }
@@ -104,13 +92,8 @@ impl ShardWakeSignal {
         Ok(Self {
             thread: thread::current(),
             generation: Arc::new(AtomicUsize::new(0)),
-            parked_shard: false,
             poll_waker: Some(Arc::new(Waker::new(poll.registry(), WAKE_TOKEN)?)),
         })
-    }
-
-    pub fn is_parked_shard(&self) -> bool {
-        self.parked_shard
     }
 
     pub fn wake(&self) {
@@ -282,7 +265,7 @@ where
             .spawn(move || -> Result<(), String> {
                 maybe_pin_worker(worker_slot, pin_http3_workers, &worker_affinity);
                 observer.bind_worker_slot(worker_slot);
-                let wake_signal = ShardWakeSignal::current_shard();
+                let wake_signal = ShardWakeSignal::current();
                 let mut worker = factory(shard_socket).map_err(|error| {
                     format!("worker {worker_idx} shard {shard_idx} init failed: {error}")
                 })?;

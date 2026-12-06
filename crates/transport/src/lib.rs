@@ -30,8 +30,8 @@ pub use transport_pool::UpstreamTransportPool;
 /// of an upstream body, tunnel, or upgrade across the transport boundary.
 pub mod http3 {
     pub use crate::exchange::{
-        UpstreamBody, UpstreamBodyFrame, UpstreamExchangeRequest, UpstreamExchangeResponse,
-        UpstreamRequestHead, UpstreamResponseHead, UpstreamTunnel, UpstreamTunnelIo,
-        UpstreamUpgrade,
+        UpstreamBody, UpstreamBodyFrame, UpstreamBodyWake, UpstreamExchangeRequest,
+        UpstreamExchangeResponse, UpstreamRequestHead, UpstreamResponseHead, UpstreamTunnel,
+        UpstreamTunnelIo, UpstreamUpgrade,
     };
 }

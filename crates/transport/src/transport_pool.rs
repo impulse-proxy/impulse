@@ -20,7 +20,7 @@ use crate::{
     PingoraBackendHealthIdentity, PingoraUpstreamConnectionIdentity, UpstreamProtocol,
     UpstreamTransportInput,
     exchange::{UpstreamExchangeLifecycle, UpstreamInflightPermit},
-    http3::{UpstreamExchangeRequest, UpstreamExchangeResponse},
+    http3::{UpstreamBodyWake, UpstreamExchangeRequest, UpstreamExchangeResponse},
     pingora_failure::{classify_pingora_h1_error, classify_pingora_h2_error},
     pingora_h1::PingoraH1UpstreamSession,
     pingora_h2::PingoraH2UpstreamSession,
@@ -72,6 +72,7 @@ impl UpstreamTransportPool {
         &self,
         backend: &str,
         request: UpstreamExchangeRequest,
+        body_wake: Option<UpstreamBodyWake>,
     ) -> Result<UpstreamExchangeResponse, ProxyError> {
         let UpstreamExchangeRequest { head, body } = request;
         if self.backend_entry(backend) == Some(UpstreamProtocol::Http1)
@@ -113,7 +114,7 @@ impl UpstreamTransportPool {
                             session,
                         );
                         session.write_request(&head, body).await?;
-                        session.read_response(lifecycle).await
+                        session.read_response(lifecycle, body_wake.clone()).await
                     }
                     PingoraHttpSession::H2(session) => {
                         if !reused {
@@ -129,7 +130,7 @@ impl UpstreamTransportPool {
                             self.metrics.as_ref(),
                         );
                         session.write_request(&head, body).await?;
-                        session.read_response(lifecycle).await
+                        session.read_response(lifecycle, body_wake.clone()).await
                     }
                     PingoraHttpSession::Custom(_) => Err(ProxyError::Transport(
                         "custom upstream protocol negotiated for HTTP backend".to_string(),
@@ -150,7 +151,7 @@ impl UpstreamTransportPool {
                     }
                 };
                 session.write_request(&head, body).await?;
-                session.read_response(lifecycle).await
+                session.read_response(lifecycle, body_wake.clone()).await
             }
             Some(UpstreamProtocol::Http2) => {
                 let mut session = match PingoraH2UpstreamSession::acquire(
@@ -168,7 +169,7 @@ impl UpstreamTransportPool {
                     }
                 };
                 session.write_request(&head, body).await?;
-                session.read_response(lifecycle).await
+                session.read_response(lifecycle, body_wake).await
             }
             None => unreachable!("Pingora backend disappeared after lookup"),
         }

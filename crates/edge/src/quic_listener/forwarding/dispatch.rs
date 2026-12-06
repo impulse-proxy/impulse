@@ -15,7 +15,8 @@ use impulse_plugins::ResponseCacheKeyParts;
 use impulse_transport::{
     UpstreamTransportPool,
     http3::{
-        UpstreamBodyFrame, UpstreamExchangeRequest, UpstreamExchangeResponse, UpstreamRequestHead,
+        UpstreamBodyFrame, UpstreamBodyWake, UpstreamExchangeRequest, UpstreamExchangeResponse,
+        UpstreamRequestHead,
     },
 };
 use pingora_cache::{HitStatus, HttpCache, NoCacheReason, lock::LockWaitOutcome};
@@ -85,6 +86,7 @@ struct H3CacheLookupInput<'a> {
     pending_forward: &'a PendingForward,
     has_body: bool,
     tunnel_mode: TunnelMode,
+    shard_wake_signal: Option<impulse_http3_ingress::ShardWakeSignal>,
 }
 
 struct H3CacheMiss {
@@ -116,6 +118,7 @@ struct RetryExecutionCtx<'a> {
     pending_forward: &'a PendingForward,
     circuit_breakers: &'a crate::resilience::circuit_breaker::CircuitBreakers,
     transport_pool: &'a UpstreamTransportPool,
+    body_wake: Option<UpstreamBodyWake>,
 }
 
 fn alternate_backend_policy_state(
@@ -136,6 +139,7 @@ impl Http3Service {
             pending_forward,
             has_body,
             tunnel_mode,
+            shard_wake_signal,
         } = input;
         let bypass = || {
             metrics
@@ -227,9 +231,15 @@ impl Http3Service {
                                     {
                                         return;
                                     }
+                                    if let Some(shard_wake_signal) = &shard_wake_signal {
+                                        shard_wake_signal.wake();
+                                    }
                                 }
                                 Ok(None) => {
                                     let _ = cache.finish_hit_handler().await;
+                                    if let Some(shard_wake_signal) = &shard_wake_signal {
+                                        shard_wake_signal.wake();
+                                    }
                                     return;
                                 }
                                 Err(error) => {
@@ -238,6 +248,9 @@ impl Http3Service {
                                             "response cache read failed: {error}"
                                         ))))
                                         .await;
+                                    if let Some(shard_wake_signal) = &shard_wake_signal {
+                                        shard_wake_signal.wake();
+                                    }
                                     return;
                                 }
                             }
@@ -296,6 +309,7 @@ impl Http3Service {
         request: UpstreamRequest,
         circuit_breakers: &crate::resilience::circuit_breaker::CircuitBreakers,
         transport_pool: &UpstreamTransportPool,
+        body_wake: Option<UpstreamBodyWake>,
     ) -> Result<UpstreamExchangeResponse, ProxyError> {
         let breaker_permit = ForwardingSelectionService::allow_backend_request(
             circuit_breakers,
@@ -305,7 +319,7 @@ impl Http3Service {
 
         let request = Self::into_upstream_exchange_request(request)?;
         let send_result = transport_pool
-            .execute_http3_exchange(backend, request)
+            .execute_http3_exchange(backend, request, body_wake)
             .await;
         if send_result.is_ok() {
             breaker_permit.record_success();
@@ -360,6 +374,7 @@ impl Http3Service {
         circuit_breakers: &crate::resilience::circuit_breaker::CircuitBreakers,
         transport_pool: &UpstreamTransportPool,
         shard_wake_signal: Option<impulse_http3_ingress::ShardWakeSignal>,
+        body_wake: Option<UpstreamBodyWake>,
     ) -> ForwardResult {
         let WebsocketTunnelForwardInput {
             backend_id,
@@ -375,6 +390,7 @@ impl Http3Service {
             request,
             circuit_breakers,
             transport_pool,
+            body_wake,
         )
         .await?;
 
@@ -545,6 +561,7 @@ impl Http3Service {
             pending_forward,
             circuit_breakers,
             transport_pool,
+            body_wake,
         } = retry_ctx;
         let (alternate_backend_available, alternate_backend_failure) =
             alternate_backend_policy_state(alternate_backend);
@@ -605,6 +622,7 @@ impl Http3Service {
             retry_request,
             circuit_breakers,
             transport_pool,
+            body_wake,
         )
         .await
     }
@@ -656,6 +674,9 @@ impl Http3Service {
         let trace_span_for_upstream = req.trace_span().cloned();
         let (result_tx, result_rx) = oneshot::channel::<UpstreamResult>();
         let shard_wake_signal = shared_ctx.shard_wake_signal.clone();
+        let body_wake = shard_wake_signal
+            .clone()
+            .map(|signal| Arc::new(move || signal.wake()) as UpstreamBodyWake);
         let tunnel_mode = req.tunnel_mode();
         let bodyless_mode = req.bodyless_mode;
         let request_id = req.request_id;
@@ -708,6 +729,7 @@ impl Http3Service {
                         pending_forward: pending_forward.as_ref(),
                         has_body: !bodyless_mode,
                         tunnel_mode,
+                        shard_wake_signal: shard_wake_signal.clone(),
                     })
                     .await
                     {
@@ -743,6 +765,7 @@ impl Http3Service {
                         circuit_breakers,
                         transport_pool,
                         shard_wake_signal.clone(),
+                        body_wake.clone(),
                     )
                     .await?
                 } else {
@@ -757,6 +780,7 @@ impl Http3Service {
                         request,
                         circuit_breakers,
                         transport_pool,
+                        body_wake.clone(),
                     )
                     .await
                     {
@@ -776,6 +800,7 @@ impl Http3Service {
                                     pending_forward: pending_forward.as_ref(),
                                     circuit_breakers,
                                     transport_pool,
+                                    body_wake: body_wake.clone(),
                                 },
                             )
                             .await?

@@ -14,7 +14,10 @@ use tokio::sync::{RwLock, mpsc};
 
 use crate::{
     PingoraUpstreamConnectionIdentity, UpstreamProtocol,
-    exchange::{UpstreamExchangeLifecycle, upstream_response_body_channel},
+    exchange::{
+        UpstreamBodyWake, UpstreamExchangeLifecycle, send_upstream_body_frame,
+        upstream_response_body_channel, wake_upstream_body_consumer,
+    },
     http3::{
         UpstreamBody, UpstreamBodyFrame, UpstreamExchangeResponse, UpstreamRequestHead,
         UpstreamResponseHead,
@@ -244,6 +247,7 @@ impl PingoraH2UpstreamSession {
     pub async fn read_response(
         mut self,
         lifecycle: UpstreamExchangeLifecycle,
+        body_wake: Option<UpstreamBodyWake>,
     ) -> Result<UpstreamExchangeResponse, ProxyError> {
         if self.state != PingoraH2ExchangeState::RequestComplete {
             self.close().await;
@@ -270,7 +274,7 @@ impl PingoraH2UpstreamSession {
             headers: response.headers.clone(),
         };
         let (frames, body) = upstream_response_body_channel();
-        tokio::spawn(pump_pingora_h2_response(self, frames, lifecycle));
+        tokio::spawn(pump_pingora_h2_response(self, frames, lifecycle, body_wake));
         Ok(UpstreamExchangeResponse {
             head,
             body,
@@ -324,11 +328,12 @@ async fn fail_pingora_h2_response(
     session: PingoraH2UpstreamSession,
     frames: &mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
     _lifecycle: UpstreamExchangeLifecycle,
+    body_wake: Option<&UpstreamBodyWake>,
     error: Box<Error>,
 ) {
     let frame_error = classify_pingora_h2_error(&error, session.reused);
     session.mark_connection_draining_on_goaway(&error);
-    let _ = frames.send(Err(frame_error)).await;
+    let _ = send_upstream_body_frame(frames, body_wake, Err(frame_error)).await;
     session.shutdown().await;
 }
 
@@ -336,14 +341,17 @@ async fn pump_pingora_h2_response(
     mut session: PingoraH2UpstreamSession,
     frames: mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
     lifecycle: UpstreamExchangeLifecycle,
+    body_wake: Option<UpstreamBodyWake>,
 ) {
     loop {
         match session.session_mut().read_response_body().await {
             Ok(Some(data)) => {
-                if frames
-                    .send(Ok(UpstreamBodyFrame::Data(data)))
-                    .await
-                    .is_err()
+                if !send_upstream_body_frame(
+                    &frames,
+                    body_wake.as_ref(),
+                    Ok(UpstreamBodyFrame::Data(data)),
+                )
+                .await
                 {
                     session.shutdown().await;
                     return;
@@ -351,7 +359,8 @@ async fn pump_pingora_h2_response(
             }
             Ok(None) => break,
             Err(error) => {
-                fail_pingora_h2_response(session, &frames, lifecycle, error).await;
+                fail_pingora_h2_response(session, &frames, lifecycle, body_wake.as_ref(), error)
+                    .await;
                 return;
             }
         }
@@ -360,10 +369,12 @@ async fn pump_pingora_h2_response(
     let trailers = session.session_mut().read_trailers().await;
     match trailers {
         Ok(Some(headers)) => {
-            if frames
-                .send(Ok(UpstreamBodyFrame::Trailers(headers)))
-                .await
-                .is_err()
+            if !send_upstream_body_frame(
+                &frames,
+                body_wake.as_ref(),
+                Ok(UpstreamBodyFrame::Trailers(headers)),
+            )
+            .await
             {
                 session.shutdown().await;
                 return;
@@ -371,7 +382,7 @@ async fn pump_pingora_h2_response(
         }
         Ok(None) => {}
         Err(error) => {
-            fail_pingora_h2_response(session, &frames, lifecycle, error).await;
+            fail_pingora_h2_response(session, &frames, lifecycle, body_wake.as_ref(), error).await;
             return;
         }
     }
@@ -383,11 +394,12 @@ async fn pump_pingora_h2_response(
             return;
         }
         Err(error) => {
-            fail_pingora_h2_response(session, &frames, lifecycle, error).await;
+            fail_pingora_h2_response(session, &frames, lifecycle, body_wake.as_ref(), error).await;
             return;
         }
     }
 
     session.state = PingoraH2ExchangeState::ResponseComplete;
     session.release().await;
+    wake_upstream_body_consumer(body_wake.as_ref());
 }

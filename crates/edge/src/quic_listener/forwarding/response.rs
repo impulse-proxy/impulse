@@ -1488,33 +1488,28 @@ impl Http3Service {
                     Self::send_response_start_headers(h3, quic, stream_id, &metadata, false)?;
                 }
                 let deferred_start = Self::into_deferred_response_start_chunk(metadata);
-                // Plain pass-through bodies are read by the worker itself; anything
-                // that needs per-chunk work or wakes a parked shard still gets a pump task.
-                let wakes_parked_shard = shared_ctx
-                    .shard_wake_signal
-                    .as_ref()
-                    .is_some_and(impulse_http3_ingress::ShardWakeSignal::is_parked_shard);
-                let (response_source, body_pump_abort) =
-                    if pump.streams_directly() && !wakes_parked_shard {
-                        let config = pump.direct_config();
-                        (
-                            ResponseSource::Direct(Box::new(DirectResponseBody::new(
-                                response_body,
-                                config,
-                            ))),
-                            None,
-                        )
-                    } else {
-                        let (chunk_rx, abort) = Self::spawn_response_body_pump(
-                            req,
+                // Plain pass-through bodies stay on the direct path. The transport wakes the
+                // owning shard when it queues an upstream body frame.
+                let (response_source, body_pump_abort) = if pump.streams_directly() {
+                    let config = pump.direct_config();
+                    (
+                        ResponseSource::Direct(Box::new(DirectResponseBody::new(
                             response_body,
-                            deferred_start,
-                            pump,
-                            Arc::clone(&shared_ctx.metrics),
-                            shared_ctx.shard_wake_signal.clone(),
-                        );
-                        (ResponseSource::Pump(chunk_rx), abort)
-                    };
+                            config,
+                        ))),
+                        None,
+                    )
+                } else {
+                    let (chunk_rx, abort) = Self::spawn_response_body_pump(
+                        req,
+                        response_body,
+                        deferred_start,
+                        pump,
+                        Arc::clone(&shared_ctx.metrics),
+                        shared_ctx.shard_wake_signal.clone(),
+                    );
+                    (ResponseSource::Pump(chunk_rx), abort)
+                };
                 req.response_status = Some(response_status.as_u16());
                 if let Err(state_err) = req.transition_to_streaming_response(
                     response_source,

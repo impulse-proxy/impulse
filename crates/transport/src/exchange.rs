@@ -1,5 +1,6 @@
 use std::{
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -35,6 +36,25 @@ pub enum UpstreamBodyFrame {
 }
 
 pub type UpstreamBody = mpsc::Receiver<Result<UpstreamBodyFrame, ProxyError>>;
+pub type UpstreamBodyWake = Arc<dyn Fn() + Send + Sync>;
+
+pub(crate) fn wake_upstream_body_consumer(body_wake: Option<&UpstreamBodyWake>) {
+    if let Some(body_wake) = body_wake {
+        body_wake();
+    }
+}
+
+pub(crate) async fn send_upstream_body_frame(
+    frames: &mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
+    body_wake: Option<&UpstreamBodyWake>,
+    frame: Result<UpstreamBodyFrame, ProxyError>,
+) -> bool {
+    if frames.send(frame).await.is_err() {
+        return false;
+    }
+    wake_upstream_body_consumer(body_wake);
+    true
+}
 
 pub(crate) fn upstream_response_body_channel() -> (
     mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
