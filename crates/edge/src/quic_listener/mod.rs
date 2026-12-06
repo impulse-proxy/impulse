@@ -218,13 +218,13 @@ impl Http3Service {
     }
 
     pub fn poll(&mut self) {
-        if !self.poll_preamble() {
-            return;
-        }
-
         // Mio reports edge-triggered readiness, so consume every queued datagram before waiting
         // for another readable event.
         loop {
+            if !self.poll_preamble() {
+                return;
+            }
+
             let (len, peer) = match self
                 .socket
                 .recv_from(self.worker_context.recv_buf.as_mut_slice())
