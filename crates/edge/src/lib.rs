@@ -8,6 +8,8 @@
 #[cfg(test)]
 extern crate self as impulse_edge;
 
+#[cfg(feature = "bench-support")]
+pub mod bench_support;
 mod body;
 mod cid_radix;
 pub mod constants;
@@ -24,4 +26,6 @@ pub(crate) use hash::{REQUEST_ID_COUNTER, stable_hash64};
 pub(crate) use impulse_observability::{
     Metrics, OverloadShedReason, RouteOutcome, WorkerMetricIdentity,
 };
+#[cfg(feature = "bench-support")]
+pub use quic_listener::BenchmarkLbKeyCase;
 pub use runtime::supervisor::RuntimeSupervisor;

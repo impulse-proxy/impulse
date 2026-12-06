@@ -25,6 +25,7 @@ plugins-full = [
     "response-compression",
 ]
 plugins-minimal = ["connection-rate-limit"]
+bench-support = ["impulse-policy/bench-support"]
 
 [dependencies]
 async-trait.workspace = true
@@ -76,6 +77,16 @@ path = "tests/regression/main.rs"
 [[bench]]
 name = "route_index"
 harness = false
+
+[[bench]]
+name = "hot_path"
+harness = false
+required-features = ["bench-support"]
+
+[[bench]]
+name = "hot_path_allocations"
+harness = false
+required-features = ["bench-support"]
 
 [dev-dependencies]
 criterion = "0.5"
