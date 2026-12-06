@@ -674,6 +674,7 @@ pub(crate) async fn execute_external_auth_request(
 pub(super) fn start_external_auth_task(
     pending_forward: Arc<PendingForward>,
     external_auth: ExternalAuthPolicy,
+    shard_wake_signal: Option<impulse_http3_ingress::ShardWakeSignal>,
     generation: &crate::runtime::generation::RuntimeGenerationState,
 ) -> Result<AuthStart, ProxyError> {
     let task_permit = generation.try_acquire_async_policy_permit()?;
@@ -683,7 +684,11 @@ pub(super) fn start_external_auth_task(
     let fut = async move {
         let _task_permit = task_permit;
         let result = execute_external_auth_request(request, external_auth).await;
-        let _ = tx.send(result);
+        if tx.send(result).is_ok()
+            && let Some(shard_wake_signal) = shard_wake_signal
+        {
+            shard_wake_signal.wake();
+        }
     };
     let Some(handle) = runtime_handle() else {
         return Err(ProxyError::Transport(

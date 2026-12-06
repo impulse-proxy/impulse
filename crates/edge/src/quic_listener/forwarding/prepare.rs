@@ -1007,6 +1007,7 @@ impl Http3Service {
                 let auth_start = match start_external_auth_task(
                     pending_forward,
                     external_auth,
+                    shared_ctx.shard_wake_signal.clone(),
                     shared_ctx.runtime_generation,
                 ) {
                     Ok(start) => Some(start),

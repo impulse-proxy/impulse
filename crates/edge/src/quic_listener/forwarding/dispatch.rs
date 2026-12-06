@@ -359,6 +359,7 @@ impl Http3Service {
         input: WebsocketTunnelForwardInput,
         circuit_breakers: &crate::resilience::circuit_breaker::CircuitBreakers,
         transport_pool: &UpstreamTransportPool,
+        shard_wake_signal: Option<impulse_http3_ingress::ShardWakeSignal>,
     ) -> ForwardResult {
         let WebsocketTunnelForwardInput {
             backend_id,
@@ -423,10 +424,12 @@ impl Http3Service {
                     {
                         Ok(0) => return Ok::<(), std::io::Error>(()),
                         Ok(_) => {
-                            if chunk_tx
-                                .send(ResponseChunk::Data(buf.split().freeze()))
-                                .await
-                                .is_err()
+                            if !super::response::send_response_chunk(
+                                &chunk_tx,
+                                shard_wake_signal.as_ref(),
+                                ResponseChunk::Data(buf.split().freeze()),
+                            )
+                            .await
                             {
                                 return Ok(());
                             }
@@ -437,13 +440,21 @@ impl Http3Service {
             };
             match tokio::try_join!(write_fut, read_fut) {
                 Ok(((), ())) => {
-                    let _ = chunk_tx.send(ResponseChunk::End).await;
+                    let _ = super::response::send_response_chunk(
+                        &chunk_tx,
+                        shard_wake_signal.as_ref(),
+                        ResponseChunk::End,
+                    )
+                    .await;
                 }
                 Err(err) => {
                     let detail = err.to_string();
-                    let _ = chunk_tx
-                        .send(ResponseChunk::Error(ProxyError::Transport(detail)))
-                        .await;
+                    let _ = super::response::send_response_chunk(
+                        &chunk_tx,
+                        shard_wake_signal.as_ref(),
+                        ResponseChunk::Error(ProxyError::Transport(detail)),
+                    )
+                    .await;
                 }
             }
         };
@@ -731,6 +742,7 @@ impl Http3Service {
                         },
                         circuit_breakers,
                         transport_pool,
+                        shard_wake_signal.clone(),
                     )
                     .await?
                 } else {
