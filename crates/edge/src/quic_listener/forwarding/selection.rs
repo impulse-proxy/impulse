@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use impulse_config::{backend_endpoint::BackendEndpoint, runtime::RuntimeBackendTlsPolicy};
 use impulse_contracts::BackendId;
@@ -73,13 +73,13 @@ impl ForwardingSelectionService {
                 )
                 .value
             }
-            _ => String::new(),
+            _ => Cow::Borrowed(""),
         };
         let backend_lb = selector.lb_strategy().canonical_name().to_string();
         let Some(selected) = Self::select_backend_excluding(
             selector,
             backend_transport_identities,
-            BackendSelectionInput::new(scope.generation, &lb_key, &[], scope.begin_request)
+            BackendSelectionInput::new(scope.generation, lb_key.as_ref(), &[], scope.begin_request)
                 .with_worker_slot(scope.worker_slot),
             metrics,
         )?
@@ -94,7 +94,7 @@ impl ForwardingSelectionService {
             backend_index: selected.index,
             transport_identity: selected.transport_identity,
             backend_lb,
-            lb_key,
+            lb_key: lb_key.into_owned(),
         })
     }
 
