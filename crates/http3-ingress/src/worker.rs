@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::{
     net::{SocketAddr, UdpSocket},
     sync::{
@@ -11,10 +13,16 @@ use std::{
 
 use impulse_config::runtime::{WorkerAffinity, http3_execution_units_per_worker};
 use log::error;
+#[cfg(unix)]
+use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
+#[cfg(unix)]
+const SOCKET_TOKEN: Token = Token(0);
+#[cfg(unix)]
+const WAKE_TOKEN: Token = Token(1);
 
 #[derive(Clone, Debug, Default)]
 pub struct ShutdownSignal(Arc<AtomicBool>);
@@ -50,6 +58,9 @@ pub trait PacketWorker: 'static {
     fn drain_with_active_polls(&mut self);
     fn drain_with_idle_polls(&mut self);
     fn set_shard_wake_signal(&mut self, _signal: ShardWakeSignal) {}
+    fn has_in_flight_requests(&self) -> bool {
+        false
+    }
 }
 
 pub trait PacketWorkerObserver: Send + Sync + 'static {
@@ -62,6 +73,8 @@ pub trait PacketWorkerObserver: Send + Sync + 'static {
 pub struct ShardWakeSignal {
     thread: thread::Thread,
     generation: Arc<AtomicUsize>,
+    #[cfg(unix)]
+    poll_waker: Option<Arc<Waker>>,
 }
 
 impl ShardWakeSignal {
@@ -69,11 +82,26 @@ impl ShardWakeSignal {
         Self {
             thread: thread::current(),
             generation: Arc::new(AtomicUsize::new(0)),
+            #[cfg(unix)]
+            poll_waker: None,
         }
+    }
+
+    #[cfg(unix)]
+    fn with_poll_waker(poll: &Poll) -> std::io::Result<Self> {
+        Ok(Self {
+            thread: thread::current(),
+            generation: Arc::new(AtomicUsize::new(0)),
+            poll_waker: Some(Arc::new(Waker::new(poll.registry(), WAKE_TOKEN)?)),
+        })
     }
 
     pub fn wake(&self) {
         self.generation.fetch_add(1, Ordering::Release);
+        #[cfg(unix)]
+        if let Some(poll_waker) = &self.poll_waker {
+            let _ = poll_waker.wake();
+        }
         self.thread.unpark();
     }
 
@@ -385,11 +413,73 @@ where
         &runtime.worker_affinity,
     );
     runtime.observer.bind_worker_slot(worker_slot);
-    let mut worker = (runtime.factory)(runtime.socket)?;
-    worker.set_shard_wake_signal(ShardWakeSignal::current());
-    while !runtime.shutdown.load(Ordering::Relaxed) {
-        worker.poll();
-    }
+    #[cfg(unix)]
+    let mut worker = {
+        runtime.socket.set_nonblocking(true).map_err(|error| {
+            format!(
+                "worker {} nonblocking socket setup failed: {error}",
+                runtime.worker_idx
+            )
+        })?;
+        let mut poll = Poll::new()
+            .map_err(|error| format!("worker {} poll setup failed: {error}", runtime.worker_idx))?;
+        let mut events = Events::with_capacity(2);
+        let socket_fd = runtime.socket.as_raw_fd();
+        let mut socket_source = SourceFd(&socket_fd);
+        poll.registry()
+            .register(&mut socket_source, SOCKET_TOKEN, Interest::READABLE)
+            .map_err(|error| {
+                format!(
+                    "worker {} socket registration failed: {error}",
+                    runtime.worker_idx
+                )
+            })?;
+        let wake_signal = ShardWakeSignal::with_poll_waker(&poll)
+            .map_err(|error| format!("worker {} wake setup failed: {error}", runtime.worker_idx))?;
+        let mut worker = (runtime.factory)(runtime.socket)?;
+        worker.set_shard_wake_signal(wake_signal);
+        while !runtime.shutdown.load(Ordering::Relaxed) {
+            let timeout = if worker.has_in_flight_requests() {
+                Duration::from_millis(1)
+            } else {
+                Duration::from_millis(50)
+            };
+            if let Err(error) = poll.poll(&mut events, Some(timeout)) {
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(format!(
+                    "worker {} wait failed: {error}",
+                    runtime.worker_idx
+                ));
+            }
+            let mut socket_ready = false;
+            let mut wake_ready = false;
+            for event in &events {
+                match event.token() {
+                    SOCKET_TOKEN => socket_ready = true,
+                    WAKE_TOKEN => wake_ready = true,
+                    _ => {}
+                }
+            }
+            if wake_ready || events.is_empty() {
+                worker.poll_idle();
+            }
+            if socket_ready {
+                worker.poll();
+            }
+        }
+        worker
+    };
+    #[cfg(not(unix))]
+    let mut worker = {
+        let mut worker = (runtime.factory)(runtime.socket)?;
+        worker.set_shard_wake_signal(ShardWakeSignal::current());
+        while !runtime.shutdown.load(Ordering::Relaxed) {
+            worker.poll();
+        }
+        worker
+    };
     worker.drain_with_active_polls();
     Ok(())
 }
@@ -517,5 +607,26 @@ mod tests {
             &mut observed_generation,
             Duration::from_secs(1),
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_wake_interrupts_a_wait() {
+        let mut poll = Poll::new().expect("create poller");
+        let mut events = Events::with_capacity(2);
+        let signal = ShardWakeSignal::with_poll_waker(&poll).expect("create wake signal");
+        let wake = signal.clone();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            wake.wake();
+        });
+        let started = Instant::now();
+
+        poll.poll(&mut events, Some(Duration::from_secs(1)))
+            .expect("poll socket and wake signal");
+
+        assert!(events.iter().any(|event| event.token() == WAKE_TOKEN));
+        assert!(started.elapsed() < Duration::from_millis(100));
+        sender.join().expect("wake sender");
     }
 }

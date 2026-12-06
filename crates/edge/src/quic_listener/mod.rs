@@ -254,6 +254,10 @@ impl Http3Service {
         self.handle_timeouts();
     }
 
+    pub(super) fn has_in_flight_requests(&self) -> bool {
+        self.connection_registry.has_active_streams()
+    }
+
     pub fn process_datagram(
         &mut self,
         peer: SocketAddr,

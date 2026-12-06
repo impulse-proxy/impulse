@@ -40,6 +40,10 @@ impl PacketWorker for Http3Service {
     fn drain_with_idle_polls(&mut self) {
         self.drain_with_idle_polls();
     }
+
+    fn has_in_flight_requests(&self) -> bool {
+        self.has_in_flight_requests()
+    }
 }
 
 impl PacketWorkerObserver for SharedRuntimeState {

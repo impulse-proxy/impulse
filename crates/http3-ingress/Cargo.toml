@@ -10,5 +10,6 @@ http.workspace = true
 impulse-config = { path = "../config" }
 impulse-contracts = { path = "../contracts" }
 log.workspace = true
+mio = { version = "1.2.3", features = ["os-poll", "os-ext"] }
 quiche.workspace = true
 socket2.workspace = true
