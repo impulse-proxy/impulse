@@ -59,6 +59,8 @@ pub struct RuntimeConfig {
     pub configured_pingora_idle_capacity: usize,
     pub fd_limited_pingora_idle_capacity: usize,
     pub effective_pingora_idle_capacity: usize,
+    pub configured_max_active_connections: usize,
+    pub fd_limited_max_active_connections: usize,
     pub pingora_idle_capacity_per_worker_by_listener: Vec<usize>,
     pub worker_affinity: WorkerAffinity,
     pub secrets: Secrets,
@@ -96,6 +98,18 @@ impl RuntimeConfig {
                 .transport
                 .topology
                 .distribute_pingora_idle_capacity(fd_limited_pingora_idle_capacity);
+        let configured_max_active_connections =
+            policies.transport.connection_limits.max_active_connections;
+        let fd_limited_max_active_connections = fd_limited_max_active_connections(
+            configured_max_active_connections,
+            available_data_plane_file_descriptors(),
+            effective_pingora_idle_capacity,
+            &policies,
+            &resolved_config,
+        );
+        let mut policies = policies;
+        policies.transport.connection_limits.max_active_connections =
+            fd_limited_max_active_connections;
         let worker_affinity = WorkerAffinity::from_topology(
             &policies.transport.topology,
             policies.transport.packet_shards_per_worker,
@@ -107,6 +121,8 @@ impl RuntimeConfig {
             configured_pingora_idle_capacity,
             fd_limited_pingora_idle_capacity,
             effective_pingora_idle_capacity,
+            configured_max_active_connections,
+            fd_limited_max_active_connections,
             pingora_idle_capacity_per_worker_by_listener,
             worker_affinity,
             secrets: resolved_config.secrets.clone(),
@@ -207,10 +223,8 @@ fn fd_limited_pingora_idle_capacity(
         .pingora_listener_groups
         .saturating_add(topology.http3_listener_groups);
     // Keep at most half the soft limit reserved for active connections so
-    // low-limit shells can retain a small idle pool. This only bounds the
-    // reservation: max_active_connections still governs admission, so high
-    // connection loads can exhaust descriptors unless the process limit is
-    // raised accordingly.
+    // low-limit shells can retain a small idle pool. Admission is separately
+    // capped against the remaining descriptor budget below.
     let active_connection_descriptors = policies
         .transport
         .connection_limits
@@ -242,6 +256,73 @@ fn fd_limited_pingora_idle_capacity(
         .saturating_add(PINGORA_POOL_RUNTIME_FD_RESERVE);
 
     configured_capacity.min(file_descriptor_limit.saturating_sub(reserved_descriptors))
+}
+
+fn fd_limited_max_active_connections(
+    configured_limit: usize,
+    file_descriptor_limit: Option<usize>,
+    idle_capacity: usize,
+    policies: &RuntimePolicySet,
+    config: &Config,
+) -> usize {
+    let Some(file_descriptor_limit) = file_descriptor_limit else {
+        return configured_limit;
+    };
+
+    let topology = &policies.transport.topology;
+    let listener_descriptors = topology
+        .listener_workers
+        .iter()
+        .map(|allocation| {
+            let pingora_sockets = if allocation.pingora_workers == 0 {
+                0
+            } else if config.performance.reuseport {
+                allocation.pingora_workers
+            } else {
+                1
+            };
+            let http3_sockets = if allocation.http3_workers == 0 {
+                0
+            } else if config.performance.reuseport || allocation.http3_workers > 1 {
+                allocation.http3_workers
+            } else {
+                1
+            };
+            pingora_sockets.saturating_add(http3_sockets)
+        })
+        .fold(0usize, usize::saturating_add);
+    let metrics_descriptors = if config.observability.metrics.enabled {
+        config
+            .observability
+            .metrics
+            .max_connections
+            .saturating_add(1)
+    } else {
+        0
+    };
+    let control_api_descriptors = if config.observability.control_api.enabled {
+        config
+            .observability
+            .control_api
+            .max_connections
+            .saturating_add(1)
+    } else {
+        0
+    };
+    let reserved_descriptors = listener_descriptors
+        .saturating_add(metrics_descriptors)
+        .saturating_add(control_api_descriptors)
+        .saturating_add(PINGORA_POOL_RUNTIME_FD_RESERVE)
+        .saturating_add(idle_capacity);
+    let connection_groups = topology
+        .pingora_listener_groups
+        .saturating_add(topology.http3_listener_groups)
+        .max(1);
+    // Budget one downstream and one upstream descriptor per active connection.
+    let active_connection_capacity =
+        file_descriptor_limit.saturating_sub(reserved_descriptors) / 2 / connection_groups;
+
+    configured_limit.min(active_connection_capacity)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

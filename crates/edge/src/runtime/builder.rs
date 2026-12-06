@@ -195,6 +195,14 @@ impl RuntimeBuilder {
             .per_upstream_inflight
             .max(1);
         let global_inflight_limit = transport_policy.connection_limits.global_inflight.max(1);
+        if config.fd_limited_max_active_connections < config.configured_max_active_connections {
+            warn!(
+                "Active connection limit reduced by file descriptor budget scope=per_listener_group configured_limit={} fd_limited_limit={} soft_limit={:?}",
+                config.configured_max_active_connections,
+                config.fd_limited_max_active_connections,
+                impulse_config::config::available_data_plane_file_descriptors(),
+            );
+        }
         info!(
             "Runtime performance concurrency effective_worker_budget={} control_plane_threads={} packet_shards_per_worker={} reuseport={} pin_http3_workers={}",
             topology.effective_worker_budget,
