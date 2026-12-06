@@ -188,7 +188,7 @@ fn record_pingora_error_for_health(
     );
     let classified = classify_upstream_proxy_error(&proxy_error)?;
     let mut transition = None;
-    record_passive_health_failure_unless_downstream(error, || {
+    record_passive_health_failure_unless_downstream(error, false, || {
         transition = observe_classified_backend_failure(ClassifiedBackendFailureInput {
             metrics_phase: "pingora_ingress",
             upstream_name: "api",

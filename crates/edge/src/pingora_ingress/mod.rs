@@ -2375,6 +2375,19 @@ fn handle_pingora_proxy_failure(
         return error;
     }
     selected.failure_handled = true;
+    let timeouts = &ctx.runtime.runtime_config.policies.timeouts;
+    let backend_response_timeout_elapsed = match (
+        ctx.selected_backend.as_ref(),
+        ctx.response_body_started_at,
+        ctx.response_body_last_progress_at,
+    ) {
+        (Some(selected), None, _) => selected.selected_at.elapsed() >= timeouts.backend_request,
+        (Some(_), Some(started_at), Some(last_progress_at)) => {
+            started_at.elapsed() >= timeouts.backend_body_total
+                || last_progress_at.elapsed() >= timeouts.backend_body_idle
+        }
+        _ => false,
+    };
     let proxy_error = classify_pingora_proxy_error(&error, protocol, reused);
     if let Some(selected) = ctx.selected_backend.as_mut() {
         selected.finish_status = Some(if matches!(proxy_error, ProxyError::Timeout) {
@@ -2383,9 +2396,18 @@ fn handle_pingora_proxy_failure(
             http::StatusCode::BAD_GATEWAY.as_u16()
         });
     }
-    record_passive_health_failure_unless_downstream(&error, || {
-        record_pingora_backend_failure(ctx, &proxy_error);
-    });
+    record_passive_health_failure_unless_downstream(
+        &error,
+        backend_response_timeout_elapsed,
+        || {
+            let health_error = if backend_response_timeout_elapsed {
+                &ProxyError::Timeout
+            } else {
+                &proxy_error
+            };
+            record_pingora_backend_failure(ctx, health_error);
+        },
+    );
 
     let Some(selected) = ctx.selected_backend.as_ref() else {
         error.set_retry(false);
@@ -2522,8 +2544,12 @@ fn record_pingora_backend_failure(ctx: &mut PingoraRequestContext, error: &Proxy
     );
 }
 
-fn record_passive_health_failure_unless_downstream(error: &Error, record: impl FnOnce()) {
-    if error.esource() != &ErrorSource::Downstream {
+fn record_passive_health_failure_unless_downstream(
+    error: &Error,
+    backend_response_timeout_elapsed: bool,
+    record: impl FnOnce(),
+) {
+    if error.esource() != &ErrorSource::Downstream || backend_response_timeout_elapsed {
         record();
     }
 }
