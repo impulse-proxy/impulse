@@ -176,6 +176,47 @@ fn downstream_pingora_errors_do_not_count_toward_passive_backend_health() {
     }
 }
 
+#[test]
+fn local_fd_exhaustion_is_detected_from_the_root_cause() {
+    use super::error::is_local_fd_exhaustion;
+    use std::io;
+
+    for code in [libc::EMFILE, libc::ENFILE] {
+        let error = Error::because(
+            ErrorType::SocketError,
+            "failed to create socket",
+            io::Error::from_raw_os_error(code),
+        );
+        assert!(is_local_fd_exhaustion(&error), "errno {code}");
+    }
+
+    let refused = Error::because(
+        ErrorType::ConnectRefused,
+        "connect",
+        io::Error::from_raw_os_error(libc::ECONNREFUSED),
+    );
+    assert!(!is_local_fd_exhaustion(&refused));
+    assert!(!is_local_fd_exhaustion(&Error::new_up(
+        ErrorType::ConnectTimedout
+    )));
+}
+
+#[test]
+fn local_fd_exhaustion_does_not_count_toward_backend_health_even_after_timeout() {
+    let error = Error::because(
+        ErrorType::SocketError,
+        "failed to create socket",
+        std::io::Error::from_raw_os_error(libc::EMFILE),
+    );
+    for timeout_elapsed in [false, true] {
+        let mut recorded = false;
+        record_passive_health_failure_unless_downstream(&error, timeout_elapsed, || {
+            recorded = true;
+        });
+        assert!(!recorded, "timeout_elapsed={timeout_elapsed}");
+    }
+}
+
 fn record_pingora_error_for_health(
     error: &Error,
     pool: &Arc<std::sync::RwLock<UpstreamPool>>,
