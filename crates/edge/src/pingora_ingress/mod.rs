@@ -1749,22 +1749,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             .ok_or_else(|| {
                 Error::explain(InternalError, "Pingora ingress client address is missing")
             })?;
-        // Snapshot policy inputs so the mutation callback can borrow the request mutably.
-        let mut policy_headers = http::HeaderMap::with_capacity(7);
-        for (name, value) in &upstream_request.headers {
-            if matches!(
-                name.as_str(),
-                "host"
-                    | "forwarded"
-                    | "x-forwarded-for"
-                    | "x-forwarded-proto"
-                    | "x-forwarded-host"
-                    | "x-request-id"
-                    | "traceparent"
-            ) {
-                policy_headers.append(name.clone(), value.clone());
-            }
-        }
+        let policy_headers = &upstream_request.headers;
         let traceparent = policy_headers
             .get("traceparent")
             .and_then(|value| value.to_str().ok());
@@ -1792,6 +1777,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 })
                 .collect::<SmallVec<[_; 4]>>()
         });
+        let mut header_overlay = impulse_bridge::request::RequestPolicyHeaderMutationOverlay::new();
         impulse_bridge::request::apply_request_policy_header_mutations(
             impulse_bridge::request::RequestPolicyHeaderInput {
                 target,
@@ -1808,12 +1794,9 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 include_host_header: true,
                 preserve_upgrade: false,
             },
-            |name, value| match value {
-                Some(value) => upstream_request.insert_header(name, value),
-                None => {
-                    upstream_request.remove_header(&name);
-                    Ok(())
-                }
+            |name, value| {
+                header_overlay.push((name, value));
+                Ok::<_, std::convert::Infallible>(())
             },
         )
         .map_err(|error| match error {
@@ -1824,8 +1807,20 @@ impl ProxyHttp for PingoraEdgeRequestService {
                     error,
                 )
             }
-            impulse_bridge::request::RequestPolicyHeaderMutationError::Apply(error) => error,
+            impulse_bridge::request::RequestPolicyHeaderMutationError::Apply(never) => {
+                match never {}
+            }
         })?;
+        for (name, value) in header_overlay {
+            match value {
+                Some(value) => {
+                    upstream_request.insert_header(name, value)?;
+                }
+                None => {
+                    upstream_request.remove_header(&name);
+                }
+            }
+        }
         Ok(())
     }
 
