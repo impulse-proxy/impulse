@@ -617,6 +617,68 @@ mod tests {
         }
     }
 
+    fn fd_limited_max_active_for(
+        config: &Config,
+        file_descriptor_limit: Option<usize>,
+        idle_capacity: usize,
+    ) -> usize {
+        let policies = RuntimePolicySet::from_config(config).expect("runtime policies");
+        fd_limited_max_active_connections(
+            policies.transport.connection_limits.max_active_connections,
+            file_descriptor_limit,
+            idle_capacity,
+            &policies,
+            config,
+        )
+    }
+
+    #[test]
+    fn fd_limited_max_active_connections_is_unchanged_without_a_limit_or_with_headroom() {
+        let config = sample_config();
+        let configured = RuntimePolicySet::from_config(&config)
+            .expect("runtime policies")
+            .transport
+            .connection_limits
+            .max_active_connections;
+        assert_eq!(fd_limited_max_active_for(&config, None, 256), configured);
+        assert_eq!(
+            fd_limited_max_active_for(&config, Some(1_000_000), 256),
+            configured
+        );
+    }
+
+    #[test]
+    fn fd_limited_max_active_connections_shrinks_with_the_descriptor_limit() {
+        let config = sample_config();
+        let at_4096 = fd_limited_max_active_for(&config, Some(4_096), 256);
+        let at_1024 = fd_limited_max_active_for(&config, Some(1_024), 256);
+        let at_256 = fd_limited_max_active_for(&config, Some(256), 62);
+        let at_128 = fd_limited_max_active_for(&config, Some(128), 0);
+
+        assert!(at_4096 > at_1024 && at_1024 > at_256 && at_256 >= at_128);
+        assert!(at_1024 > 0, "1024 must still admit connections");
+        // One downstream and one upstream descriptor per active connection
+        // must fit inside the soft limit.
+        assert!(at_1024 * 2 <= 1_024);
+        assert!(at_256 * 2 <= 256);
+        assert!(at_128 * 2 <= 128);
+    }
+
+    #[test]
+    fn fd_limited_max_active_connections_never_raises_an_explicit_limit() {
+        let mut config = sample_config();
+        config.performance.max_active_connections = 50;
+        assert_eq!(fd_limited_max_active_for(&config, Some(1_024), 256), 50);
+        assert_eq!(fd_limited_max_active_for(&config, Some(65_535), 256), 50);
+    }
+
+    #[test]
+    fn fd_limited_max_active_connections_does_not_underflow_on_tiny_limits() {
+        let config = sample_config();
+        assert_eq!(fd_limited_max_active_for(&config, Some(0), 0), 0);
+        assert_eq!(fd_limited_max_active_for(&config, Some(8), 256), 0);
+    }
+
     #[test]
     fn runtime_upstream_carries_canonical_lb_auth_and_tls_shapes() {
         let dir = tempfile::tempdir().expect("tempdir");
