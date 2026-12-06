@@ -152,3 +152,32 @@ pub struct UpstreamExchangeResponse {
     pub body: UpstreamBody,
     pub upgrade: Option<UpstreamUpgrade>,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn queued_upstream_body_frame_wakes_consumer() {
+        let (frames, mut body) = upstream_response_body_channel();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake_count = Arc::clone(&wakes);
+        let body_wake: UpstreamBodyWake = Arc::new(move || {
+            wake_count.fetch_add(1, Ordering::Relaxed);
+        });
+
+        assert!(
+            send_upstream_body_frame(
+                &frames,
+                Some(&body_wake),
+                Ok(UpstreamBodyFrame::Data(Bytes::from_static(b"body"))),
+            )
+            .await
+        );
+
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert!(matches!(body.try_recv(), Ok(Ok(UpstreamBodyFrame::Data(data))) if data == "body"));
+    }
+}
