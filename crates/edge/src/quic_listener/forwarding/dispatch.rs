@@ -644,6 +644,7 @@ impl Http3Service {
         let response_cache_store = exec_ctx.response_cache;
         let trace_span_for_upstream = req.trace_span().cloned();
         let (result_tx, result_rx) = oneshot::channel::<UpstreamResult>();
+        let shard_wake_signal = shared_ctx.shard_wake_signal.clone();
         let tunnel_mode = req.tunnel_mode();
         let bodyless_mode = req.bodyless_mode;
         let request_id = req.request_id;
@@ -780,10 +781,16 @@ impl Http3Service {
                 Ok(forward_success)
             }
             .await;
-            let _ = result_tx.send(UpstreamResult {
-                forward: result,
-                policy: policy_telemetry,
-            });
+            if result_tx
+                .send(UpstreamResult {
+                    forward: result,
+                    policy: policy_telemetry,
+                })
+                .is_ok()
+                && let Some(shard_wake_signal) = shard_wake_signal
+            {
+                shard_wake_signal.wake();
+            }
         };
         let spawned = match trace_span_for_upstream {
             Some(span) => spawn_async_task(fut.instrument(span), "upstream"),
