@@ -40,6 +40,8 @@ pub use jwt::{
     validate_parsed_jwt,
 };
 pub use request::{RequestHeaderLookup, RequestView};
+#[cfg(feature = "bench-support")]
+pub use response_cache::{bench_canonical_accept_encoding, bench_response_cache_key};
 pub use response_cache::{
     CanonicalResponseCacheKey, ResponseCacheAuthInput, ResponseCacheBypassReason,
     ResponseCacheKeyInput, ResponseCachePolicyInput, ResponseCacheRepresentation,
