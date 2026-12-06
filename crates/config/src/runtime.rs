@@ -203,15 +203,20 @@ fn fd_limited_pingora_idle_capacity(
             pingora_sockets.saturating_add(http3_sockets)
         })
         .fold(0usize, usize::saturating_add);
+    let connection_groups = topology
+        .pingora_listener_groups
+        .saturating_add(topology.http3_listener_groups);
+    // Keep at most half the soft limit reserved for active connections so
+    // low-limit shells can retain a small idle pool. This only bounds the
+    // reservation: max_active_connections still governs admission, so high
+    // connection loads can exhaust descriptors unless the process limit is
+    // raised accordingly.
     let active_connection_descriptors = policies
         .transport
         .connection_limits
         .max_active_connections
-        .saturating_mul(
-            topology
-                .pingora_listener_groups
-                .saturating_add(topology.http3_listener_groups),
-        );
+        .min(file_descriptor_limit / connection_groups.max(1) / 2)
+        .saturating_mul(connection_groups);
     let metrics_descriptors = if config.observability.metrics.enabled {
         config
             .observability
@@ -498,6 +503,37 @@ mod tests {
         );
 
         config
+    }
+
+    fn fd_limited_capacity_for(config: &Config, file_descriptor_limit: usize) -> usize {
+        let policies = RuntimePolicySet::from_config(config).expect("runtime policies");
+        let configured_capacity = config.performance.h2_pool_max_idle_per_backend;
+        fd_limited_pingora_idle_capacity(
+            configured_capacity,
+            Some(file_descriptor_limit),
+            &policies,
+            config,
+        )
+    }
+
+    #[test]
+    fn fd_limited_pingora_idle_capacity_survives_common_descriptor_limits() {
+        for file_descriptor_limit in [1_024, 4_096, 65_535] {
+            let default_config = sample_config();
+            assert_eq!(
+                fd_limited_capacity_for(&default_config, file_descriptor_limit),
+                256,
+                "default max_active_connections at fd limit {file_descriptor_limit}"
+            );
+
+            let mut explicit_config = sample_config();
+            explicit_config.performance.max_active_connections = 1_000;
+            assert_eq!(
+                fd_limited_capacity_for(&explicit_config, file_descriptor_limit),
+                256,
+                "explicit max_active_connections at fd limit {file_descriptor_limit}"
+            );
+        }
     }
 
     #[test]
