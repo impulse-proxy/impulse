@@ -21,14 +21,25 @@ use impulse_config::{
     },
     validator::validate,
 };
+use impulse_errors::classify_upstream_proxy_error;
+use impulse_lb::{
+    BackendHealthInput, BackendInput, BackendWeight, health::HealthTransition,
+    upstream_pool::UpstreamPool,
+};
 use impulse_pingora_ingress::{ConnectionAdmission, PingoraDrainState};
 use impulse_plugins::RouteExecutionClass;
-use pingora_core::{server::configuration::ServerConf, services::Service as PingoraService};
+use pingora_core::{
+    Error, ErrorType, server::configuration::ServerConf, services::Service as PingoraService,
+};
 use pingora_proxy::ProxyHttp;
 
 use super::{
     PingoraEdgeRequestService, PingoraListenerTask, PingoraRuntimeConnectionAdmission,
-    PingoraWorkerSlots, pingora_ingress_services, spawn_pingora_ingress_listener,
+    PingoraWorkerSlots, pingora_ingress_services, record_passive_health_failure_unless_downstream,
+    spawn_pingora_ingress_listener,
+};
+use crate::runtime::connection::outcome::{
+    ClassifiedBackendFailureInput, observe_classified_backend_failure,
 };
 use crate::runtime::{bundle::RuntimeBundleHandle, listener::Http3Service};
 
@@ -127,6 +138,68 @@ impl Drop for PingoraTestService {
         let _ = self.shutdown.send(true);
         self.task.abort();
     }
+}
+
+#[test]
+fn downstream_pingora_errors_do_not_count_toward_passive_backend_health() {
+    let pool = Arc::new(std::sync::RwLock::new(UpstreamPool::new([
+        BackendInput::new(
+            "backend-a",
+            "http://127.0.0.1:8080",
+            0,
+            BackendWeight::new(1),
+            Some(BackendHealthInput::new(3, 1, Duration::ZERO, false)),
+        ),
+    ])));
+    let metrics = crate::Metrics::new(1, [String::from("api")]);
+
+    for _ in 0..3 {
+        let mut error = Error::new_down(ErrorType::H2Error);
+        error.set_retry(true);
+        assert_eq!(
+            record_pingora_error_for_health(&error, &pool, &metrics),
+            None
+        );
+    }
+    assert!(pool.read().expect("health pool").is_backend_healthy(0));
+
+    for attempt in 0..3 {
+        let error = Error::new_up(ErrorType::ConnectTimedout);
+        let transition = record_pingora_error_for_health(&error, &pool, &metrics);
+        if attempt < 2 {
+            assert_eq!(transition, None);
+            assert!(pool.read().expect("health pool").is_backend_healthy(0));
+        } else {
+            assert_eq!(transition, Some(HealthTransition::EnteredCooldown));
+            assert!(!pool.read().expect("health pool").is_backend_healthy(0));
+        }
+    }
+}
+
+fn record_pingora_error_for_health(
+    error: &Error,
+    pool: &Arc<std::sync::RwLock<UpstreamPool>>,
+    metrics: &crate::Metrics,
+) -> Option<HealthTransition> {
+    let proxy_error = super::error::classify_pingora_proxy_error(
+        error,
+        super::error::PingoraUpstreamProtocol::Http2,
+        false,
+    );
+    let classified = classify_upstream_proxy_error(&proxy_error)?;
+    let mut transition = None;
+    record_passive_health_failure_unless_downstream(error, || {
+        transition = observe_classified_backend_failure(ClassifiedBackendFailureInput {
+            metrics_phase: "pingora_ingress",
+            upstream_name: "api",
+            backend_addr: "http://127.0.0.1:8080",
+            backend_index: 0,
+            upstream_pool: Some(pool),
+            metrics,
+            classified: &classified,
+        });
+    });
+    transition
 }
 
 struct TestCertPair {

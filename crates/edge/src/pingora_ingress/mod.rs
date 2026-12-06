@@ -49,7 +49,7 @@ use pingora_cache::{CacheKey, CacheMeta, CachePhase, NoCacheReason, RespCacheabl
 #[cfg(feature = "response-compression")]
 use pingora_core::protocols::http::compression::Algorithm;
 use pingora_core::{
-    Error, HTTPStatus, InternalError, Result,
+    Error, ErrorSource, HTTPStatus, InternalError, Result,
     apps::ServerApp,
     protocols::{Digest, Stream},
     server::{ShutdownWatch, configuration::ServerConf},
@@ -2383,7 +2383,9 @@ fn handle_pingora_proxy_failure(
             http::StatusCode::BAD_GATEWAY.as_u16()
         });
     }
-    record_pingora_backend_failure(ctx, &proxy_error);
+    record_passive_health_failure_unless_downstream(&error, || {
+        record_pingora_backend_failure(ctx, &proxy_error);
+    });
 
     let Some(selected) = ctx.selected_backend.as_ref() else {
         error.set_retry(false);
@@ -2518,6 +2520,12 @@ fn record_pingora_backend_failure(ctx: &mut PingoraRequestContext, error: &Proxy
         backend_id,
         transition,
     );
+}
+
+fn record_passive_health_failure_unless_downstream(error: &Error, record: impl FnOnce()) {
+    if error.esource() != &ErrorSource::Downstream {
+        record();
+    }
 }
 
 fn record_pingora_backend_response(ctx: &mut PingoraRequestContext, status: http::StatusCode) {
