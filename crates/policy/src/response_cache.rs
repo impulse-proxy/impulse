@@ -203,7 +203,7 @@ pub fn canonical_response_cache_key(
             + scheme.len()
             + authority.len()
             + target.len()
-            + accept_encoding.len()
+            + accept_encoding.len
             + 64,
     );
     push_component(&mut primary, CACHE_KEY_NAMESPACE);
@@ -213,7 +213,7 @@ pub fn canonical_response_cache_key(
     push_component(&mut primary, target.as_bytes());
     push_component(&mut primary, input.representation.as_bytes());
     push_component(&mut primary, SUPPORTED_VARY_HEADER.as_bytes());
-    push_component(&mut primary, accept_encoding.as_bytes());
+    push_canonical_accept_encoding(&mut primary, &accept_encoding);
 
     Some(CanonicalResponseCacheKey { primary })
 }
@@ -256,23 +256,63 @@ fn canonical_authority(raw: &str, scheme: &str) -> Option<String> {
     Some(canonical)
 }
 
-fn canonical_accept_encoding(raw: Option<&str>) -> String {
+struct CanonicalAcceptEncoding<'a> {
+    encodings: Vec<Cow<'a, str>>,
+    len: usize,
+}
+
+fn canonical_accept_encoding(raw: Option<&str>) -> CanonicalAcceptEncoding<'_> {
     let mut encodings = raw
         .unwrap_or_default()
         .split(',')
-        .filter_map(|encoding| {
-            let normalized = encoding
-                .split(';')
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .map(str::to_ascii_lowercase)
-                .collect::<Vec<_>>()
-                .join(";");
-            (!normalized.is_empty()).then_some(normalized)
-        })
+        .filter_map(canonical_encoding)
         .collect::<Vec<_>>();
     encodings.sort_unstable();
-    encodings.join(",")
+    let len = encodings
+        .iter()
+        .map(|encoding| encoding.len())
+        .sum::<usize>()
+        .saturating_add(encodings.len().saturating_sub(1));
+    CanonicalAcceptEncoding { encodings, len }
+}
+
+fn canonical_encoding(encoding: &str) -> Option<Cow<'_, str>> {
+    let mut parts = encoding
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let first = parts.next()?;
+    let Some(second) = parts.next() else {
+        return Some(if first.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            Cow::Owned(first.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(first)
+        });
+    };
+
+    let mut normalized = String::with_capacity(encoding.len());
+    normalized.push_str(first);
+    normalized.push(';');
+    normalized.push_str(second);
+    for part in parts {
+        normalized.push(';');
+        normalized.push_str(part);
+    }
+    normalized.make_ascii_lowercase();
+    Some(Cow::Owned(normalized))
+}
+
+fn push_canonical_accept_encoding(
+    key: &mut Vec<u8>,
+    accept_encoding: &CanonicalAcceptEncoding<'_>,
+) {
+    key.extend_from_slice(&(accept_encoding.len as u64).to_be_bytes());
+    for (index, encoding) in accept_encoding.encodings.iter().enumerate() {
+        if index > 0 {
+            key.push(b',');
+        }
+        key.extend_from_slice(encoding.as_bytes());
+    }
 }
 
 fn canonical_request_target(path_and_query: &str) -> String {
