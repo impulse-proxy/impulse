@@ -140,24 +140,31 @@ fn compressible_content_type(headers: &HeaderMap) -> bool {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .map(str::trim)
-        .map(str::to_ascii_lowercase)
     else {
         return false;
     };
 
-    content_type.starts_with("text/")
-        || matches!(
-            content_type.as_str(),
-            "application/json"
-                | "application/javascript"
-                | "application/x-javascript"
-                | "application/xml"
-                | "application/wasm"
-                | "application/x-www-form-urlencoded"
-                | "image/svg+xml"
-        )
-        || content_type.ends_with("+json")
-        || content_type.ends_with("+xml")
+    content_type
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"text/"))
+        || [
+            "application/json",
+            "application/javascript",
+            "application/x-javascript",
+            "application/xml",
+            "application/wasm",
+            "application/x-www-form-urlencoded",
+            "image/svg+xml",
+        ]
+        .iter()
+        .any(|supported| content_type.eq_ignore_ascii_case(supported))
+        || ["+json", "+xml"].iter().any(|suffix| {
+            content_type
+                .as_bytes()
+                .get(content_type.len().saturating_sub(suffix.len())..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix.as_bytes()))
+        })
 }
 
 fn accepts_gzip(headers: &HeaderMap) -> bool {
