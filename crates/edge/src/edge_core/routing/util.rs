@@ -65,10 +65,21 @@ pub fn canonical_uri_path(path_and_query: &str) -> Cow<'_, str> {
 
 /// Return a canonical request-target with the query preserved verbatim.
 pub fn canonical_request_target(path_and_query: &str) -> String {
+    canonical_request_target_cow(path_and_query).into_owned()
+}
+
+/// Canonicalize a request-target without allocating when its path is already
+/// canonical. The query component is preserved verbatim.
+pub fn canonical_request_target_cow(path_and_query: &str) -> Cow<'_, str> {
     let path = canonical_uri_path(path_and_query);
-    match path_and_query.split_once('?') {
-        Some((_, query)) => format!("{path}?{query}"),
-        None => path.into_owned(),
+    let Some((_, query)) = path_and_query.split_once('?') else {
+        return path;
+    };
+
+    if matches!(&path, Cow::Borrowed(_)) {
+        Cow::Borrowed(path_and_query)
+    } else {
+        Cow::Owned(format!("{path}?{query}"))
     }
 }
 
@@ -85,14 +96,15 @@ pub fn request_path_is_ambiguous(path_and_query: &str) -> bool {
         return true;
     }
 
-    // Percent escapes encode octets, not Latin-1 code points. Decode into a
-    // byte buffer first so invalid and overlong UTF-8 sequences cannot be
-    // reinterpreted differently by a downstream component.
-    let mut decoded = Vec::with_capacity(path.len());
+    // The input is valid UTF-8, and accepted escapes decode only to ASCII
+    // unreserved bytes, so the streamed decoded path remains valid UTF-8.
     let bytes = path.as_bytes();
     let mut index = 0;
+    let mut segment_len = 0_u8;
+    let mut segment_is_dots = true;
+
     while index < bytes.len() {
-        if bytes[index] == b'%' {
+        let decoded_byte = if bytes[index] == b'%' {
             if index + 2 >= bytes.len() {
                 return true;
             }
@@ -106,23 +118,27 @@ pub fn request_path_is_ambiguous(path_and_query: &str) -> bool {
             if !is_uri_unreserved(decoded_byte) {
                 return true;
             }
-            decoded.push(decoded_byte);
             index += 3;
+            decoded_byte
         } else {
-            decoded.push(bytes[index]);
+            let byte = bytes[index];
             index += 1;
+            byte
+        };
+
+        if decoded_byte == b'/' {
+            if segment_is_dots && matches!(segment_len, 1 | 2) {
+                return true;
+            }
+            segment_len = 0;
+            segment_is_dots = true;
+        } else {
+            segment_len = segment_len.saturating_add(1).min(3);
+            segment_is_dots &= decoded_byte == b'.';
         }
     }
 
-    let Ok(decoded) = std::str::from_utf8(&decoded) else {
-        return true;
-    };
-
-    decoded
-        .split('/')
-        .any(|segment| segment == "." || segment == "..")
-        || decoded.contains("//")
-        || decoded.contains('\\')
+    segment_is_dots && matches!(segment_len, 1 | 2)
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {

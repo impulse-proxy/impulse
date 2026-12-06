@@ -24,6 +24,18 @@ pub struct ResponseCompressionInput<'a> {
 pub fn evaluate_response_compression(
     input: ResponseCompressionInput<'_>,
 ) -> ResponseCompressionEvaluation {
+    let content_length = input
+        .response_headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok());
+    evaluate_response_compression_with_content_length(input, content_length)
+}
+
+pub fn evaluate_response_compression_with_content_length(
+    input: ResponseCompressionInput<'_>,
+    content_length: Option<usize>,
+) -> ResponseCompressionEvaluation {
     let bypass = |reason| ResponseCompressionEvaluation {
         action: ResponseCompressionAction::Bypass(reason),
         vary_accept_encoding: false,
@@ -63,12 +75,7 @@ pub fn evaluate_response_compression(
     if !compressible_content_type(input.response_headers) {
         return bypass(ResponseCompressionBypassReason::ContentType);
     }
-    let Some(content_length) = input
-        .response_headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<usize>().ok())
-    else {
+    let Some(content_length) = content_length else {
         return bypass(ResponseCompressionBypassReason::UnknownLength);
     };
     if content_length < policy.minimum_size_bytes {
@@ -133,24 +140,31 @@ fn compressible_content_type(headers: &HeaderMap) -> bool {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .map(str::trim)
-        .map(str::to_ascii_lowercase)
     else {
         return false;
     };
 
-    content_type.starts_with("text/")
-        || matches!(
-            content_type.as_str(),
-            "application/json"
-                | "application/javascript"
-                | "application/x-javascript"
-                | "application/xml"
-                | "application/wasm"
-                | "application/x-www-form-urlencoded"
-                | "image/svg+xml"
-        )
-        || content_type.ends_with("+json")
-        || content_type.ends_with("+xml")
+    content_type
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"text/"))
+        || [
+            "application/json",
+            "application/javascript",
+            "application/x-javascript",
+            "application/xml",
+            "application/wasm",
+            "application/x-www-form-urlencoded",
+            "image/svg+xml",
+        ]
+        .iter()
+        .any(|supported| content_type.eq_ignore_ascii_case(supported))
+        || ["+json", "+xml"].iter().any(|suffix| {
+            content_type
+                .as_bytes()
+                .get(content_type.len().saturating_sub(suffix.len())..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix.as_bytes()))
+        })
 }
 
 fn accepts_gzip(headers: &HeaderMap) -> bool {

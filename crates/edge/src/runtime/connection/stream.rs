@@ -37,8 +37,8 @@ use crate::{
 pub(crate) struct RequestContext {
     pub(crate) request_id: impulse_contracts::RequestId,
     pub(crate) tracing: Option<RequestTracingState>,
-    pub(crate) method: String,
-    pub(crate) path: String,
+    pub(crate) method: Arc<str>,
+    pub(crate) path: Arc<str>,
     pub(crate) authority: Option<String>,
     pub(crate) start: Instant,
     pub(crate) total_request_deadline: Instant,

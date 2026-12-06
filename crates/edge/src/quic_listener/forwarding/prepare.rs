@@ -257,10 +257,6 @@ impl PendingForward {
         Cow::Owned(headers)
     }
 
-    pub(super) fn request_headers_read_only(&self) -> Cow<'_, [quiche::h3::Header]> {
-        self.request_headers_cow()
-    }
-
     fn request_headers_for_http1_websocket_tunnel(&self) -> Cow<'_, [quiche::h3::Header]> {
         impulse_http3_ingress::adapt_h1_websocket_headers(self.request_headers_cow())
     }
@@ -453,8 +449,8 @@ impl Http3Service {
                         span_id,
                         span: trace_span.clone(),
                     }),
-                    method: method.to_string(),
-                    path: path.to_string(),
+                    method: Arc::from(method),
+                    path: Arc::from(path),
                     authority: authority.map(str::to_string),
                     start: request_start,
                     total_request_deadline: request_start,

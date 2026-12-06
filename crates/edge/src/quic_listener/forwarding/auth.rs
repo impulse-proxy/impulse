@@ -26,9 +26,10 @@ use crate::{
         auth::{
             ExternalAuthDecision, ExternalAuthDenyResponse, ExternalAuthExecutionPolicy,
             ExternalAuthRequest, ExternalAuthResponseMetadata, ExternalAuthResult,
-            ExternalAuthTaskConfig, OidcAuthorizationCheck, oidc_audience_matches,
+            ExternalAuthTaskConfig, OidcAuthorizationCheck, PendingHeaderMutation,
+            PendingHeaderOverride, canonicalize_auth_request_mutations, oidc_audience_matches,
             oidc_authorization_check, oidc_discovery_target, oidc_scope_satisfied,
-            validate_oidc_provider_metadata,
+            pending_header_override, validate_oidc_provider_metadata,
         },
         outcome::{BackendOutcomeTarget, RouteOutcomeTarget, observe_admission_outcome},
         request::{AuthCompletion, PendingForward},
@@ -341,13 +342,38 @@ fn append_external_auth_request_headers(
 fn external_auth_request_from_pending_forward(
     pending_forward: &PendingForward,
 ) -> ExternalAuthRequest<'static> {
-    let mut headers = http::HeaderMap::new();
-    for header in pending_forward.request_headers_read_only().iter() {
-        if let (Ok(name), Ok(value)) = (
-            http::header::HeaderName::from_bytes(header.name()),
-            http::header::HeaderValue::from_bytes(header.value()),
-        ) {
+    let mutations = pending_forward
+        .auth_header_mutations
+        .as_deref()
+        .map(|mutations| canonicalize_auth_request_mutations(mutations.iter().cloned()));
+    let mutation_slice = mutations.as_deref();
+    let capacity = pending_forward
+        .headers
+        .len()
+        .saturating_add(mutation_slice.map_or(0, |mutations| mutations.len()));
+    let mut headers = http::HeaderMap::with_capacity(capacity);
+    for header in pending_forward.original_request_headers() {
+        let Ok(name) = http::header::HeaderName::from_bytes(header.name()) else {
+            continue;
+        };
+        match pending_header_override(mutation_slice, name.as_str().as_bytes()) {
+            PendingHeaderOverride::Removed | PendingHeaderOverride::Value(_) => continue,
+            PendingHeaderOverride::Unchanged => {}
+        }
+        if let Ok(value) = http::header::HeaderValue::from_bytes(header.value()) {
             headers.append(name, value);
+        }
+    }
+    if let Some(mutations) = mutation_slice {
+        for mutation in mutations {
+            if let PendingHeaderMutation::Upsert { name, value } = mutation
+                && let (Ok(name), Ok(value)) = (
+                    http::header::HeaderName::from_bytes(name),
+                    http::header::HeaderValue::from_bytes(value),
+                )
+            {
+                headers.append(name, value);
+            }
         }
     }
     ExternalAuthRequest {

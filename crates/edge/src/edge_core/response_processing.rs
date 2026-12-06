@@ -261,13 +261,11 @@ pub(crate) fn process_response(input: ResponseProcessingInput<'_>) -> ResponsePr
         if !input.plugin_plan.response_policy().is_empty()
             && let Some(request_headers) = input.request_headers
         {
-            let mut compression_headers = headers.clone();
-            if !compression_headers.contains_key(http::header::CONTENT_LENGTH)
-                && let Some(content_length) =
-                    input.upstream_headers.get(http::header::CONTENT_LENGTH)
-            {
-                compression_headers.insert(http::header::CONTENT_LENGTH, content_length.clone());
-            }
+            let compression_content_length = headers
+                .get(http::header::CONTENT_LENGTH)
+                .or_else(|| input.upstream_headers.get(http::header::CONTENT_LENGTH))
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<usize>().ok());
             let _ = execute_response_plugins(
                 input.plugin_plan,
                 PluginResponseView {
@@ -282,11 +280,12 @@ pub(crate) fn process_response(input: ResponseProcessingInput<'_>) -> ResponsePr
                 },
                 |plugin, _| match plugin {
                     CompiledResponsePlugin::ResponseCompression(policy) => {
-                        compression = policy.evaluate(
+                        compression = policy.evaluate_with_content_length(
                             input.request_method,
                             request_headers,
                             input.status,
-                            &compression_headers,
+                            &headers,
+                            compression_content_length,
                         );
                         if matches!(
                             compression.action,

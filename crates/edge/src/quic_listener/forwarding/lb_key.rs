@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use impulse_lb::{LoadBalancingStrategy, RequestKeyInput};
 
 use super::*;
@@ -61,13 +63,13 @@ pub(super) enum LbKeySource {
     DefaultFallback,
 }
 
-pub(super) struct ResolvedLbKey {
-    pub(super) value: String,
+pub(super) struct ResolvedLbKey<'a> {
+    pub(super) value: Cow<'a, str>,
     #[cfg(test)]
     pub(super) source: LbKeySource,
 }
 
-fn extract_cookie_value(cookie_header: &str, cookie_name: &str) -> Option<String> {
+fn extract_cookie_value<'a>(cookie_header: &'a str, cookie_name: &str) -> Option<&'a str> {
     for pair in cookie_header.split(';') {
         let part = pair.trim();
         if part.is_empty() {
@@ -79,13 +81,13 @@ fn extract_cookie_value(cookie_header: &str, cookie_name: &str) -> Option<String
             if value.is_empty() {
                 return None;
             }
-            return Some(value.to_string());
+            return Some(value);
         }
     }
     None
 }
 
-fn extract_query_param(path: &str, param: &str) -> Option<String> {
+fn extract_query_param<'a>(path: &'a str, param: &str) -> Option<&'a str> {
     let (_, query) = path.split_once('?')?;
     for pair in query.split('&') {
         let entry = pair.trim();
@@ -94,18 +96,18 @@ fn extract_query_param(path: &str, param: &str) -> Option<String> {
         }
         let (name, value) = entry.split_once('=')?;
         if name.eq_ignore_ascii_case(param) && !value.is_empty() {
-            return Some(value.to_string());
+            return Some(value);
         }
     }
     None
 }
 
 impl Http3Service {
-    pub(in crate::quic_listener::forwarding) fn resolve_lb_key_for_runtime_request(
+    pub(in crate::quic_listener::forwarding) fn resolve_lb_key_for_runtime_request<'a>(
         lb_strategy: LoadBalancingStrategy,
         lb_key_spec: Option<&RequestKeyInput>,
-        request: &super::resolve::TargetResolutionRequest<'_>,
-    ) -> ResolvedLbKey {
+        request: &super::resolve::TargetResolutionRequest<'a>,
+    ) -> ResolvedLbKey<'a> {
         let request = LbKeyRequestParts::new(
             request.method,
             request.path,
@@ -118,55 +120,56 @@ impl Http3Service {
     }
 
     #[cfg(test)]
-    pub(in crate::quic_listener::forwarding) fn resolve_lb_key(
+    pub(in crate::quic_listener::forwarding) fn resolve_lb_key<'a>(
         lb_type: &str,
         lb_key_spec: Option<&str>,
-        request: LbKeyRequestParts<'_>,
-    ) -> ResolvedLbKey {
+        request: LbKeyRequestParts<'a>,
+    ) -> ResolvedLbKey<'a> {
         Self::resolve_lb_key_for_input(&LbKeyResolutionInput::new(lb_type, lb_key_spec, request))
     }
 
-    fn resolve_lb_key_from_runtime_parts(
+    fn resolve_lb_key_from_runtime_parts<'a>(
         lb_key_spec: &RequestKeyInput,
-        request: &LbKeyRequestParts<'_>,
-    ) -> Option<String> {
+        request: &LbKeyRequestParts<'a>,
+    ) -> Option<Cow<'a, str>> {
         match lb_key_spec {
-            RequestKeyInput::Path => Some(
+            RequestKeyInput::Path => Some(Cow::Borrowed(
                 request
                     .path
                     .split_once('?')
-                    .map_or(request.path, |(path, _)| path)
-                    .to_string(),
-            ),
-            RequestKeyInput::Authority => request.authority.map(str::to_string),
-            RequestKeyInput::Method => Some(request.method.to_string()),
-            RequestKeyInput::Cid | RequestKeyInput::StickyCid => {
-                request.cid_key.map(str::to_string)
-            }
-            RequestKeyInput::PeerIp | RequestKeyInput::ClientIp => {
-                request.client_addr.map(|address| address.ip().to_string())
-            }
+                    .map_or(request.path, |(path, _)| path),
+            )),
+            RequestKeyInput::Authority => request.authority.map(Cow::Borrowed),
+            RequestKeyInput::Method => Some(Cow::Borrowed(request.method)),
+            RequestKeyInput::Cid | RequestKeyInput::StickyCid => request.cid_key.map(Cow::Borrowed),
+            RequestKeyInput::PeerIp | RequestKeyInput::ClientIp => request
+                .client_addr
+                .map(|address| Cow::Owned(address.ip().to_string())),
             RequestKeyInput::BearerToken => request
                 .header_lookup
                 .and_then(|lookup| lookup(http::header::AUTHORIZATION.as_str()))
-                .and_then(Self::bearer_token_from_authorization_value),
+                .and_then(Self::bearer_token_from_authorization_value)
+                .map(Cow::Borrowed),
             RequestKeyInput::Header(name) => request
                 .header_lookup
                 .and_then(|lookup| lookup(name))
-                .map(str::to_owned),
+                .map(Cow::Borrowed),
             RequestKeyInput::Cookie(name) => request
                 .header_lookup
                 .and_then(|lookup| lookup(http::header::COOKIE.as_str()))
-                .and_then(|value| extract_cookie_value(value, name)),
-            RequestKeyInput::Query(name) => extract_query_param(request.path, name),
+                .and_then(|value| extract_cookie_value(value, name))
+                .map(Cow::Borrowed),
+            RequestKeyInput::Query(name) => {
+                extract_query_param(request.path, name).map(Cow::Borrowed)
+            }
         }
     }
 
     #[cfg(test)]
-    fn resolve_lb_key_from_parts(
+    fn resolve_lb_key_from_parts<'a>(
         lb_key_spec: &str,
-        request: &LbKeyRequestParts<'_>,
-    ) -> Option<String> {
+        request: &LbKeyRequestParts<'a>,
+    ) -> Option<Cow<'a, str>> {
         let spec = lb_key_spec.trim();
         if spec.is_empty() {
             return None;
@@ -178,25 +181,27 @@ impl Http3Service {
                 .split_once('?')
                 .map(|(p, _)| p)
                 .unwrap_or(request.path);
-            return Some(path_only.to_string());
+            return Some(Cow::Borrowed(path_only));
         }
         if spec.eq_ignore_ascii_case("authority") {
-            return request.authority.map(str::to_string);
+            return request.authority.map(Cow::Borrowed);
         }
         if spec.eq_ignore_ascii_case("method") {
-            return Some(request.method.to_string());
+            return Some(Cow::Borrowed(request.method));
         }
         if spec.eq_ignore_ascii_case("cid") || spec.eq_ignore_ascii_case("sticky-cid") {
-            return request.cid_key.map(str::to_string);
+            return request.cid_key.map(Cow::Borrowed);
         }
         if spec.eq_ignore_ascii_case("peer_ip") || spec.eq_ignore_ascii_case("client_ip") {
-            return request.client_addr.map(|addr| addr.ip().to_string());
+            return request
+                .client_addr
+                .map(|addr| Cow::Owned(addr.ip().to_string()));
         }
         if spec.eq_ignore_ascii_case("bearer_token") {
             let raw = request
                 .header_lookup
                 .and_then(|lookup| lookup(http::header::AUTHORIZATION.as_str()))?;
-            return Self::bearer_token_from_authorization_value(raw);
+            return Self::bearer_token_from_authorization_value(raw).map(Cow::Borrowed);
         }
 
         let (source, key_name) = spec.split_once(':')?;
@@ -209,38 +214,33 @@ impl Http3Service {
             return request
                 .header_lookup
                 .and_then(|lookup| lookup(key_name))
-                .map(str::to_owned);
+                .map(Cow::Borrowed);
         }
 
         if source.eq_ignore_ascii_case("cookie") {
             let cookie_header = request
                 .header_lookup
                 .and_then(|lookup| lookup(http::header::COOKIE.as_str()))?;
-            return extract_cookie_value(cookie_header, key_name);
+            return extract_cookie_value(cookie_header, key_name).map(Cow::Borrowed);
         }
 
         if source.eq_ignore_ascii_case("query") {
-            return extract_query_param(request.path, key_name);
+            return extract_query_param(request.path, key_name).map(Cow::Borrowed);
         }
 
         None
     }
 
-    fn default_lb_request_key_for_parts(request: &LbKeyRequestParts<'_>) -> String {
-        request
-            .authority
-            .unwrap_or(if !request.path.is_empty() {
-                request.path
-            } else {
-                request.method
-            })
-            .to_string()
+    fn default_lb_request_key_for_parts<'a>(request: &LbKeyRequestParts<'a>) -> Cow<'a, str> {
+        Cow::Borrowed(request.authority.unwrap_or(if !request.path.is_empty() {
+            request.path
+        } else {
+            request.method
+        }))
     }
 
     #[cfg(test)]
-    fn resolve_lb_key_for_input(input: &LbKeyResolutionInput<'_, '_>) -> ResolvedLbKey {
-        let default_key = Self::default_lb_request_key_for_parts(&input.request);
-
+    fn resolve_lb_key_for_input<'a>(input: &LbKeyResolutionInput<'_, 'a>) -> ResolvedLbKey<'a> {
         if let Some(spec) = input.lb_key_spec
             && let Some(value) = Self::resolve_lb_key_from_parts(spec, &input.request)
             && !value.is_empty()
@@ -256,26 +256,24 @@ impl Http3Service {
             && let Some(cid_key) = input.request.cid_key
         {
             return ResolvedLbKey {
-                value: cid_key.to_string(),
+                value: Cow::Borrowed(cid_key),
                 #[cfg(test)]
                 source: LbKeySource::StickyCidFallback,
             };
         }
 
         ResolvedLbKey {
-            value: default_key,
+            value: Self::default_lb_request_key_for_parts(&input.request),
             #[cfg(test)]
             source: LbKeySource::DefaultFallback,
         }
     }
 
-    fn resolve_lb_key_for_runtime_input(
+    fn resolve_lb_key_for_runtime_input<'a>(
         lb_strategy: LoadBalancingStrategy,
         lb_key_spec: Option<&RequestKeyInput>,
-        request: &LbKeyRequestParts<'_>,
-    ) -> ResolvedLbKey {
-        let default_key = Self::default_lb_request_key_for_parts(request);
-
+        request: &LbKeyRequestParts<'a>,
+    ) -> ResolvedLbKey<'a> {
         if let Some(spec) = lb_key_spec
             && let Some(value) = Self::resolve_lb_key_from_runtime_parts(spec, request)
             && !value.is_empty()
@@ -291,14 +289,14 @@ impl Http3Service {
             && let Some(cid_key) = request.cid_key
         {
             return ResolvedLbKey {
-                value: cid_key.to_string(),
+                value: Cow::Borrowed(cid_key),
                 #[cfg(test)]
                 source: LbKeySource::StickyCidFallback,
             };
         }
 
         ResolvedLbKey {
-            value: default_key,
+            value: Self::default_lb_request_key_for_parts(request),
             #[cfg(test)]
             source: LbKeySource::DefaultFallback,
         }
@@ -306,7 +304,7 @@ impl Http3Service {
 
     pub(in crate::quic_listener) fn bearer_token_from_authorization_value(
         raw: &str,
-    ) -> Option<String> {
+    ) -> Option<&str> {
         let raw = raw.trim();
         let split = raw.find(char::is_whitespace)?;
         let (scheme, rest) = raw.split_at(split);
@@ -317,7 +315,7 @@ impl Http3Service {
         if token.is_empty() {
             return None;
         }
-        Some(token.to_string())
+        Some(token)
     }
 }
 
@@ -348,7 +346,7 @@ mod tests {
     }
 
     fn assert_resolved(
-        resolved: ResolvedLbKey,
+        resolved: ResolvedLbKey<'_>,
         expected_value: &str,
         expected_source: LbKeySource,
     ) {

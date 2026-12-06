@@ -1421,7 +1421,7 @@ fn bodyless_request_mode_only_applies_to_empty_get_and_head() {
 #[test]
 fn connect_can_poll_upstream_before_request_fin() {
     let mut req = make_awaiting_upstream_envelope(Instant::now(), "CONNECT", false);
-    req.method = "CONNECT".to_string();
+    req.method = Arc::from("CONNECT");
     req.set_request_fin_received(false);
     if let RequestExecutionState::AwaitingUpstream(state) = &mut req.execution {
         state.request_mode = RequestMode::ConnectTunnel;
@@ -1432,7 +1432,7 @@ fn connect_can_poll_upstream_before_request_fin() {
 #[test]
 fn non_connect_requires_request_completion_before_upstream_poll() {
     let mut req = make_awaiting_upstream_envelope(Instant::now(), "GET", false);
-    req.method = "GET".to_string();
+    req.method = Arc::from("GET");
     req.set_request_fin_received(false);
     assert!(!can_poll_upstream_result(&req));
 
@@ -1472,7 +1472,7 @@ fn non_connect_requires_request_completion_before_upstream_poll() {
 fn total_request_timeout_tracks_typed_execution_phase() {
     let start = Instant::now();
     let mut req = make_dispatch_ready_envelope(start, "GET", false);
-    req.method = "GET".to_string();
+    req.method = Arc::from("GET");
     req.set_request_fin_received(false);
     assert_eq!(
         req.total_request_timeout_reason(),
@@ -1495,7 +1495,7 @@ fn total_request_timeout_tracks_typed_execution_phase() {
 #[test]
 fn connect_total_request_timeout_prefers_awaiting_upstream_bucket() {
     let mut req = make_awaiting_upstream_envelope(Instant::now(), "CONNECT", false);
-    req.method = "CONNECT".to_string();
+    req.method = Arc::from("CONNECT");
     req.set_request_fin_received(false);
     if let RequestExecutionState::AwaitingUpstream(state) = &mut req.execution {
         state.request_mode = RequestMode::ConnectTunnel;

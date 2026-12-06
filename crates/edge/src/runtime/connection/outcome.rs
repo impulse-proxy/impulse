@@ -1145,8 +1145,8 @@ mod tests {
             context: RequestContext {
                 request_id: 1,
                 tracing: None,
-                method: "GET".to_string(),
-                path: "/".to_string(),
+                method: Arc::from("GET"),
+                path: Arc::from("/"),
                 authority: None,
                 start: now,
                 total_request_deadline: now,

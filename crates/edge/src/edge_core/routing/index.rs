@@ -193,17 +193,24 @@ impl RouteIndex {
                 self.lookup_host_candidate(path, normalized_host.as_ref(), method)
             });
 
-        let default_best = self
-            .default_trie
-            .longest_prefix_with_reason(path, method, &self.upstream_methods)
-            .map(|(route, decision_reason)| HostLookupResult {
-                candidate: RouteCandidate {
-                    route,
-                    host_match_kind: HostMatchKind::Default,
-                    wildcard_suffix_len: 0,
-                },
-                decision_reason,
-            });
+        let host_match_determines_route_and_reason = host_best.is_some_and(|best| {
+            best.candidate.route.path_len >= self.default_max_path_len
+                && best.decision_reason.is_some()
+        });
+        let default_best = if host_match_determines_route_and_reason {
+            None
+        } else {
+            self.default_trie
+                .longest_prefix_with_reason(path, method, &self.upstream_methods)
+                .map(|(route, decision_reason)| HostLookupResult {
+                    candidate: RouteCandidate {
+                        route,
+                        host_match_kind: HostMatchKind::Default,
+                        wildcard_suffix_len: 0,
+                    },
+                    decision_reason,
+                })
+        };
         if let Some(best) = host_best
             && best.candidate.route.path_len >= self.default_max_path_len
         {
