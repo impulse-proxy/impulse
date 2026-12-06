@@ -222,29 +222,32 @@ impl Http3Service {
             return;
         }
 
-        // Read a UDP datagram and feed it into quiche.
-        let (len, peer) = match self
-            .socket
-            .recv_from(self.worker_context.recv_buf.as_mut_slice())
-        {
-            Ok(v) => v,
-            Err(ref e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
+        // Mio reports edge-triggered readiness, so consume every queued datagram before waiting
+        // for another readable event.
+        loop {
+            let (len, peer) = match self
+                .socket
+                .recv_from(self.worker_context.recv_buf.as_mut_slice())
             {
-                self.handle_timeouts();
-                return;
-            }
-            Err(_) => return,
-        };
+                Ok(v) => v,
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    self.handle_timeouts();
+                    return;
+                }
+                Err(_) => return,
+            };
 
-        debug!("Received UDP datagram ({} bytes)", len);
-        let local_addr = self.local_addr;
-        let packet_ptr = self.worker_context.recv_buf.as_mut_ptr();
-        // SAFETY: `packet_ptr` points into the worker context's receive buffer and remains valid
-        // for this call. We do not access that buffer again until `process_datagram_inner` returns.
-        let packet = unsafe { std::slice::from_raw_parts_mut(packet_ptr, len) };
-        self.process_datagram_inner(peer, local_addr, packet);
+            debug!("Received UDP datagram ({} bytes)", len);
+            let local_addr = self.local_addr;
+            let packet_ptr = self.worker_context.recv_buf.as_mut_ptr();
+            // SAFETY: `packet_ptr` points into the worker context's receive buffer and remains valid
+            // for this call. We do not access that buffer again until `process_datagram_inner` returns.
+            let packet = unsafe { std::slice::from_raw_parts_mut(packet_ptr, len) };
+            self.process_datagram_inner(peer, local_addr, packet);
+        }
     }
 
     pub fn poll_idle(&mut self) {
