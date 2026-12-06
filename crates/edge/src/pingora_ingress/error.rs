@@ -48,3 +48,18 @@ pub(super) fn classify_pingora_proxy_error(
         _ => ProxyError::Transport(detail),
     }
 }
+
+pub(super) fn is_local_fd_exhaustion(error: &Error) -> bool {
+    #[cfg(unix)]
+    {
+        error
+            .root_cause()
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::raw_os_error)
+            .is_some_and(|code| code == libc::EMFILE || code == libc::ENFILE)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}

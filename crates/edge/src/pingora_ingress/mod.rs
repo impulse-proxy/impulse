@@ -66,7 +66,10 @@ use smallvec::SmallVec;
 use tokio::sync::OwnedSemaphorePermit;
 
 use self::{
-    error::{PingoraUpstreamProtocol, classify_pingora_proxy_error, pingora_peer_protocol},
+    error::{
+        PingoraUpstreamProtocol, classify_pingora_proxy_error, is_local_fd_exhaustion,
+        pingora_peer_protocol,
+    },
     request::PingoraRequestContext as IngressRequestContext,
     response::{
         apply_normalized_response_headers, build_response_header, write_downstream_response,
@@ -2559,7 +2562,9 @@ fn record_passive_health_failure_unless_downstream(
     backend_response_timeout_elapsed: bool,
     record: impl FnOnce(),
 ) {
-    if error.esource() != &ErrorSource::Downstream || backend_response_timeout_elapsed {
+    if (error.esource() != &ErrorSource::Downstream || backend_response_timeout_elapsed)
+        && !is_local_fd_exhaustion(error)
+    {
         record();
     }
 }
