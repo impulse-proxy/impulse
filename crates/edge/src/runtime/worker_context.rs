@@ -13,6 +13,7 @@ const REQUEST_ID_BLOCK_SIZE: u64 = 1024;
 /// body storage local to that worker.
 pub(crate) struct DataPlaneWorkerContext {
     pub(crate) body_buffer_pool: Arc<BodyBufferPool>,
+    pub(crate) body_buf: Box<[u8; MAX_DATAGRAM_SIZE_BYTES]>,
     pub(crate) recv_buf: Box<[u8; MAX_DATAGRAM_SIZE_BYTES]>,
     pub(crate) send_buf: Box<[u8; MAX_DATAGRAM_SIZE_BYTES]>,
     next_request_id: u64,
@@ -37,6 +38,7 @@ impl Default for DataPlaneWorkerContext {
     fn default() -> Self {
         Self {
             body_buffer_pool: Arc::new(BodyBufferPool::default()),
+            body_buf: Box::new([0; MAX_DATAGRAM_SIZE_BYTES]),
             recv_buf: Box::new([0; MAX_DATAGRAM_SIZE_BYTES]),
             send_buf: Box::new([0; MAX_DATAGRAM_SIZE_BYTES]),
             next_request_id: 0,

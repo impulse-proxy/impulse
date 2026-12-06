@@ -1406,6 +1406,54 @@ fn quic_request_path_request_body_at_cap_is_accepted() {
 
 #[test]
 #[serial]
+fn quic_request_path_body_larger_than_single_read_is_forwarded_exactly() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let backend_addr = harness.start_h1_backend(|req: hyper::Request<Incoming>| async move {
+        let body = req
+            .into_body()
+            .collect()
+            .await
+            .expect("collect request body")
+            .to_bytes();
+        Ok::<_, Infallible>(Response::new(Full::new(body)))
+    });
+    let listen_addr = start_single_backend_listener(
+        &mut harness,
+        "/upload-multi-read",
+        "h1-upload-multi-read",
+        format!("http://{backend_addr}"),
+        |_| {},
+    );
+
+    let chunk1: Vec<_> = (0..70_000).map(|index| (index % 251) as u8).collect();
+    let chunk2: Vec<_> = (0..70_001).map(|index| (255 - index % 251) as u8).collect();
+    let expected: Vec<_> = chunk1.iter().chain(&chunk2).copied().collect();
+    assert!(expected.len() > impulse_edge::constants::MAX_DATAGRAM_SIZE_BYTES);
+
+    let (response, got_reset) = run_two_chunk_post_to(
+        listen_addr,
+        "localhost",
+        "/upload-multi-read",
+        chunk1,
+        chunk2,
+        Duration::ZERO,
+    )
+    .expect("multi-read request body should complete");
+
+    response.assert_status(200);
+    response.assert_body_bytes(&expected);
+    assert!(
+        !got_reset,
+        "multi-read request body should not reset stream"
+    );
+}
+
+#[test]
+#[serial]
 /// Regression: a slow over-cap producer previously escaped through a generic
 /// fallback path and surfaced as 503 instead of the bounded 413 contract.
 fn quic_request_path_slow_request_body_cap_breach_stays_on_413_path() {

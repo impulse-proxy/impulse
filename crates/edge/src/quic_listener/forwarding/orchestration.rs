@@ -746,7 +746,6 @@ impl Http3Service {
         progress_config: &StreamProgressConfig,
         request_config: &H3RequestHandlingConfig,
     ) -> Result<(), quiche::h3::Error> {
-        let mut body_buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
         let metrics = shared_ctx.metrics.as_ref();
         let resilience = shared_ctx.resilience;
         let request_finalization = &request_config.request_finalization;
@@ -959,7 +958,11 @@ impl Http3Service {
                     }
                 }
                 Ok((stream_id, quiche::h3::Event::Data)) => loop {
-                    match h3.recv_body(&mut connection.quic, stream_id, &mut body_buf) {
+                    match h3.recv_body(
+                        &mut connection.quic,
+                        stream_id,
+                        worker_context.body_buf.as_mut_slice(),
+                    ) {
                         Ok(read) => {
                             let mut shed_due_to_buffer_pressure = false;
                             let mut reject_body_for_bodyless = None::<(String, Duration)>;
@@ -1014,8 +1017,8 @@ impl Http3Service {
                                         Ok(next_state) => {
                                             req.set_body_bytes_received(next_state.bytes_received);
 
-                                            for chunk_slice in
-                                                body_buf[..read].chunks(REQUEST_CHUNK_BYTES_LIMIT)
+                                            for chunk_slice in worker_context.body_buf[..read]
+                                                .chunks(REQUEST_CHUNK_BYTES_LIMIT)
                                             {
                                                 let chunk = request_config
                                                     .body_buffer_pool

@@ -61,7 +61,7 @@ use crate::runtime::bundle::RuntimeBundleHandle;
 use crate::{
     ChannelBody, Metrics, OverloadShedReason, RouteOutcome,
     constants::{
-        DEFAULT_SCID_LEN_BYTES, MAX_DATAGRAM_SIZE_BYTES, MAX_UDP_PAYLOAD_BYTES, MIN_SCID_LEN_BYTES,
+        DEFAULT_SCID_LEN_BYTES, MAX_UDP_PAYLOAD_BYTES, MIN_SCID_LEN_BYTES,
         REQUEST_CHUNK_BYTES_LIMIT, REQUEST_CHUNK_CHANNEL_CAPACITY, RESET_TOKEN_LEN_BYTES,
         RESPONSE_CHUNK_BYTES_LIMIT, RESPONSE_CHUNK_CHANNEL_CAPACITY,
         SCID_ROTATION_PACKET_THRESHOLD, scid_rotation_interval,
@@ -507,13 +507,11 @@ impl Http3Service {
                 .close(true, 0x1, b"http3 protocol handling error");
         }
 
-        let mut send_buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
-
         if !connection.quic.is_closed() {
             Self::advance_connection_streams(
                 &self.socket,
                 &mut connection,
-                &mut send_buf,
+                self.worker_context.send_buf.as_mut_slice(),
                 &shared_ctx,
                 &exec_ctx,
                 &progress_config,
@@ -523,8 +521,16 @@ impl Http3Service {
 
         Self::maybe_rotate_scid(&mut connection, &self.metrics);
 
-        Self::flush_send(&self.socket, &mut send_buf, &mut connection);
-        Self::handle_timeout(&self.socket, &mut send_buf, &mut connection);
+        Self::flush_send(
+            &self.socket,
+            self.worker_context.send_buf.as_mut_slice(),
+            &mut connection,
+        );
+        Self::handle_timeout(
+            &self.socket,
+            self.worker_context.send_buf.as_mut_slice(),
+            &mut connection,
+        );
 
         if !connection.quic.is_closed() {
             let new_primary = self.connection_registry.register_connection(connection);
@@ -545,7 +551,7 @@ impl Http3Service {
             return;
         }
 
-        let mut send_buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
+        let mut send_buf = self.worker_context.send_buf.as_mut_slice();
         let shared_ctx = ForwardingSharedCtx {
             metrics: Arc::clone(&self.metrics),
             pinned_generation: self.runtime_state.pinned_generation(),
