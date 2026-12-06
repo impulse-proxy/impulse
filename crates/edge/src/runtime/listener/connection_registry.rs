@@ -156,6 +156,10 @@ impl ConnectionRegistry {
     }
 
     fn sync_connection_routes(&mut self, connection: &mut QuicConnection) -> Arc<[u8]> {
+        if routing_ids_unchanged(connection) {
+            return Arc::clone(&connection.primary_scid);
+        }
+
         let mut active_scids: HashSet<Arc<[u8]>> = connection
             .quic
             .source_ids()
@@ -267,6 +271,53 @@ impl ConnectionRegistry {
         self.cid_radix.clear();
         count
     }
+}
+
+fn routing_ids_unchanged(connection: &QuicConnection) -> bool {
+    let mut active_scid_count = 0;
+    let original_dcid = connection.original_dcid.as_deref();
+    let mut original_dcid_is_active = false;
+    for source_id in connection.quic.source_ids() {
+        active_scid_count += 1;
+        let source_id = source_id.as_ref();
+        if !connection.routing_scids.contains(source_id) {
+            return false;
+        }
+        original_dcid_is_active |= Some(source_id) == original_dcid;
+    }
+
+    if active_scid_count == 0 {
+        active_scid_count = 1;
+        let primary = connection.primary_scid.as_ref();
+        if !connection.routing_scids.contains(primary) {
+            return false;
+        }
+        original_dcid_is_active = Some(primary) == original_dcid;
+    }
+
+    if !connection.quic.is_established()
+        && let Some(original_dcid) = original_dcid
+        && !original_dcid_is_active
+    {
+        active_scid_count += 1;
+        if !connection.routing_scids.contains(original_dcid) {
+            return false;
+        }
+    }
+
+    if active_scid_count != connection.routing_scids.len() {
+        return false;
+    }
+
+    let active_source_id = connection.quic.source_id();
+    let active_source_id = active_source_id.as_ref();
+    if connection.routing_scids.contains(active_source_id) {
+        return active_source_id == connection.primary_scid.as_ref();
+    }
+
+    connection
+        .routing_scids
+        .contains(connection.primary_scid.as_ref())
 }
 
 fn uses_peer_route_fallback(packet_type: quiche::Type) -> bool {
