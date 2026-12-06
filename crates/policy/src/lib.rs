@@ -40,8 +40,6 @@ pub use jwt::{
     validate_parsed_jwt,
 };
 pub use request::{RequestHeaderLookup, RequestView};
-#[cfg(feature = "bench-support")]
-pub use response_cache::{bench_canonical_accept_encoding, bench_response_cache_key};
 pub use response_cache::{
     CanonicalResponseCacheKey, ResponseCacheAuthInput, ResponseCacheBypassReason,
     ResponseCacheKeyInput, ResponseCachePolicyInput, ResponseCacheRepresentation,
@@ -49,6 +47,8 @@ pub use response_cache::{
     canonical_response_cache_key, evaluate_cache_request_eligibility,
     evaluate_cache_response_eligibility, response_cache_ttl, route_auth_requires_cache_bypass,
 };
+#[cfg(feature = "bench-support")]
+pub use response_cache::{bench_canonical_accept_encoding, bench_response_cache_key};
 pub use response_compression::{
     ResponseCompressionAction, ResponseCompressionBypassReason, ResponseCompressionEvaluation,
     ResponseCompressionInput, ResponseCompressionPolicyInput, apply_gzip_response_headers,
