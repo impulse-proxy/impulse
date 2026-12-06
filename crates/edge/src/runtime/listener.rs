@@ -11,6 +11,8 @@ use tokio::sync::Semaphore;
 
 mod connection_registry;
 pub(crate) use connection_registry::ConnectionRegistry;
+#[cfg(feature = "bench-support")]
+pub use connection_registry::benchmark_round_trip as connection_registry_benchmark_round_trip;
 
 use crate::{
     Metrics,

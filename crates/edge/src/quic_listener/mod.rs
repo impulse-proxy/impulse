@@ -102,6 +102,9 @@ mod tls_runtime;
 mod validation;
 mod workers;
 
+#[cfg(feature = "bench-support")]
+pub use forwarding::BenchmarkLbKeyCase;
+
 #[cfg(feature = "jwt-auth")]
 pub(crate) use admission::{
     CompiledStaticJwtKey, compile_static_jwt_keys, log_jwt_validation_rejection,

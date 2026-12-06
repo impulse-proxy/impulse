@@ -320,6 +320,57 @@ fn routing_ids_unchanged(connection: &QuicConnection) -> bool {
         .contains(connection.primary_scid.as_ref())
 }
 
+#[cfg(feature = "bench-support")]
+pub fn benchmark_round_trip() -> impl FnMut() -> usize {
+    use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Instant};
+
+    let local: SocketAddr = "127.0.0.1:443".parse().expect("local address");
+    let peer: SocketAddr = "127.0.0.1:50000".parse().expect("peer address");
+    let scid = [1_u8, 2, 3, 4, 5, 6, 7, 8];
+    let mut config = quiche::Config::new(quiche::PROTOCOL_VERSION).expect("QUIC config");
+    config
+        .set_application_protos(quiche::h3::APPLICATION_PROTOCOL)
+        .expect("HTTP/3 ALPN");
+    let quic = quiche::accept(
+        &quiche::ConnectionId::from_ref(&scid),
+        None,
+        local,
+        peer,
+        &mut config,
+    )
+    .expect("QUIC connection");
+    let primary: Arc<[u8]> = Arc::from(scid.as_slice());
+    let connection = QuicConnection {
+        quic,
+        h3: None,
+        h3_config: Arc::new(quiche::h3::Config::new().expect("HTTP/3 config")),
+        streams: HashMap::new(),
+        requests_seen: 0,
+        peer_address: peer,
+        last_activity: Instant::now(),
+        primary_scid: Arc::clone(&primary),
+        original_dcid: None,
+        routing_scids: HashSet::from([Arc::clone(&primary)]),
+        packets_since_rotation: 0,
+        last_scid_rotation: Instant::now(),
+        tls_observed: false,
+        tls_handshake_failure_recorded: false,
+        tls_client_auth_failure_recorded: false,
+        last_peer_error_snapshot: None,
+        last_local_error_snapshot: None,
+    };
+    let mut registry = ConnectionRegistry::new();
+    registry.register_connection(connection);
+    let dcid = primary.to_vec();
+
+    move || {
+        let (connection, _) = registry
+            .take_existing_connection(&dcid, peer, quiche::Type::Short)
+            .expect("registered connection");
+        registry.register_connection(connection).len()
+    }
+}
+
 fn uses_peer_route_fallback(packet_type: quiche::Type) -> bool {
     packet_type == quiche::Type::Short
 }
