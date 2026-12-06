@@ -1782,7 +1782,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             impulse_bridge::request::RequestPolicyHeaderInput {
                 target,
                 authority: ctx.authority.as_deref(),
-                headers: &policy_headers,
+                headers: policy_headers,
                 policy_header_mutations: auth_header_mutations.as_deref().unwrap_or_default(),
                 trace: impulse_bridge::request::RequestTraceContext {
                     request_id: ctx.request_id,
