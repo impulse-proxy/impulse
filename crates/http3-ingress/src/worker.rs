@@ -17,7 +17,6 @@ use log::error;
 use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
-const PACKET_BUFFERS_PER_SHARD: usize = 8;
 const MAX_PACKET_BUFFERS: usize = 256;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
@@ -446,7 +445,7 @@ where
     let packet_buffer_capacity = config
         .shard_count
         .max(1)
-        .saturating_mul(PACKET_BUFFERS_PER_SHARD)
+        .saturating_mul(config.shard_queue_capacity.saturating_add(1))
         .min(MAX_PACKET_BUFFERS);
     let mut packet_buffers = PacketBufferPool::new(packet_buffer_capacity);
     while !runtime.shutdown.load(Ordering::Relaxed) {
