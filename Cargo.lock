@@ -1605,6 +1605,7 @@ dependencies = [
  "impulse-config",
  "impulse-contracts",
  "log",
+ "mio",
  "quiche",
  "socket2 0.5.10",
 ]
@@ -2001,6 +2002,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b18443e9c262bfe8fa82f51666e2642c53393f7e5c27b3e1aeab922cff5b9d8"
 dependencies = [
  "libc",
+ "log",
  "wasi",
  "windows-sys 0.61.2",
 ]

@@ -49,7 +49,7 @@ use pingora_cache::{CacheKey, CacheMeta, CachePhase, NoCacheReason, RespCacheabl
 #[cfg(feature = "response-compression")]
 use pingora_core::protocols::http::compression::Algorithm;
 use pingora_core::{
-    Error, HTTPStatus, InternalError, Result,
+    Error, ErrorSource, HTTPStatus, InternalError, Result,
     apps::ServerApp,
     protocols::{Digest, Stream},
     server::{ShutdownWatch, configuration::ServerConf},
@@ -66,7 +66,10 @@ use smallvec::SmallVec;
 use tokio::sync::OwnedSemaphorePermit;
 
 use self::{
-    error::{PingoraUpstreamProtocol, classify_pingora_proxy_error, pingora_peer_protocol},
+    error::{
+        PingoraUpstreamProtocol, classify_pingora_proxy_error, is_local_fd_exhaustion,
+        pingora_peer_protocol,
+    },
     request::PingoraRequestContext as IngressRequestContext,
     response::{
         apply_normalized_response_headers, build_response_header, write_downstream_response,
@@ -672,13 +675,23 @@ pub fn spawn_pingora_ingress_listener(
         .find(|allocation| allocation.pingora_workers > 0)
         .is_some_and(|allocation| allocation.listener_index == listener.listen.index);
     if first_pingora_listener {
-        log::info!(
-            "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={}",
-            total_pingora_workers,
-            configured_total_idle_capacity,
-            fd_limited_idle_capacity,
-            total_idle_capacity,
-        );
+        if fd_limited_idle_capacity < configured_total_idle_capacity {
+            log::warn!(
+                "Pingora keepalive capacity limited by file descriptor budget scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={}",
+                total_pingora_workers,
+                configured_total_idle_capacity,
+                fd_limited_idle_capacity,
+                total_idle_capacity,
+            );
+        } else {
+            log::info!(
+                "Pingora keepalive capacity scope=global total_workers={} configured_capacity={} fd_limited_capacity={} total_capacity={}",
+                total_pingora_workers,
+                configured_total_idle_capacity,
+                fd_limited_idle_capacity,
+                total_idle_capacity,
+            );
+        }
     }
     log::info!(
         "Pingora keepalive capacity scope=listener listener={} listener_workers={} total_capacity={} per_worker_capacity={}",
@@ -2375,6 +2388,19 @@ fn handle_pingora_proxy_failure(
         return error;
     }
     selected.failure_handled = true;
+    let timeouts = &ctx.runtime.runtime_config.policies.timeouts;
+    let backend_response_timeout_elapsed = match (
+        ctx.selected_backend.as_ref(),
+        ctx.response_body_started_at,
+        ctx.response_body_last_progress_at,
+    ) {
+        (Some(selected), None, _) => selected.selected_at.elapsed() >= timeouts.backend_request,
+        (Some(_), Some(started_at), Some(last_progress_at)) => {
+            started_at.elapsed() >= timeouts.backend_body_total
+                || last_progress_at.elapsed() >= timeouts.backend_body_idle
+        }
+        _ => false,
+    };
     let proxy_error = classify_pingora_proxy_error(&error, protocol, reused);
     if let Some(selected) = ctx.selected_backend.as_mut() {
         selected.finish_status = Some(if matches!(proxy_error, ProxyError::Timeout) {
@@ -2383,7 +2409,18 @@ fn handle_pingora_proxy_failure(
             http::StatusCode::BAD_GATEWAY.as_u16()
         });
     }
-    record_pingora_backend_failure(ctx, &proxy_error);
+    record_passive_health_failure_unless_downstream(
+        &error,
+        backend_response_timeout_elapsed,
+        || {
+            let health_error = if backend_response_timeout_elapsed {
+                &ProxyError::Timeout
+            } else {
+                &proxy_error
+            };
+            record_pingora_backend_failure(ctx, health_error);
+        },
+    );
 
     let Some(selected) = ctx.selected_backend.as_ref() else {
         error.set_retry(false);
@@ -2518,6 +2555,18 @@ fn record_pingora_backend_failure(ctx: &mut PingoraRequestContext, error: &Proxy
         backend_id,
         transition,
     );
+}
+
+fn record_passive_health_failure_unless_downstream(
+    error: &Error,
+    backend_response_timeout_elapsed: bool,
+    record: impl FnOnce(),
+) {
+    if (error.esource() != &ErrorSource::Downstream || backend_response_timeout_elapsed)
+        && !is_local_fd_exhaustion(error)
+    {
+        record();
+    }
 }
 
 fn record_pingora_backend_response(ctx: &mut PingoraRequestContext, status: http::StatusCode) {

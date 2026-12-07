@@ -276,6 +276,25 @@ fn canonical_accept_encoding(raw: Option<&str>) -> CanonicalAcceptEncoding<'_> {
     CanonicalAcceptEncoding { encodings, len }
 }
 
+#[cfg(feature = "bench-support")]
+pub fn bench_canonical_accept_encoding(raw: Option<&str>) -> usize {
+    let canonical = canonical_accept_encoding(raw);
+    canonical.len
+}
+
+#[cfg(feature = "bench-support")]
+pub fn bench_response_cache_key() -> usize {
+    canonical_response_cache_key(ResponseCacheKeyInput {
+        scheme: "https",
+        authority: "api.example.com",
+        path_and_query: "/api/items?limit=20",
+        representation: ResponseCacheRepresentation::Get,
+        accept_encoding: Some("gzip;q=0.8, br;q=1.0, identity;q=0"),
+        namespace: 42,
+    })
+    .map_or(0, |key| key.primary.len())
+}
+
 fn canonical_encoding(encoding: &str) -> Option<Cow<'_, str>> {
     let mut parts = encoding
         .split(';')

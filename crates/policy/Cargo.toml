@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+bench-support = []
+
 [dependencies]
 base64.workspace = true
 boring.workspace = true

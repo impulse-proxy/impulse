@@ -61,7 +61,7 @@ use crate::runtime::bundle::RuntimeBundleHandle;
 use crate::{
     ChannelBody, Metrics, OverloadShedReason, RouteOutcome,
     constants::{
-        DEFAULT_SCID_LEN_BYTES, MAX_DATAGRAM_SIZE_BYTES, MAX_UDP_PAYLOAD_BYTES, MIN_SCID_LEN_BYTES,
+        DEFAULT_SCID_LEN_BYTES, MAX_UDP_PAYLOAD_BYTES, MIN_SCID_LEN_BYTES,
         REQUEST_CHUNK_BYTES_LIMIT, REQUEST_CHUNK_CHANNEL_CAPACITY, RESET_TOKEN_LEN_BYTES,
         RESPONSE_CHUNK_BYTES_LIMIT, RESPONSE_CHUNK_CHANNEL_CAPACITY,
         SCID_ROTATION_PACKET_THRESHOLD, scid_rotation_interval,
@@ -101,6 +101,9 @@ mod startup;
 mod tls_runtime;
 mod validation;
 mod workers;
+
+#[cfg(feature = "bench-support")]
+pub use forwarding::BenchmarkLbKeyCase;
 
 #[cfg(feature = "jwt-auth")]
 pub(crate) use admission::{
@@ -215,33 +218,36 @@ impl Http3Service {
     }
 
     pub fn poll(&mut self) {
-        if !self.poll_preamble() {
-            return;
-        }
-
-        // Read a UDP datagram and feed it into quiche.
-        let (len, peer) = match self
-            .socket
-            .recv_from(self.worker_context.recv_buf.as_mut_slice())
-        {
-            Ok(v) => v,
-            Err(ref e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                self.handle_timeouts();
+        // Mio reports edge-triggered readiness, so consume every queued datagram before waiting
+        // for another readable event.
+        loop {
+            if !self.poll_preamble() {
                 return;
             }
-            Err(_) => return,
-        };
 
-        debug!("Received UDP datagram ({} bytes)", len);
-        let local_addr = self.local_addr;
-        let packet_ptr = self.worker_context.recv_buf.as_mut_ptr();
-        // SAFETY: `packet_ptr` points into the worker context's receive buffer and remains valid
-        // for this call. We do not access that buffer again until `process_datagram_inner` returns.
-        let packet = unsafe { std::slice::from_raw_parts_mut(packet_ptr, len) };
-        self.process_datagram_inner(peer, local_addr, packet);
+            let (len, peer) = match self
+                .socket
+                .recv_from(self.worker_context.recv_buf.as_mut_slice())
+            {
+                Ok(v) => v,
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    self.handle_timeouts();
+                    return;
+                }
+                Err(_) => return,
+            };
+
+            debug!("Received UDP datagram ({} bytes)", len);
+            let local_addr = self.local_addr;
+            let packet_ptr = self.worker_context.recv_buf.as_mut_ptr();
+            // SAFETY: `packet_ptr` points into the worker context's receive buffer and remains valid
+            // for this call. We do not access that buffer again until `process_datagram_inner` returns.
+            let packet = unsafe { std::slice::from_raw_parts_mut(packet_ptr, len) };
+            self.process_datagram_inner(peer, local_addr, packet);
+        }
     }
 
     pub fn poll_idle(&mut self) {
@@ -249,6 +255,10 @@ impl Http3Service {
             return;
         }
         self.handle_timeouts();
+    }
+
+    pub(super) fn has_in_flight_requests(&self) -> bool {
+        self.connection_registry.has_active_streams()
     }
 
     pub fn process_datagram(
@@ -497,13 +507,11 @@ impl Http3Service {
                 .close(true, 0x1, b"http3 protocol handling error");
         }
 
-        let mut send_buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
-
         if !connection.quic.is_closed() {
             Self::advance_connection_streams(
                 &self.socket,
                 &mut connection,
-                &mut send_buf,
+                self.worker_context.send_buf.as_mut_slice(),
                 &shared_ctx,
                 &exec_ctx,
                 &progress_config,
@@ -513,8 +521,16 @@ impl Http3Service {
 
         Self::maybe_rotate_scid(&mut connection, &self.metrics);
 
-        Self::flush_send(&self.socket, &mut send_buf, &mut connection);
-        Self::handle_timeout(&self.socket, &mut send_buf, &mut connection);
+        Self::flush_send(
+            &self.socket,
+            self.worker_context.send_buf.as_mut_slice(),
+            &mut connection,
+        );
+        Self::handle_timeout(
+            &self.socket,
+            self.worker_context.send_buf.as_mut_slice(),
+            &mut connection,
+        );
 
         if !connection.quic.is_closed() {
             let new_primary = self.connection_registry.register_connection(connection);
@@ -535,7 +551,7 @@ impl Http3Service {
             return;
         }
 
-        let mut send_buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
+        let send_buf = self.worker_context.send_buf.as_mut_slice();
         let shared_ctx = ForwardingSharedCtx {
             metrics: Arc::clone(&self.metrics),
             pinned_generation: self.runtime_state.pinned_generation(),
@@ -604,7 +620,7 @@ impl Http3Service {
                 // resets it.  Resetting on timeout would prevent quiche
                 // from receiving on_timeout() again during the drain
                 // period, causing draining connections to linger.
-                Self::flush_send(socket, &mut send_buf, connection);
+                Self::flush_send(socket, send_buf, connection);
             }
 
             if connection.quic.is_closed() {
@@ -616,7 +632,7 @@ impl Http3Service {
             Self::advance_connection_streams(
                 socket,
                 connection,
-                &mut send_buf,
+                send_buf,
                 &shared_ctx,
                 &exec_ctx,
                 &progress_config,

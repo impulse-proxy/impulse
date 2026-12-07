@@ -319,6 +319,67 @@ impl Http3Service {
     }
 }
 
+#[cfg(feature = "bench-support")]
+pub struct BenchmarkLbKeyCase {
+    key_spec: RequestKeyInput,
+    path: String,
+    authority: Option<String>,
+    headers: http::HeaderMap,
+}
+
+#[cfg(feature = "bench-support")]
+impl BenchmarkLbKeyCase {
+    pub fn cookie() -> Self {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::COOKIE,
+            http::HeaderValue::from_static("session=abc123; theme=dark"),
+        );
+        Self {
+            key_spec: RequestKeyInput::Cookie("session".to_string()),
+            path: "/api/items?tenant=west".to_string(),
+            authority: Some("api.example.com".to_string()),
+            headers,
+        }
+    }
+
+    pub fn default_key() -> Self {
+        Self {
+            key_spec: RequestKeyInput::Path,
+            path: "/api/items?tenant=west".to_string(),
+            authority: Some("api.example.com".to_string()),
+            headers: http::HeaderMap::new(),
+        }
+    }
+
+    pub fn client_ip() -> Self {
+        Self {
+            key_spec: RequestKeyInput::ClientIp,
+            path: "/api/items?tenant=west".to_string(),
+            authority: Some("api.example.com".to_string()),
+            headers: http::HeaderMap::new(),
+        }
+    }
+
+    pub fn extract(&self) -> usize {
+        let lookup = |name: &str| self.headers.get(name).and_then(|value| value.to_str().ok());
+        let request = LbKeyRequestParts::new(
+            "GET",
+            &self.path,
+            self.authority.as_deref(),
+            None,
+            Some("203.0.113.9:43100".parse().expect("benchmark client")),
+            Some(&lookup),
+        );
+        let resolved = Http3Service::resolve_lb_key_for_runtime_input(
+            LoadBalancingStrategy::LeastConnections,
+            Some(&self.key_spec),
+            &request,
+        );
+        std::hint::black_box(resolved.value.len())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{collections::HashMap, net::SocketAddr};

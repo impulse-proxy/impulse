@@ -59,6 +59,8 @@ pub struct RuntimeConfig {
     pub configured_pingora_idle_capacity: usize,
     pub fd_limited_pingora_idle_capacity: usize,
     pub effective_pingora_idle_capacity: usize,
+    pub configured_max_active_connections: usize,
+    pub fd_limited_max_active_connections: usize,
     pub pingora_idle_capacity_per_worker_by_listener: Vec<usize>,
     pub worker_affinity: WorkerAffinity,
     pub secrets: Secrets,
@@ -96,6 +98,18 @@ impl RuntimeConfig {
                 .transport
                 .topology
                 .distribute_pingora_idle_capacity(fd_limited_pingora_idle_capacity);
+        let configured_max_active_connections =
+            policies.transport.connection_limits.max_active_connections;
+        let fd_limited_max_active_connections = fd_limited_max_active_connections(
+            configured_max_active_connections,
+            available_data_plane_file_descriptors(),
+            effective_pingora_idle_capacity,
+            &policies,
+            &resolved_config,
+        );
+        let mut policies = policies;
+        policies.transport.connection_limits.max_active_connections =
+            fd_limited_max_active_connections;
         let worker_affinity = WorkerAffinity::from_topology(
             &policies.transport.topology,
             policies.transport.packet_shards_per_worker,
@@ -107,6 +121,8 @@ impl RuntimeConfig {
             configured_pingora_idle_capacity,
             fd_limited_pingora_idle_capacity,
             effective_pingora_idle_capacity,
+            configured_max_active_connections,
+            fd_limited_max_active_connections,
             pingora_idle_capacity_per_worker_by_listener,
             worker_affinity,
             secrets: resolved_config.secrets.clone(),
@@ -203,15 +219,18 @@ fn fd_limited_pingora_idle_capacity(
             pingora_sockets.saturating_add(http3_sockets)
         })
         .fold(0usize, usize::saturating_add);
+    let connection_groups = topology
+        .pingora_listener_groups
+        .saturating_add(topology.http3_listener_groups);
+    // Keep at most half the soft limit reserved for active connections so
+    // low-limit shells can retain a small idle pool. Admission is separately
+    // capped against the remaining descriptor budget below.
     let active_connection_descriptors = policies
         .transport
         .connection_limits
         .max_active_connections
-        .saturating_mul(
-            topology
-                .pingora_listener_groups
-                .saturating_add(topology.http3_listener_groups),
-        );
+        .min(file_descriptor_limit / connection_groups.max(1) / 2)
+        .saturating_mul(connection_groups);
     let metrics_descriptors = if config.observability.metrics.enabled {
         config
             .observability
@@ -237,6 +256,73 @@ fn fd_limited_pingora_idle_capacity(
         .saturating_add(PINGORA_POOL_RUNTIME_FD_RESERVE);
 
     configured_capacity.min(file_descriptor_limit.saturating_sub(reserved_descriptors))
+}
+
+fn fd_limited_max_active_connections(
+    configured_limit: usize,
+    file_descriptor_limit: Option<usize>,
+    idle_capacity: usize,
+    policies: &RuntimePolicySet,
+    config: &Config,
+) -> usize {
+    let Some(file_descriptor_limit) = file_descriptor_limit else {
+        return configured_limit;
+    };
+
+    let topology = &policies.transport.topology;
+    let listener_descriptors = topology
+        .listener_workers
+        .iter()
+        .map(|allocation| {
+            let pingora_sockets = if allocation.pingora_workers == 0 {
+                0
+            } else if config.performance.reuseport {
+                allocation.pingora_workers
+            } else {
+                1
+            };
+            let http3_sockets = if allocation.http3_workers == 0 {
+                0
+            } else if config.performance.reuseport || allocation.http3_workers > 1 {
+                allocation.http3_workers
+            } else {
+                1
+            };
+            pingora_sockets.saturating_add(http3_sockets)
+        })
+        .fold(0usize, usize::saturating_add);
+    let metrics_descriptors = if config.observability.metrics.enabled {
+        config
+            .observability
+            .metrics
+            .max_connections
+            .saturating_add(1)
+    } else {
+        0
+    };
+    let control_api_descriptors = if config.observability.control_api.enabled {
+        config
+            .observability
+            .control_api
+            .max_connections
+            .saturating_add(1)
+    } else {
+        0
+    };
+    let reserved_descriptors = listener_descriptors
+        .saturating_add(metrics_descriptors)
+        .saturating_add(control_api_descriptors)
+        .saturating_add(PINGORA_POOL_RUNTIME_FD_RESERVE)
+        .saturating_add(idle_capacity);
+    let connection_groups = topology
+        .pingora_listener_groups
+        .saturating_add(topology.http3_listener_groups)
+        .max(1);
+    // Budget one downstream and one upstream descriptor per active connection.
+    let active_connection_capacity =
+        file_descriptor_limit.saturating_sub(reserved_descriptors) / 2 / connection_groups;
+
+    configured_limit.min(active_connection_capacity)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -498,6 +584,99 @@ mod tests {
         );
 
         config
+    }
+
+    fn fd_limited_capacity_for(config: &Config, file_descriptor_limit: usize) -> usize {
+        let policies = RuntimePolicySet::from_config(config).expect("runtime policies");
+        let configured_capacity = config.performance.h2_pool_max_idle_per_backend;
+        fd_limited_pingora_idle_capacity(
+            configured_capacity,
+            Some(file_descriptor_limit),
+            &policies,
+            config,
+        )
+    }
+
+    #[test]
+    fn fd_limited_pingora_idle_capacity_survives_common_descriptor_limits() {
+        for file_descriptor_limit in [1_024, 4_096, 65_535] {
+            let default_config = sample_config();
+            assert_eq!(
+                fd_limited_capacity_for(&default_config, file_descriptor_limit),
+                256,
+                "default max_active_connections at fd limit {file_descriptor_limit}"
+            );
+
+            let mut explicit_config = sample_config();
+            explicit_config.performance.max_active_connections = 1_000;
+            assert_eq!(
+                fd_limited_capacity_for(&explicit_config, file_descriptor_limit),
+                256,
+                "explicit max_active_connections at fd limit {file_descriptor_limit}"
+            );
+        }
+    }
+
+    fn fd_limited_max_active_for(
+        config: &Config,
+        file_descriptor_limit: Option<usize>,
+        idle_capacity: usize,
+    ) -> usize {
+        let policies = RuntimePolicySet::from_config(config).expect("runtime policies");
+        fd_limited_max_active_connections(
+            policies.transport.connection_limits.max_active_connections,
+            file_descriptor_limit,
+            idle_capacity,
+            &policies,
+            config,
+        )
+    }
+
+    #[test]
+    fn fd_limited_max_active_connections_is_unchanged_without_a_limit_or_with_headroom() {
+        let config = sample_config();
+        let configured = RuntimePolicySet::from_config(&config)
+            .expect("runtime policies")
+            .transport
+            .connection_limits
+            .max_active_connections;
+        assert_eq!(fd_limited_max_active_for(&config, None, 256), configured);
+        assert_eq!(
+            fd_limited_max_active_for(&config, Some(1_000_000), 256),
+            configured
+        );
+    }
+
+    #[test]
+    fn fd_limited_max_active_connections_shrinks_with_the_descriptor_limit() {
+        let config = sample_config();
+        let at_4096 = fd_limited_max_active_for(&config, Some(4_096), 256);
+        let at_1024 = fd_limited_max_active_for(&config, Some(1_024), 256);
+        let at_256 = fd_limited_max_active_for(&config, Some(256), 62);
+        let at_128 = fd_limited_max_active_for(&config, Some(128), 0);
+
+        assert!(at_4096 > at_1024 && at_1024 > at_256 && at_256 >= at_128);
+        assert!(at_1024 > 0, "1024 must still admit connections");
+        // One downstream and one upstream descriptor per active connection
+        // must fit inside the soft limit.
+        assert!(at_1024 * 2 <= 1_024);
+        assert!(at_256 * 2 <= 256);
+        assert!(at_128 * 2 <= 128);
+    }
+
+    #[test]
+    fn fd_limited_max_active_connections_never_raises_an_explicit_limit() {
+        let mut config = sample_config();
+        config.performance.max_active_connections = 50;
+        assert_eq!(fd_limited_max_active_for(&config, Some(1_024), 256), 50);
+        assert_eq!(fd_limited_max_active_for(&config, Some(65_535), 256), 50);
+    }
+
+    #[test]
+    fn fd_limited_max_active_connections_does_not_underflow_on_tiny_limits() {
+        let config = sample_config();
+        assert_eq!(fd_limited_max_active_for(&config, Some(0), 0), 0);
+        assert_eq!(fd_limited_max_active_for(&config, Some(8), 256), 0);
     }
 
     #[test]

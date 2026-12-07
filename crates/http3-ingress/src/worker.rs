@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::{
     net::{SocketAddr, UdpSocket},
     sync::{
@@ -11,10 +13,16 @@ use std::{
 
 use impulse_config::runtime::{WorkerAffinity, http3_execution_units_per_worker};
 use log::error;
+#[cfg(unix)]
+use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
+#[cfg(unix)]
+const SOCKET_TOKEN: Token = Token(0);
+#[cfg(unix)]
+const WAKE_TOKEN: Token = Token(1);
 
 #[derive(Clone, Debug, Default)]
 pub struct ShutdownSignal(Arc<AtomicBool>);
@@ -50,6 +58,9 @@ pub trait PacketWorker: 'static {
     fn drain_with_active_polls(&mut self);
     fn drain_with_idle_polls(&mut self);
     fn set_shard_wake_signal(&mut self, _signal: ShardWakeSignal) {}
+    fn has_in_flight_requests(&self) -> bool {
+        false
+    }
 }
 
 pub trait PacketWorkerObserver: Send + Sync + 'static {
@@ -62,6 +73,8 @@ pub trait PacketWorkerObserver: Send + Sync + 'static {
 pub struct ShardWakeSignal {
     thread: thread::Thread,
     generation: Arc<AtomicUsize>,
+    #[cfg(unix)]
+    poll_waker: Option<Arc<Waker>>,
 }
 
 impl ShardWakeSignal {
@@ -69,11 +82,26 @@ impl ShardWakeSignal {
         Self {
             thread: thread::current(),
             generation: Arc::new(AtomicUsize::new(0)),
+            #[cfg(unix)]
+            poll_waker: None,
         }
+    }
+
+    #[cfg(unix)]
+    fn with_poll_waker(poll: &Poll) -> std::io::Result<Self> {
+        Ok(Self {
+            thread: thread::current(),
+            generation: Arc::new(AtomicUsize::new(0)),
+            poll_waker: Some(Arc::new(Waker::new(poll.registry(), WAKE_TOKEN)?)),
+        })
     }
 
     pub fn wake(&self) {
         self.generation.fetch_add(1, Ordering::Release);
+        #[cfg(unix)]
+        if let Some(poll_waker) = &self.poll_waker {
+            let _ = poll_waker.wake();
+        }
         self.thread.unpark();
     }
 
@@ -385,11 +413,73 @@ where
         &runtime.worker_affinity,
     );
     runtime.observer.bind_worker_slot(worker_slot);
-    let mut worker = (runtime.factory)(runtime.socket)?;
-    worker.set_shard_wake_signal(ShardWakeSignal::current());
-    while !runtime.shutdown.load(Ordering::Relaxed) {
-        worker.poll();
-    }
+    #[cfg(unix)]
+    let mut worker = {
+        runtime.socket.set_nonblocking(true).map_err(|error| {
+            format!(
+                "worker {} nonblocking socket setup failed: {error}",
+                runtime.worker_idx
+            )
+        })?;
+        let mut poll = Poll::new()
+            .map_err(|error| format!("worker {} poll setup failed: {error}", runtime.worker_idx))?;
+        let mut events = Events::with_capacity(2);
+        let socket_fd = runtime.socket.as_raw_fd();
+        let mut socket_source = SourceFd(&socket_fd);
+        poll.registry()
+            .register(&mut socket_source, SOCKET_TOKEN, Interest::READABLE)
+            .map_err(|error| {
+                format!(
+                    "worker {} socket registration failed: {error}",
+                    runtime.worker_idx
+                )
+            })?;
+        let wake_signal = ShardWakeSignal::with_poll_waker(&poll)
+            .map_err(|error| format!("worker {} wake setup failed: {error}", runtime.worker_idx))?;
+        let mut worker = (runtime.factory)(runtime.socket)?;
+        worker.set_shard_wake_signal(wake_signal);
+        while !runtime.shutdown.load(Ordering::Relaxed) {
+            let timeout = if worker.has_in_flight_requests() {
+                Duration::from_millis(1)
+            } else {
+                Duration::from_millis(50)
+            };
+            if let Err(error) = poll.poll(&mut events, Some(timeout)) {
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(format!(
+                    "worker {} wait failed: {error}",
+                    runtime.worker_idx
+                ));
+            }
+            let mut socket_ready = false;
+            let mut wake_ready = false;
+            for event in &events {
+                match event.token() {
+                    SOCKET_TOKEN => socket_ready = true,
+                    WAKE_TOKEN => wake_ready = true,
+                    _ => {}
+                }
+            }
+            if wake_ready || events.is_empty() {
+                worker.poll_idle();
+            }
+            if socket_ready {
+                worker.poll();
+            }
+        }
+        worker
+    };
+    #[cfg(not(unix))]
+    let mut worker = {
+        let mut worker = (runtime.factory)(runtime.socket)?;
+        worker.set_shard_wake_signal(ShardWakeSignal::current());
+        while !runtime.shutdown.load(Ordering::Relaxed) {
+            worker.poll();
+        }
+        worker
+    };
     worker.drain_with_active_polls();
     Ok(())
 }
@@ -478,6 +568,73 @@ fn maybe_pin_worker(worker_slot: usize, pin_http3_workers: bool, worker_affinity
 #[cfg(test)]
 mod tests {
     use super::*;
+    use impulse_config::runtime::RuntimeDataPlaneTopology;
+
+    struct NoopObserver;
+
+    impl PacketWorkerObserver for NoopObserver {
+        fn bind_worker_slot(&self, _worker_slot: usize) {}
+        fn record_queue_drop(&self, _packet_bytes: usize) {}
+        fn set_queue_bytes(&self, _queued_bytes: usize) {}
+    }
+
+    struct WakeResponseWorker {
+        socket: UdpSocket,
+        signal: Option<ShardWakeSignal>,
+        peer: Option<SocketAddr>,
+        response_ready: Arc<AtomicBool>,
+        backend_completed: mpsc::Sender<Instant>,
+    }
+
+    impl PacketWorker for WakeResponseWorker {
+        fn process_datagram(
+            &mut self,
+            peer: SocketAddr,
+            _local_addr: SocketAddr,
+            _packet: &mut [u8],
+        ) {
+            self.peer = Some(peer);
+            let ready = Arc::clone(&self.response_ready);
+            let signal = self.signal.clone().expect("worker wake signal");
+            let completed = self.backend_completed.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(11));
+                let completed_at = Instant::now();
+                ready.store(true, Ordering::Release);
+                let _ = completed.send(completed_at);
+                signal.wake();
+            });
+        }
+
+        fn poll(&mut self) {
+            let mut packet = [0; 32];
+            if let Ok((length, peer)) = self.socket.recv_from(&mut packet) {
+                let local_addr = self.socket.local_addr().expect("local address");
+                self.process_datagram(peer, local_addr, &mut packet[..length]);
+            }
+        }
+
+        fn poll_idle(&mut self) {
+            if self.response_ready.swap(false, Ordering::AcqRel)
+                && let Some(peer) = self.peer.take()
+            {
+                self.socket
+                    .send_to(b"response", peer)
+                    .expect("send completed response");
+            }
+        }
+
+        fn drain_with_active_polls(&mut self) {}
+        fn drain_with_idle_polls(&mut self) {}
+
+        fn set_shard_wake_signal(&mut self, signal: ShardWakeSignal) {
+            self.signal = Some(signal);
+        }
+
+        fn has_in_flight_requests(&self) -> bool {
+            self.peer.is_some()
+        }
+    }
 
     #[test]
     fn wake_signal_marks_its_owner_for_polling() {
@@ -517,5 +674,187 @@ mod tests {
             &mut observed_generation,
             Duration::from_secs(1),
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_wake_interrupts_a_wait() {
+        let mut poll = Poll::new().expect("create poller");
+        let mut events = Events::with_capacity(2);
+        let signal = ShardWakeSignal::with_poll_waker(&poll).expect("create wake signal");
+        let wake = signal.clone();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            wake.wake();
+        });
+        let started = Instant::now();
+
+        poll.poll(&mut events, Some(Duration::from_secs(1)))
+            .expect("poll socket and wake signal");
+
+        assert!(events.iter().any(|event| event.token() == WAKE_TOKEN));
+        assert!(started.elapsed() < Duration::from_millis(100));
+        sender.join().expect("wake sender");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn single_shard_wakes_response_without_another_datagram() {
+        let listener = match UdpSocket::bind("127.0.0.1:0") {
+            Ok(socket) => socket,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
+            Err(error) => panic!("bind listener socket: {error}"),
+        };
+        let listener_addr = listener.local_addr().expect("listener address");
+        let client = UdpSocket::bind("127.0.0.1:0").expect("bind client socket");
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .expect("set client read timeout");
+        let response_ready = Arc::new(AtomicBool::new(false));
+        let (completed_tx, completed_rx) = mpsc::channel();
+        let observer = Arc::new(NoopObserver);
+        let topology = RuntimeDataPlaneTopology {
+            cpu_capacity: 1,
+            listener_count: 0,
+            pingora_listener_groups: 0,
+            http3_listener_groups: 0,
+            configured_worker_threads: 1,
+            worker_threads_explicit: true,
+            automatic_worker_budget: 1,
+            worker_budget: 1,
+            file_descriptor_worker_capacity: None,
+            effective_worker_budget: 1,
+            listener_workers: Vec::new(),
+        };
+        let shutdown = ShutdownSignal::new();
+        let runtime = WorkerThreadRuntime {
+            worker_idx: 0,
+            worker_slot_base: 0,
+            pin_http3_workers: false,
+            worker_affinity: WorkerAffinity::from_topology(&topology, 1),
+            socket: listener,
+            factory: Arc::new({
+                let response_ready = Arc::clone(&response_ready);
+                move |socket| {
+                    Ok(WakeResponseWorker {
+                        socket,
+                        signal: None,
+                        peer: None,
+                        response_ready: Arc::clone(&response_ready),
+                        backend_completed: completed_tx.clone(),
+                    })
+                }
+            }),
+            observer,
+            shutdown: shutdown.clone(),
+        };
+        let worker = thread::spawn(move || run_single_packet_worker(runtime));
+        client
+            .send_to(b"request", listener_addr)
+            .expect("send request datagram");
+        let completed_at = completed_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("backend completion");
+        let mut response = [0; 32];
+        let result = client.recv_from(&mut response);
+        let response_delay = Instant::now().saturating_duration_since(completed_at);
+        shutdown.store(true, Ordering::Relaxed);
+        worker
+            .join()
+            .expect("worker thread")
+            .expect("worker result");
+
+        let (length, _) = result.expect("response datagram");
+        assert_eq!(&response[..length], b"response");
+        assert!(
+            response_delay < Duration::from_millis(30),
+            "response waited {response_delay:?} after backend completion"
+        );
+    }
+
+    #[test]
+    fn sharded_worker_wakes_response_on_backend_completion() {
+        let listener = match UdpSocket::bind("127.0.0.1:0") {
+            Ok(socket) => socket,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
+            Err(error) => panic!("bind listener socket: {error}"),
+        };
+        listener
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .expect("set dispatcher read timeout");
+        let listener_addr = listener.local_addr().expect("listener address");
+        let client = UdpSocket::bind("127.0.0.1:0").expect("bind client socket");
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .expect("set client read timeout");
+        let response_ready = Arc::new(AtomicBool::new(false));
+        let (completed_tx, completed_rx) = mpsc::channel();
+        let observer = Arc::new(NoopObserver);
+        let topology = RuntimeDataPlaneTopology {
+            cpu_capacity: 2,
+            listener_count: 0,
+            pingora_listener_groups: 0,
+            http3_listener_groups: 0,
+            configured_worker_threads: 2,
+            worker_threads_explicit: true,
+            automatic_worker_budget: 2,
+            worker_budget: 2,
+            file_descriptor_worker_capacity: None,
+            effective_worker_budget: 2,
+            listener_workers: Vec::new(),
+        };
+        let shutdown = ShutdownSignal::new();
+        let runtime = WorkerThreadRuntime {
+            worker_idx: 0,
+            worker_slot_base: 0,
+            pin_http3_workers: false,
+            worker_affinity: WorkerAffinity::from_topology(&topology, 2),
+            socket: listener,
+            factory: Arc::new({
+                let response_ready = Arc::clone(&response_ready);
+                move |socket| {
+                    Ok(WakeResponseWorker {
+                        socket,
+                        signal: None,
+                        peer: None,
+                        response_ready: Arc::clone(&response_ready),
+                        backend_completed: completed_tx.clone(),
+                    })
+                }
+            }),
+            observer,
+            shutdown: shutdown.clone(),
+        };
+        let worker = thread::spawn(move || {
+            run_sharded_packet_worker(
+                runtime,
+                ShardedWorkerConfig {
+                    shard_count: 2,
+                    shard_queue_capacity: 8,
+                    shard_queue_max_bytes: 4096,
+                },
+            )
+        });
+        client
+            .send_to(b"request", listener_addr)
+            .expect("send request datagram");
+        let completed_at = completed_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("backend completion");
+        let mut response = [0; 32];
+        let result = client.recv_from(&mut response);
+        let response_delay = Instant::now().saturating_duration_since(completed_at);
+        shutdown.store(true, Ordering::Relaxed);
+        worker
+            .join()
+            .expect("worker thread")
+            .expect("worker result");
+
+        let (length, _) = result.expect("response datagram");
+        assert_eq!(&response[..length], b"response");
+        assert!(
+            response_delay < Duration::from_millis(8),
+            "response waited {response_delay:?} after backend completion"
+        );
     }
 }

@@ -52,6 +52,20 @@ use crate::{
 const RESPONSE_GZIP_LEVEL: u32 = 6;
 pub(in crate::quic_listener) const RESPONSE_WRITE_COALESCE_BYTES: usize = 16 * 1024;
 
+pub(super) async fn send_response_chunk(
+    sender: &mpsc::Sender<ResponseChunk>,
+    shard_wake_signal: Option<&impulse_http3_ingress::ShardWakeSignal>,
+    chunk: ResponseChunk,
+) -> bool {
+    if sender.send(chunk).await.is_err() {
+        return false;
+    }
+    if let Some(shard_wake_signal) = shard_wake_signal {
+        shard_wake_signal.wake();
+    }
+    true
+}
+
 struct ResponseCompressionByteMetrics {
     metrics: Arc<Metrics>,
     input: usize,
@@ -1010,9 +1024,11 @@ impl Http3Service {
         deferred_start: Option<ResponseChunk>,
         pump: ResponseBodyPumpPlan,
         metrics: Arc<Metrics>,
+        shard_wake_signal: Option<impulse_http3_ingress::ShardWakeSignal>,
     ) -> (mpsc::Receiver<ResponseChunk>, Option<AbortHandle>) {
         let (chunk_tx, chunk_rx) = mpsc::channel::<ResponseChunk>(RESPONSE_CHUNK_CHANNEL_CAPACITY);
         let fail_tx = chunk_tx.clone();
+        let fail_wake_signal = shard_wake_signal.clone();
         let fut = async move {
             let mut body = response_body;
             let mut response_cache = ResponseCacheFill::new(pump.response_cache);
@@ -1060,7 +1076,9 @@ impl Http3Service {
                         if let Err(other) = other
                             && let Some(chunk) = response_body_guardrail_chunk(other)
                         {
-                            let _ = chunk_tx.send(chunk).await;
+                            let _ =
+                                send_response_chunk(&chunk_tx, shard_wake_signal.as_ref(), chunk)
+                                    .await;
                         }
                         return;
                     }
@@ -1069,13 +1087,16 @@ impl Http3Service {
                 let result = tokio::time::timeout(streaming.wait_timeout, frame_fut).await;
                 match result {
                     Err(_elapsed) => {
-                        let _ = chunk_tx
-                            .send(ResponseChunk::Timeout(response_body_wait_timeout_reason(
+                        let _ = send_response_chunk(
+                            &chunk_tx,
+                            shard_wake_signal.as_ref(),
+                            ResponseChunk::Timeout(response_body_wait_timeout_reason(
                                 pump.guardrails,
                                 body_started_at,
                                 last_body_progress_at,
-                            )))
-                            .await;
+                            )),
+                        )
+                        .await;
                         return;
                     }
                     Ok(Some(Ok(frame))) => match frame {
@@ -1104,7 +1125,12 @@ impl Http3Service {
                                     if let Err(other) = other
                                         && let Some(chunk) = response_body_guardrail_chunk(other)
                                     {
-                                        let _ = chunk_tx.send(chunk).await;
+                                        let _ = send_response_chunk(
+                                            &chunk_tx,
+                                            shard_wake_signal.as_ref(),
+                                            chunk,
+                                        )
+                                        .await;
                                     }
                                     return;
                                 }
@@ -1123,11 +1149,14 @@ impl Http3Service {
                                     chunk = match compressor.encode(&chunk, false) {
                                         Ok(chunk) => chunk,
                                         Err(error) => {
-                                            let _ = chunk_tx
-                                                .send(ResponseChunk::Error(ProxyError::Transport(
+                                            let _ = send_response_chunk(
+                                                &chunk_tx,
+                                                shard_wake_signal.as_ref(),
+                                                ResponseChunk::Error(ProxyError::Transport(
                                                     format!("response compression failed: {error}"),
-                                                )))
-                                                .await;
+                                                )),
+                                            )
+                                            .await;
                                             return;
                                         }
                                     };
@@ -1153,10 +1182,12 @@ impl Http3Service {
                                             buffered_chunks.push(chunk);
                                         }
                                         ProgressiveEmissionPolicy::StreamProgressively => {
-                                            if chunk_tx
-                                                .send(ResponseChunk::Data(chunk))
-                                                .await
-                                                .is_err()
+                                            if !send_response_chunk(
+                                                &chunk_tx,
+                                                shard_wake_signal.as_ref(),
+                                                ResponseChunk::Data(chunk),
+                                            )
+                                            .await
                                             {
                                                 return;
                                             }
@@ -1172,12 +1203,14 @@ impl Http3Service {
                                 if pump.defer_headers_until_body_validated || pump.compress_response
                                 {
                                     buffered_trailers = Some(trailer_headers);
-                                } else if chunk_tx
-                                    .send(ResponseChunk::Trailers {
+                                } else if !send_response_chunk(
+                                    &chunk_tx,
+                                    shard_wake_signal.as_ref(),
+                                    ResponseChunk::Trailers {
                                         headers: trailer_headers,
-                                    })
-                                    .await
-                                    .is_err()
+                                    },
+                                )
+                                .await
                                 {
                                     return;
                                 }
@@ -1185,7 +1218,12 @@ impl Http3Service {
                         }
                     },
                     Ok(Some(Err(error))) => {
-                        let _ = chunk_tx.send(ResponseChunk::Error(error)).await;
+                        let _ = send_response_chunk(
+                            &chunk_tx,
+                            shard_wake_signal.as_ref(),
+                            ResponseChunk::Error(error),
+                        )
+                        .await;
                         return;
                     }
                     Ok(None) => {
@@ -1193,11 +1231,14 @@ impl Http3Service {
                             match compressor.encode(&[], true) {
                                 Ok(chunk) => Some(chunk),
                                 Err(error) => {
-                                    let _ = chunk_tx
-                                        .send(ResponseChunk::Error(ProxyError::Transport(format!(
+                                    let _ = send_response_chunk(
+                                        &chunk_tx,
+                                        shard_wake_signal.as_ref(),
+                                        ResponseChunk::Error(ProxyError::Transport(format!(
                                             "response compression failed: {error}"
-                                        ))))
-                                        .await;
+                                        ))),
+                                    )
+                                    .await;
                                     return;
                                 }
                             }
@@ -1222,32 +1263,51 @@ impl Http3Service {
                             buffered_chunks.push(chunk.clone());
                         }
                         if let Some(start) = deferred_start.take()
-                            && chunk_tx.send(start).await.is_err()
+                            && !send_response_chunk(&chunk_tx, shard_wake_signal.as_ref(), start)
+                                .await
                         {
                             return;
                         }
                         if pump.defer_headers_until_body_validated {
                             for chunk in buffered_chunks {
-                                if chunk_tx.send(ResponseChunk::Data(chunk)).await.is_err() {
+                                if !send_response_chunk(
+                                    &chunk_tx,
+                                    shard_wake_signal.as_ref(),
+                                    ResponseChunk::Data(chunk),
+                                )
+                                .await
+                                {
                                     return;
                                 }
                             }
                         } else if let Some(chunk) = final_chunk
                             && !chunk.is_empty()
-                            && chunk_tx.send(ResponseChunk::Data(chunk)).await.is_err()
+                            && !send_response_chunk(
+                                &chunk_tx,
+                                shard_wake_signal.as_ref(),
+                                ResponseChunk::Data(chunk),
+                            )
+                            .await
                         {
                             return;
                         }
                         if let Some(headers) = buffered_trailers
-                            && chunk_tx
-                                .send(ResponseChunk::Trailers { headers })
-                                .await
-                                .is_err()
+                            && !send_response_chunk(
+                                &chunk_tx,
+                                shard_wake_signal.as_ref(),
+                                ResponseChunk::Trailers { headers },
+                            )
+                            .await
                         {
                             return;
                         }
                         finish_response_cache(&mut response_cache).await;
-                        let _ = chunk_tx.send(ResponseChunk::End).await;
+                        let _ = send_response_chunk(
+                            &chunk_tx,
+                            shard_wake_signal.as_ref(),
+                            ResponseChunk::End,
+                        )
+                        .await;
                         return;
                     }
                 }
@@ -1257,9 +1317,15 @@ impl Http3Service {
             (Some(handle), Some(span)) => Some(handle.spawn(fut.instrument(span)).abort_handle()),
             (Some(handle), None) => Some(handle.spawn(fut).abort_handle()),
             (None, _) => {
-                let _ = fail_tx.try_send(ResponseChunk::Error(ProxyError::RequestTransport(
-                    RequestFailure::RuntimeUnavailable,
-                )));
+                if fail_tx
+                    .try_send(ResponseChunk::Error(ProxyError::RequestTransport(
+                        RequestFailure::RuntimeUnavailable,
+                    )))
+                    .is_ok()
+                    && let Some(shard_wake_signal) = fail_wake_signal.as_ref()
+                {
+                    shard_wake_signal.wake();
+                }
                 None
             }
         };
@@ -1422,9 +1488,8 @@ impl Http3Service {
                     Self::send_response_start_headers(h3, quic, stream_id, &metadata, false)?;
                 }
                 let deferred_start = Self::into_deferred_response_start_chunk(metadata);
-                // Plain pass-through bodies are read by the worker itself; anything
-                // that needs per-chunk work (compression, cache fill, prebuffering)
-                // still gets a pump task.
+                // Plain pass-through bodies stay on the direct path. The transport wakes the
+                // owning shard when it queues an upstream body frame.
                 let (response_source, body_pump_abort) = if pump.streams_directly() {
                     let config = pump.direct_config();
                     (
@@ -1441,6 +1506,7 @@ impl Http3Service {
                         deferred_start,
                         pump,
                         Arc::clone(&shared_ctx.metrics),
+                        shared_ctx.shard_wake_signal.clone(),
                     );
                     (ResponseSource::Pump(chunk_rx), abort)
                 };
@@ -1976,6 +2042,29 @@ mod tests {
     use crate::runtime::connection::auth::{
         ExternalAuthChallengeResponse, ExternalAuthDenyResponse, ExternalAuthRedirectResponse,
     };
+
+    #[test]
+    fn response_chunk_handoff_wakes_the_owning_thread() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("create runtime");
+        let signal = impulse_http3_ingress::ShardWakeSignal::current();
+        let (sender, mut receiver) = mpsc::channel(1);
+
+        assert!(runtime.block_on(send_response_chunk(
+            &sender,
+            Some(&signal),
+            ResponseChunk::End,
+        )));
+        let started = Instant::now();
+        std::thread::park_timeout(Duration::from_secs(1));
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "response chunk did not unpark its owner"
+        );
+        assert!(matches!(receiver.try_recv(), Ok(ResponseChunk::End)));
+    }
 
     fn header_value<'a>(headers: &'a [quiche::h3::Header], name: &[u8]) -> Option<&'a [u8]> {
         headers
