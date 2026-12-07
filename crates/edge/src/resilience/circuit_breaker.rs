@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -20,7 +19,7 @@ pub struct CircuitBreakers {
     failure_threshold: u32,
     open_for: Duration,
     half_open_max_probes: u32,
-    states: Mutex<HashMap<BackendId, BreakerState>>,
+    states: Box<[Mutex<BreakerState>]>,
 }
 
 impl CircuitBreakers {
@@ -29,13 +28,17 @@ impl CircuitBreakers {
         failure_threshold: u32,
         open_for: Duration,
         half_open_max_probes: u32,
+        backend_count: usize,
     ) -> Self {
         Self {
             enabled,
             failure_threshold: failure_threshold.max(1),
             open_for,
             half_open_max_probes: half_open_max_probes.max(1),
-            states: Mutex::new(HashMap::new()),
+            states: (0..backend_count)
+                .map(|_| Mutex::new(BreakerState::default()))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
         }
     }
 
@@ -44,11 +47,13 @@ impl CircuitBreakers {
             return Some(CircuitBreakerPermit::new(self, backend, None));
         }
         let now = Instant::now();
-        let mut states = match self.states.lock() {
+        let Some(state) = self.states.get(backend.get() as usize) else {
+            return Some(CircuitBreakerPermit::new(self, backend, None));
+        };
+        let mut state = match state.lock() {
             Ok(guard) => guard,
             Err(_) => return Some(CircuitBreakerPermit::new(self, backend, None)),
         };
-        let state = states.entry(backend).or_default();
 
         if let Some(until) = state.open_until {
             if now < until {
@@ -78,11 +83,13 @@ impl CircuitBreakers {
         if !self.enabled {
             return;
         }
-        let mut states = match self.states.lock() {
+        let Some(state) = self.states.get(backend.get() as usize) else {
+            return;
+        };
+        let mut state = match state.lock() {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        let state = states.entry(backend).or_default();
         if let Some(generation) = probe_generation {
             if !state.half_open || state.half_open_generation != generation {
                 return;
@@ -104,11 +111,13 @@ impl CircuitBreakers {
             return;
         }
         let now = Instant::now();
-        let mut states = match self.states.lock() {
+        let Some(state) = self.states.get(backend.get() as usize) else {
+            return;
+        };
+        let mut state = match state.lock() {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        let state = states.entry(backend).or_default();
 
         if let Some(generation) = probe_generation {
             if !state.half_open || state.half_open_generation != generation {
@@ -132,12 +141,12 @@ impl CircuitBreakers {
     }
 
     fn release_half_open_probe(&self, backend: BackendId, generation: u64) {
-        let mut states = match self.states.lock() {
+        let Some(state) = self.states.get(backend.get() as usize) else {
+            return;
+        };
+        let mut state = match state.lock() {
             Ok(guard) => guard,
             Err(_) => return,
-        };
-        let Some(state) = states.get_mut(&backend) else {
-            return;
         };
         if state.half_open
             && state.half_open_generation == generation
@@ -205,7 +214,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_half_open_probe_releases_its_slot() {
-        let breakers = Arc::new(CircuitBreakers::new(true, 1, Duration::ZERO, 1));
+        let breakers = Arc::new(CircuitBreakers::new(true, 1, Duration::ZERO, 1, 1));
         let backend = BackendId::new(0);
         breakers
             .allow_request(backend)
@@ -233,5 +242,18 @@ mod tests {
         );
 
         assert!(breakers.allow_request(backend).is_some());
+    }
+
+    #[test]
+    fn poisoned_backend_state_fails_open_without_poisoning_other_backends() {
+        let breakers = CircuitBreakers::new(true, 1, Duration::from_secs(1), 1, 2);
+        let poison_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = breakers.states[0].lock().expect("backend state");
+            panic!("poison backend zero state");
+        }));
+        assert!(poison_result.is_err());
+
+        assert!(breakers.allow_request(BackendId::new(0)).is_some());
+        assert!(breakers.allow_request(BackendId::new(1)).is_some());
     }
 }

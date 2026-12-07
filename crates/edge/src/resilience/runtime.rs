@@ -82,6 +82,7 @@ impl RuntimeResilience {
             cb.failure_threshold,
             Duration::from_millis(cb.open_ms.max(1)),
             cb.half_open_max_probes,
+            1,
         ));
         let retry_budget = Arc::new(RetryBudget::new(
             config.retry_budget.enabled,
@@ -181,6 +182,7 @@ impl RuntimeResilience {
             admission_policy.circuit_breaker.failure_threshold,
             admission_policy.circuit_breaker.open,
             admission_policy.circuit_breaker.half_open_max_probes,
+            identities.backend_names().len(),
         ));
         let retry_budget = Arc::new(RetryBudget::new(
             admission_policy.retry_budget.enabled,

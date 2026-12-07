@@ -56,7 +56,7 @@ fn route_queue_global_cap_enforced() {
 
 #[test]
 fn circuit_breaker_opens_after_threshold() {
-    let cb = CircuitBreakers::new(true, 2, Duration::from_secs(1), 1);
+    let cb = CircuitBreakers::new(true, 2, Duration::from_secs(1), 1, 1);
     let backend = impulse_contracts::BackendId::new(0);
     cb.allow_request(backend)
         .expect("first request")
@@ -65,6 +65,24 @@ fn circuit_breaker_opens_after_threshold() {
         .expect("second request")
         .record_failure();
     assert!(cb.allow_request(backend).is_none());
+}
+
+#[test]
+fn circuit_breaker_states_are_independent_per_backend() {
+    let breakers = CircuitBreakers::new(true, 1, Duration::from_secs(60), 1, 2);
+    let failing_backend = impulse_contracts::BackendId::new(0);
+    let healthy_backend = impulse_contracts::BackendId::new(1);
+
+    breakers
+        .allow_request(failing_backend)
+        .expect("first backend request")
+        .record_failure();
+
+    assert!(breakers.allow_request(failing_backend).is_none());
+    breakers
+        .allow_request(healthy_backend)
+        .expect("other backend remains available")
+        .record_success();
 }
 
 #[test]
