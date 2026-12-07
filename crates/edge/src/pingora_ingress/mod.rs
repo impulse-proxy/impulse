@@ -259,6 +259,7 @@ impl PingoraEdgeRequestService {
                 "Pingora ingress request filter did not resolve a route",
             )
         })?;
+        #[cfg(any(feature = "response-cache", feature = "response-compression"))]
         let plugin_plan = route.runtime.plugin_plan.as_ref();
         let method = ctx.method.as_deref().ok_or_else(|| {
             Error::explain(
