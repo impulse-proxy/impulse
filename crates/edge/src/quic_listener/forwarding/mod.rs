@@ -102,9 +102,13 @@ impl H3RequestHandlingConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::atomic::Ordering, time::UNIX_EPOCH};
+    use std::sync::atomic::Ordering;
+    #[cfg(feature = "jwt-auth")]
+    use std::time::UNIX_EPOCH;
 
+    #[cfg(feature = "jwt-auth")]
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    #[cfg(feature = "jwt-auth")]
     use boring::{
         bn::{BigNum, BigNumContext},
         ec::{EcGroup, EcKey},
@@ -115,14 +119,18 @@ mod tests {
         rsa::{Padding, Rsa},
         sign::Signer,
     };
+    #[cfg(feature = "jwt-auth")]
     use hmac::{Hmac, Mac};
+    #[cfg(feature = "jwt-auth")]
     use impulse_config::{
         config::JwtAlgorithm,
         runtime::{
             RuntimeAuthPolicy, RuntimeJwtAuth, RuntimeJwtVerificationKey, RuntimeUpstreamPolicy,
         },
     };
+    #[cfg(feature = "jwt-auth")]
     use serde_json::Value;
+    #[cfg(feature = "jwt-auth")]
     use sha2::Sha256;
 
     use super::{auth::append_auth_request_headers, *};
@@ -159,6 +167,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn test_hs256_jwt(secret: &str, claims: serde_json::Value, alg: &str) -> String {
         let header = serde_json::json!({ "alg": alg, "typ": "JWT" });
         let signing_input = test_signing_input(&header, &claims);
@@ -172,6 +181,7 @@ mod tests {
         test_signed_jwt(header, claims, signature)
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn test_rs256_jwt(key: &PKey<Private>, kid: Option<&str>, claims: serde_json::Value) -> String {
         let header = serde_json::json!({
             "alg": "RS256",
@@ -187,6 +197,7 @@ mod tests {
         test_signed_jwt(header, claims, signer.sign_to_vec().expect("rsa signature"))
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn test_es256_jwt(
         key: &EcKey<Private>,
         kid: Option<&str>,
@@ -208,12 +219,14 @@ mod tests {
         test_signed_jwt(header, claims, jose_signature)
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn test_signing_input(header: &serde_json::Value, claims: &serde_json::Value) -> String {
         let header = URL_SAFE_NO_PAD.encode(serde_json::to_vec(header).expect("serialize header"));
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).expect("serialize claims"));
         format!("{header}.{payload}")
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn test_signed_jwt(
         header: serde_json::Value,
         claims: serde_json::Value,
@@ -224,6 +237,7 @@ mod tests {
         format!("{signing_input}.{signature}")
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn der_ecdsa_signature_to_jose(der_signature: &[u8]) -> Vec<u8> {
         let sig = EcdsaSig::from_der(der_signature).expect("ecdsa der");
         let mut jose = sig.r().to_vec_padded(32).expect("ecdsa r");
@@ -231,6 +245,7 @@ mod tests {
         jose
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn ec_public_jwk(key: &EcKey<Private>, kid: Option<&str>) -> String {
         let mut ctx = BigNumContext::new().expect("bn ctx");
         let mut x = BigNum::new().expect("x");
@@ -250,6 +265,7 @@ mod tests {
         .to_string()
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn rsa_public_jwk(
         key: &PKey<Private>,
         kid: Option<&str>,
@@ -354,6 +370,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn hs256_jwt_validation_enforces_signature_and_claims() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -445,6 +462,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_rejects_algorithms_by_policy_with_stable_reasons() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -475,6 +493,7 @@ mod tests {
         assert_eq!(failure.reason.as_str(), "algorithm_not_allowed");
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_rejects_missing_required_kid_with_stable_reason() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -505,6 +524,7 @@ mod tests {
         assert_eq!(failure.reason.as_str(), "missing_kid");
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn rs256_jwt_validation_accepts_static_pem_keys() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -541,6 +561,7 @@ mod tests {
         assert_eq!(validated.algorithm, JwtAlgorithm::Rs256);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn rs256_jwt_validation_allows_missing_kid_when_exactly_one_key_matches() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -577,6 +598,7 @@ mod tests {
         assert_eq!(validated.algorithm, JwtAlgorithm::Rs256);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn rs256_jwt_validation_rejects_missing_kid_when_multiple_keys_match() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -630,6 +652,7 @@ mod tests {
         assert_eq!(failure.reason.as_str(), "ambiguous_verification_key");
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn es256_jwt_validation_accepts_static_jwk_keys() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -663,6 +686,7 @@ mod tests {
         assert_eq!(validated.algorithm, JwtAlgorithm::Es256);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_rejects_invalid_key_type_for_declared_algorithm() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -709,6 +733,7 @@ mod tests {
         assert_eq!(failure.reason.as_str(), "invalid_key_type");
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_rejects_valid_signature_for_wrong_issuer() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -749,6 +774,7 @@ mod tests {
         assert_eq!(failure.reason.as_str(), "issuer_mismatch");
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_accepts_tokens_against_multiple_issuer_and_audience_values() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -779,6 +805,7 @@ mod tests {
         assert_eq!(validated.algorithm, JwtAlgorithm::Hs256);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_rejects_rsa_keys_below_the_minimum_modulus_size() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -817,6 +844,7 @@ mod tests {
         assert_eq!(failure.reason.as_str(), "key_too_weak");
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_rejects_static_keys_that_collide_on_the_requested_kid() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -863,6 +891,7 @@ mod tests {
         assert_eq!(failure.reason.as_str(), "ambiguous_verification_key");
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_rejects_unsupported_ec_curve() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -900,6 +929,7 @@ mod tests {
         assert_eq!(failure.reason.as_str(), "unsupported_curve");
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn rs256_jwt_validation_accepts_remote_jwks_cached_keys() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -950,6 +980,7 @@ mod tests {
         super::super::admission::clear_jwks_cache_for_test(jwks_url);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn es256_jwt_validation_accepts_stale_remote_jwks_keys() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -994,6 +1025,7 @@ mod tests {
         super::super::admission::clear_jwks_cache_for_test(jwks_url);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_rejects_unavailable_remote_jwks_source() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -1033,6 +1065,7 @@ mod tests {
         super::super::admission::clear_jwks_cache_for_test(jwks_url);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_validation_rejects_invalid_remote_jwks_source() {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -1072,6 +1105,7 @@ mod tests {
         super::super::admission::clear_jwks_cache_for_test(jwks_url);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwks_normalization_filters_keys_by_policy() {
         let rsa = Rsa::generate(2048).expect("rsa key");
@@ -1127,6 +1161,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwks_normalization_rejects_duplicate_kid_entries() {
         let first = Rsa::generate(2048).expect("first rsa");
@@ -1165,6 +1200,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwt_rbac_requires_configured_scopes_and_roles() {
         let policy = RuntimeUpstreamPolicy {

@@ -295,7 +295,9 @@ mod tests {
         time::{Duration, UNIX_EPOCH},
     };
 
+    #[cfg(feature = "jwt-auth")]
     use base64::{Engine as _engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    #[cfg(feature = "jwt-auth")]
     use boring::{
         hash::MessageDigest,
         pkey::{PKey, Private},
@@ -314,10 +316,11 @@ mod tests {
     use tokio::sync::Semaphore;
 
     use super::*;
-    use crate::{
-        quic_listener::admission::jwt::parse_jose_header, resilience::runtime::RuntimeResilience,
-    };
+    #[cfg(feature = "jwt-auth")]
+    use crate::quic_listener::admission::jwt::parse_jose_header;
+    use crate::resilience::runtime::RuntimeResilience;
 
+    #[cfg(feature = "jwt-auth")]
     fn test_rs256_jwt(key: &PKey<Private>, kid: &str, claims: serde_json::Value) -> String {
         let header = URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&serde_json::json!({
@@ -339,6 +342,7 @@ mod tests {
         format!("{signing_input}.{signature}")
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn test_rsa_public_jwk(key: &PKey<Private>, kid: &str) -> Value {
         let rsa = key.rsa().expect("rsa key");
         serde_json::json!({
@@ -434,6 +438,7 @@ mod tests {
         vec![Arc::new(Semaphore::new(1))]
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn test_runtime_config_with_jwks_auth(jwt: JwtAuth) -> RuntimeConfig {
         RuntimeConfig::from_config(&Config {
             version: 1,
@@ -492,6 +497,7 @@ mod tests {
         .expect("runtime config")
     }
 
+    #[cfg(feature = "jwt-auth")]
     fn test_jwks_source(
         jwks_url: &str,
         allowed_algorithms: Vec<JwtAlgorithm>,
@@ -903,6 +909,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[tokio::test(flavor = "current_thread")]
     #[serial(jwks_cache)]
     async fn startup_jwks_refresh_populates_active_key_set() {
@@ -941,6 +948,7 @@ mod tests {
         assert_eq!(snapshot.active_keys.len(), 1);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     #[serial(jwks_cache)]
     fn require_ready_startup_preflight_fails_when_jwks_is_unreachable() {
@@ -972,6 +980,7 @@ mod tests {
         clear_jwks_cache_for_test(jwks_url);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     #[serial(jwks_cache)]
     fn startup_preflight_without_jwks_does_not_evict_unrelated_cached_sources() {
@@ -1081,6 +1090,7 @@ mod tests {
         clear_jwks_cache_for_test(jwks_url);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn runtime_jwks_sources_merge_same_url_policies_deterministically() {
         let jwks_url = "https://issuer.example.com/shared-jwks.json?token=secret";
@@ -1141,6 +1151,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwks_cache_reconcile_evicts_removed_sources() {
         let active_url = "https://issuer.example.com/reconcile-active.json";
@@ -1170,6 +1181,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jwks_cache_reconcile_updates_active_source_in_place_without_resetting_state() {
         let jwks_url = "https://issuer.example.com/reconcile-update.json";
@@ -1240,6 +1252,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     #[serial(jwks_cache)]
     fn stale_jwks_cache_beyond_configured_limit_rejects_requests() {
@@ -1319,6 +1332,7 @@ mod tests {
         clear_jwks_cache_for_test(jwks_url);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[tokio::test(flavor = "current_thread")]
     #[serial(jwks_cache)]
     async fn refresh_transport_failure_retains_last_known_good_keys_and_keeps_validating() {
@@ -1394,6 +1408,7 @@ mod tests {
         clear_jwks_cache_for_test(jwks_url);
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn jose_header_parsing_maps_supported_algorithms_and_rejects_the_rest() {
         let parsed = parse_jose_header(br#"{"alg":"RS256","typ":"JWT","kid":"key-1"}"#)
@@ -1433,6 +1448,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn static_key_parsing_reports_distinct_failures_for_pem_and_jwk_material() {
         assert_eq!(
@@ -1467,6 +1483,7 @@ mod tests {
         assert!(parse_pem_verification_key(&ec_pem, JwtAlgorithm::Es256).is_ok());
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[test]
     fn cache_state_transitions_track_ttl_staleness_and_retention_windows() {
         let start = Instant::now();
@@ -1539,6 +1556,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[tokio::test(flavor = "current_thread")]
     #[serial(jwks_cache)]
     async fn unknown_kid_rejects_current_request_and_triggers_refresh_hint() {
@@ -1620,6 +1638,7 @@ mod tests {
         panic!("on-demand jwks refresh did not publish the rotated kid");
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[tokio::test(flavor = "current_thread")]
     #[serial(jwks_cache)]
     async fn refresh_retains_temporarily_dropped_old_key_during_rollover_overlap() {
@@ -1681,6 +1700,7 @@ mod tests {
         assert!(validate_jwt_token(new_token.as_str(), &jwt, now).is_ok());
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[tokio::test(flavor = "current_thread")]
     #[serial(jwks_cache)]
     async fn refresh_replaces_key_material_when_issuer_reuses_existing_kid() {
@@ -1747,6 +1767,7 @@ mod tests {
         assert!(validate_jwt_token(new_token.as_str(), &jwt, now).is_ok());
     }
 
+    #[cfg(feature = "jwt-auth")]
     #[tokio::test(flavor = "current_thread")]
     #[serial(jwks_cache)]
     async fn empty_or_broken_refresh_quarantines_replacement_and_retains_last_known_good_keys() {
