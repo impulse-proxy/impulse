@@ -383,6 +383,7 @@ impl Http3Service {
             .as_ref()
             .and_then(|state| state.response_plugin_plan.as_deref())
             .unwrap_or(&pending_forward.plugin_plan);
+        #[cfg(any(feature = "response-cache", feature = "response-compression"))]
         let has_response_plugins =
             !plugin_plan.cache_policy().is_empty() || !plugin_plan.response_policy().is_empty();
         #[cfg(feature = "response-compression")]
