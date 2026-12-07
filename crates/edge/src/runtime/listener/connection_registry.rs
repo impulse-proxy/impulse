@@ -71,8 +71,10 @@ impl ConnectionRegistry {
         let mut connection = self.connections.remove(dcid)?;
         debug!("Found existing connection for DCID: {:02x?}", dcid);
         let primary = Arc::clone(&connection.primary_scid);
-        self.remove_peer_route(connection.peer_address, &primary);
-        connection.peer_address = peer;
+        if connection.peer_address != peer {
+            self.remove_peer_route(connection.peer_address, &primary);
+            connection.peer_address = peer;
+        }
         Some((connection, primary))
     }
 
@@ -95,8 +97,10 @@ impl ConnectionRegistry {
             hex::encode(&primary)
         );
         if let Some(mut connection) = self.connections.remove(&primary) {
-            self.remove_peer_route(connection.peer_address, &primary);
-            connection.peer_address = peer;
+            if connection.peer_address != peer {
+                self.remove_peer_route(connection.peer_address, &primary);
+                connection.peer_address = peer;
+            }
             return Some((connection, primary));
         }
 
@@ -107,8 +111,10 @@ impl ConnectionRegistry {
     fn take_connection_by_peer(&mut self, peer: SocketAddr) -> Option<(QuicConnection, Arc<[u8]>)> {
         let primary = self.peer_routes.get(&peer).cloned()?;
         if let Some(mut connection) = self.connections.remove(&primary) {
-            self.remove_peer_route(connection.peer_address, &primary);
-            connection.peer_address = peer;
+            if connection.peer_address != peer {
+                self.remove_peer_route(connection.peer_address, &primary);
+                connection.peer_address = peer;
+            }
             debug!(
                 "Found existing connection via peer map {} -> {}",
                 peer,
@@ -128,8 +134,16 @@ impl ConnectionRegistry {
         primary
     }
 
-    fn set_peer_route(&mut self, peer: SocketAddr, primary: Arc<[u8]>) {
+    fn set_peer_route(&mut self, peer: SocketAddr, primary: Arc<[u8]>) -> bool {
+        if self
+            .peer_routes
+            .get(&peer)
+            .is_some_and(|current| current.as_ref() == primary.as_ref())
+        {
+            return false;
+        }
         self.peer_routes.insert(peer, primary);
+        true
     }
 
     fn remove_peer_route(&mut self, peer: SocketAddr, primary: &[u8]) {
@@ -387,9 +401,141 @@ fn add_early_data_dcid_route(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, sync::Arc};
+    use std::{
+        collections::{HashMap, HashSet},
+        net::SocketAddr,
+        sync::Arc,
+        time::Instant,
+    };
 
-    use super::{add_early_data_dcid_route, uses_peer_route_fallback};
+    use super::{ConnectionRegistry, add_early_data_dcid_route, uses_peer_route_fallback};
+    use crate::runtime::connection::quic::QuicConnection;
+
+    fn test_connection(active_connection_id_limit: u64) -> (QuicConnection, SocketAddr, Arc<[u8]>) {
+        let local: SocketAddr = "127.0.0.1:443".parse().expect("local address");
+        let peer: SocketAddr = "127.0.0.1:50000".parse().expect("peer address");
+        let scid = [1_u8, 2, 3, 4, 5, 6, 7, 8];
+        let mut config = quiche::Config::new(quiche::PROTOCOL_VERSION).expect("QUIC config");
+        config
+            .set_application_protos(quiche::h3::APPLICATION_PROTOCOL)
+            .expect("HTTP/3 ALPN");
+        config.set_active_connection_id_limit(active_connection_id_limit);
+        let quic = quiche::accept(
+            &quiche::ConnectionId::from_ref(&scid),
+            None,
+            local,
+            peer,
+            &mut config,
+        )
+        .expect("QUIC connection");
+        let primary: Arc<[u8]> = Arc::from(scid.as_slice());
+        let connection = QuicConnection {
+            quic,
+            h3: None,
+            h3_config: Arc::new(quiche::h3::Config::new().expect("HTTP/3 config")),
+            streams: HashMap::new(),
+            requests_seen: 0,
+            peer_address: peer,
+            last_activity: Instant::now(),
+            primary_scid: Arc::clone(&primary),
+            original_dcid: None,
+            routing_scids: HashSet::from([Arc::clone(&primary)]),
+            packets_since_rotation: 0,
+            last_scid_rotation: Instant::now(),
+            tls_observed: false,
+            tls_handshake_failure_recorded: false,
+            tls_client_auth_failure_recorded: false,
+            last_peer_error_snapshot: None,
+            last_local_error_snapshot: None,
+        };
+        (connection, peer, primary)
+    }
+
+    #[test]
+    fn stable_peer_route_skips_reinsertion() {
+        let peer: SocketAddr = "127.0.0.1:443".parse().expect("peer address");
+        let primary: Arc<[u8]> = Arc::from([1, 2, 3, 4]);
+        let mut registry = ConnectionRegistry::new();
+
+        assert!(registry.set_peer_route(peer, Arc::clone(&primary)));
+        assert!(!registry.set_peer_route(peer, Arc::clone(&primary)));
+        assert_eq!(registry.peer_routes.get(&peer), Some(&primary));
+    }
+
+    #[test]
+    fn rotated_scid_alias_and_prefix_still_route_to_connection() {
+        let (mut connection, peer, primary) = test_connection(4);
+        let alias = [9_u8, 8, 7, 6, 5, 4, 3, 2];
+        connection
+            .quic
+            .new_scid(&quiche::ConnectionId::from_ref(&alias), 1, true)
+            .expect("issue rotated SCID");
+        let alias: Arc<[u8]> = Arc::from(alias.as_slice());
+        let mut registry = ConnectionRegistry::new();
+
+        registry.register_connection(connection);
+        assert_eq!(registry.cid_routes.get(&alias), Some(&primary));
+
+        let mut prefixed_dcid = alias.to_vec();
+        prefixed_dcid.extend_from_slice(&[0xaa, 0xbb]);
+        let (connection, routed_primary) = registry
+            .take_existing_connection(&prefixed_dcid, peer, quiche::Type::Short)
+            .expect("route longer DCID through rotated SCID prefix");
+        assert_eq!(routed_primary, primary);
+        registry.register_connection(connection);
+        assert!(registry.connections.contains_key(primary.as_ref()));
+        assert_eq!(registry.cid_routes.get(&alias), Some(&primary));
+    }
+
+    #[test]
+    fn retired_scid_is_removed_while_new_scids_remain_routable() {
+        let (mut connection, _peer, primary) = test_connection(4);
+        let retired: Arc<[u8]> = Arc::from([9_u8, 8, 7, 6, 5, 4, 3, 2]);
+        connection.routing_scids.insert(Arc::clone(&retired));
+        let mut registry = ConnectionRegistry::new();
+        registry
+            .cid_routes
+            .insert(Arc::clone(&retired), Arc::clone(&primary));
+        registry.cid_radix.insert(Arc::clone(&retired));
+        registry.register_connection(connection);
+
+        assert!(!registry.cid_routes.contains_key(retired.as_ref()));
+        assert!(registry.cid_radix.longest_prefix_match(&retired).is_none());
+        assert!(registry.connections.contains_key(primary.as_ref()));
+        assert!(
+            registry
+                .cid_radix
+                .longest_prefix_match(primary.as_ref())
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn active_rotated_scid_remains_routable_after_other_scid_retirement() {
+        let (mut connection, peer, primary) = test_connection(4);
+        let active: [u8; 8] = [8, 7, 6, 5, 4, 3, 2, 1];
+        let active: Arc<[u8]> = Arc::from(active.as_slice());
+        connection
+            .quic
+            .new_scid(&quiche::ConnectionId::from_ref(active.as_ref()), 1, true)
+            .expect("issue active SCID");
+        let retired: Arc<[u8]> = Arc::from([9_u8, 8, 7, 6, 5, 4, 3, 2]);
+        connection.routing_scids.insert(Arc::clone(&retired));
+        let mut registry = ConnectionRegistry::new();
+        registry
+            .cid_routes
+            .insert(Arc::clone(&retired), Arc::clone(&primary));
+        registry.cid_radix.insert(Arc::clone(&retired));
+        registry.register_connection(connection);
+
+        assert!(!registry.cid_routes.contains_key(retired.as_ref()));
+        assert!(registry.cid_routes.contains_key(active.as_ref()));
+        let (connection, routed_primary) = registry
+            .take_existing_connection(active.as_ref(), peer, quiche::Type::Short)
+            .expect("remaining active SCID routes after retirement");
+        registry.register_connection(connection);
+        assert!(registry.connections.contains_key(routed_primary.as_ref()));
+    }
 
     #[test]
     fn peer_route_fallback_only_applies_to_short_header_packets() {
