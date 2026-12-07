@@ -567,8 +567,9 @@ fn maybe_pin_worker(worker_slot: usize, pin_http3_workers: bool, worker_affinity
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use impulse_config::runtime::RuntimeDataPlaneTopology;
+
+    use super::*;
 
     struct NoopObserver;
 

@@ -1,5 +1,7 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 use impulse_edge::bench_support::{
     BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase, canonical_accept_encoding,

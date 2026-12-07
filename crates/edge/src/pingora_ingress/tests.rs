@@ -38,10 +38,11 @@ use super::{
     PingoraWorkerSlots, pingora_ingress_services, record_passive_health_failure_unless_downstream,
     spawn_pingora_ingress_listener,
 };
-use crate::runtime::connection::outcome::{
-    ClassifiedBackendFailureInput, observe_classified_backend_failure,
+use crate::runtime::{
+    bundle::RuntimeBundleHandle,
+    connection::outcome::{ClassifiedBackendFailureInput, observe_classified_backend_failure},
+    listener::Http3Service,
 };
-use crate::runtime::{bundle::RuntimeBundleHandle, listener::Http3Service};
 
 #[path = "../../tests/support/mod.rs"]
 mod support;
@@ -178,8 +179,9 @@ fn downstream_pingora_errors_do_not_count_toward_passive_backend_health() {
 
 #[test]
 fn local_fd_exhaustion_is_detected_from_the_root_cause() {
-    use super::error::is_local_fd_exhaustion;
     use std::io;
+
+    use super::error::is_local_fd_exhaustion;
 
     for code in [libc::EMFILE, libc::ENFILE] {
         let error = Error::because(
