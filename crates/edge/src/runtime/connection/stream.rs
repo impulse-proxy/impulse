@@ -57,13 +57,13 @@ pub(crate) struct RoutingSnapshot {
     pub(crate) route_id: impulse_contracts::RouteId,
     pub(crate) upstream_id: impulse_contracts::UpstreamId,
     pub(crate) backend_id: impulse_contracts::BackendId,
-    pub(crate) backend_addr: String,
+    pub(crate) backend_addr: Arc<str>,
     pub(crate) backend_index: usize,
     pub(crate) upstream_name: Arc<str>,
     pub(crate) route_reason: crate::routing::decision::RouteDecisionReason,
     pub(crate) route_path_len: usize,
     pub(crate) route_host_specific: bool,
-    pub(crate) backend_lb: Option<String>,
+    pub(crate) backend_lb: Option<&'static str>,
 }
 
 pub(crate) struct RequestIntakeState {

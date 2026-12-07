@@ -694,7 +694,7 @@ impl Http3Service {
                                 },
                                 Some(BackendOutcomeTarget {
                                     upstream: &upstream_name,
-                                    backend_addr: Some(backend_addr.as_str()),
+                                    backend_addr: Some(backend_addr.as_ref()),
                                     backend_index: Some(backend_index),
                                 }),
                                 request_start.elapsed(),
@@ -733,7 +733,7 @@ impl Http3Service {
                                 },
                                 Some(BackendOutcomeTarget {
                                     upstream: &upstream_name,
-                                    backend_addr: Some(backend_addr.as_str()),
+                                    backend_addr: Some(backend_addr.as_ref()),
                                     backend_index: Some(backend_index),
                                 }),
                                 request_start.elapsed(),
@@ -775,7 +775,7 @@ impl Http3Service {
                                 },
                                 Some(BackendOutcomeTarget {
                                     upstream: &upstream_name,
-                                    backend_addr: Some(backend_addr.as_str()),
+                                    backend_addr: Some(backend_addr.as_ref()),
                                     backend_index: Some(backend_index),
                                 }),
                                 request_start.elapsed(),
@@ -816,7 +816,7 @@ impl Http3Service {
                                 },
                                 Some(BackendOutcomeTarget {
                                     upstream: &upstream_name,
-                                    backend_addr: Some(backend_addr.as_str()),
+                                    backend_addr: Some(backend_addr.as_ref()),
                                     backend_index: Some(backend_index),
                                 }),
                                 request_start.elapsed(),
@@ -865,7 +865,7 @@ impl Http3Service {
                     upstream_id,
                     upstream_name: Arc::clone(&upstream_name),
                     backend_id,
-                    backend_addr: Arc::<str>::from(backend_addr.as_str()),
+                    backend_addr: Arc::clone(&backend_addr),
                     backend_index,
                     transport_identity,
                     lb_key: Arc::<str>::from(lb_key.as_str()),

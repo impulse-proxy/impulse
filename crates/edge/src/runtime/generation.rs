@@ -341,7 +341,7 @@ pub struct RuntimeGenerationState {
     /// Resolved backend endpoints, keyed by configured backend address.
     pub backend_endpoints: Arc<HashMap<String, BackendEndpoint>>,
     /// Backend endpoints indexed by compact backend identity for request execution.
-    pub backend_endpoints_by_id: Arc<[BackendEndpoint]>,
+    pub backend_endpoints_by_id: Arc<[Arc<BackendEndpoint>]>,
     /// Backend health-check definitions, keyed by backend id.
     pub backend_health_checks: Arc<HashMap<String, RuntimeBackendHealthCheck>>,
     /// Upstream policies indexed by compact upstream identity.

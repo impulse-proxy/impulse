@@ -1033,8 +1033,8 @@ fn resolve_backend_round_robin_is_not_pinned_to_first_backend() {
     }
 
     assert!(
-        picks.iter().any(|addr| addr == "127.0.0.1:7001")
-            && picks.iter().any(|addr| addr == "127.0.0.1:7002"),
+        picks.iter().any(|addr| addr.as_ref() == "127.0.0.1:7001")
+            && picks.iter().any(|addr| addr.as_ref() == "127.0.0.1:7002"),
         "round-robin resolution should not pin all bootstrap picks to the first backend: {:?}",
         picks
     );
@@ -1065,7 +1065,8 @@ fn resolve_backend_skips_unhealthy_backends() {
     .expect("resolve backend");
 
     assert_eq!(
-        resolved.backend.backend_addr, "127.0.0.1:7002",
+        resolved.backend.backend_addr.as_ref(),
+        "127.0.0.1:7002",
         "unhealthy backend must be excluded from bootstrap backend selection"
     );
 }
@@ -1093,7 +1094,8 @@ fn resolve_backend_respects_least_connections_strategy() {
     .expect("resolve backend");
 
     assert_eq!(
-        resolved.backend.backend_addr, "127.0.0.1:7002",
+        resolved.backend.backend_addr.as_ref(),
+        "127.0.0.1:7002",
         "least-connections should prefer lower in-flight backend in bootstrap selection"
     );
 }
@@ -1149,7 +1151,7 @@ fn resolve_backend_prefers_method_specific_route() {
     )
     .expect("POST resolve");
     assert_eq!(resolved.route.upstream_name.as_ref(), "post_only");
-    assert_eq!(resolved.backend.backend_addr, "127.0.0.1:7010");
+    assert_eq!(resolved.backend.backend_addr.as_ref(), "127.0.0.1:7010");
 }
 
 #[test]

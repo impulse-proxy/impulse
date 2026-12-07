@@ -321,7 +321,9 @@ impl RuntimeBuilder {
                     upstream.backend_tls_policy().ca_dir,
                     authority_kind
                 );
-                backend_endpoints.insert(backend.backend.address.clone(), endpoint.clone());
+                let endpoint = Arc::new(endpoint);
+                backend_endpoints
+                    .insert(backend.backend.address.clone(), endpoint.as_ref().clone());
                 backend_endpoints_by_id.push(endpoint);
                 if let Some(health_check) = backend.health_check.clone() {
                     backend_health_checks.insert(backend.backend.address.clone(), health_check);

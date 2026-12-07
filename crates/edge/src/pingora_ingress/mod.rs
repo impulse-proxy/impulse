@@ -167,7 +167,7 @@ pub(crate) struct PingoraEdgeRequestState {
     #[cfg(feature = "response-cache")]
     response_cache_bypass_recorded: bool,
     selected_backend: Option<PingoraSelectedBackend>,
-    retry_transport_identity: Option<BackendEndpoint>,
+    retry_transport_identity: Option<Arc<BackendEndpoint>>,
     plugin_execution: AsyncRequestPluginExecutionGuard,
     drain: Arc<PingoraDrainState>,
 }
@@ -221,10 +221,10 @@ impl Drop for PingoraEdgeRequestState {
 
 struct PingoraSelectedBackend {
     id: impulse_contracts::BackendId,
-    address: String,
+    address: Arc<str>,
     pool: Arc<RwLock<UpstreamPool>>,
     index: usize,
-    transport_identity: BackendEndpoint,
+    transport_identity: Arc<BackendEndpoint>,
     selected_at: Instant,
     finish_status: Option<u16>,
     failure_handled: bool,
@@ -403,7 +403,7 @@ impl PingoraEdgeRequestService {
                 available.begin_request();
                 (
                     backend_id,
-                    available.configured_address().to_string(),
+                    available.configured_address_arc(),
                     index,
                     transport_identity,
                 )
@@ -1200,7 +1200,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             })
         {
             let selected = self.select_backend(session, ctx)?;
-            let backend_addr = selected.address.clone();
+            let backend_addr = selected.address.to_string();
             ctx.selected_backend = Some(selected);
             let method = ctx.method.clone().ok_or_else(|| {
                 Error::explain(
@@ -2176,7 +2176,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             .as_ref()
             .map(|selected| BackendOutcomeTarget {
                 upstream: route.route,
-                backend_addr: Some(selected.address.as_str()),
+                backend_addr: Some(selected.address.as_ref()),
                 backend_index: Some(selected.index),
             });
         let metrics = &ctx.runtime.shared_state.shared_services().metrics;
@@ -2334,7 +2334,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 status.map_or(0, |status| status.as_u16()),
                 ctx.selected_backend
                     .as_ref()
-                    .map_or("-", |selected| selected.address.as_str()),
+                    .map_or("-", |selected| selected.address.as_ref()),
                 route.route,
                 ctx.started_at.elapsed().as_millis(),
                 ctx.retry_count,

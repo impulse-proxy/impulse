@@ -104,8 +104,9 @@ impl RequestEnvelopeCase {
             backend_id,
             backend_addr: Arc::clone(&backend_addr),
             backend_index: 0,
-            transport_identity: BackendEndpoint::parse("127.0.0.1:8080")
-                .expect("benchmark endpoint"),
+            transport_identity: Arc::new(
+                BackendEndpoint::parse("127.0.0.1:8080").expect("benchmark endpoint"),
+            ),
             lb_key: Arc::from("api.example.com"),
             client_addr: "127.0.0.1:45000".parse().expect("benchmark client"),
             request_id,

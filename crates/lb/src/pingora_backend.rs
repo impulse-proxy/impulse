@@ -78,6 +78,10 @@ impl<P> BackendSelectionResult<P> {
         &self.configured_address
     }
 
+    pub fn configured_address_arc(&self) -> Arc<str> {
+        Arc::clone(&self.configured_address)
+    }
+
     pub fn begin_request(&self) {
         self.selection_state.begin_request();
     }

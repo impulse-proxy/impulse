@@ -1,4 +1,4 @@
-use std::convert::Infallible;
+use std::{convert::Infallible, sync::Arc};
 
 use bytes::{BufMut, BytesMut};
 use impulse_config::{backend_endpoint::BackendEndpoint, runtime::RuntimeBackendTlsPolicy};
@@ -35,8 +35,8 @@ pub(in crate::quic_listener) type UpstreamRequest = Request<BoxBody<Bytes, Infal
 enum ResolvedAlternateBackend {
     Selected {
         id: impulse_contracts::BackendId,
-        address: String,
-        transport_identity: BackendEndpoint,
+        address: Arc<str>,
+        transport_identity: Arc<BackendEndpoint>,
         admission_state: Arc<impulse_lb::pingora_backend::BackendSelectionState>,
     },
     Unavailable {
@@ -59,7 +59,7 @@ impl ResolvedAlternateBackend {
 
 struct AlternateBodylessCandidate {
     backend_id: impulse_contracts::BackendId,
-    backend: String,
+    backend: Arc<str>,
     request: UpstreamRequest,
     admission_state: Arc<impulse_lb::pingora_backend::BackendSelectionState>,
 }
@@ -67,7 +67,7 @@ struct AlternateBodylessCandidate {
 struct WebsocketTunnelForwardInput {
     backend_id: impulse_contracts::BackendId,
     backend: Arc<str>,
-    endpoint: BackendEndpoint,
+    endpoint: Arc<BackendEndpoint>,
     pending_forward: Arc<PendingForward>,
     body_rx: mpsc::Receiver<Bytes>,
 }
@@ -485,7 +485,7 @@ impl Http3Service {
 
     fn resolve_alternate_backend(
         selector: &GenerationSelector<RuntimeBackendTlsPolicy>,
-        backend_transport_identities: &[BackendEndpoint],
+        backend_transport_identities: &[Arc<BackendEndpoint>],
         input: BackendSelectionInput<'_>,
         metrics: &Metrics,
     ) -> ResolvedAlternateBackend {
@@ -618,7 +618,7 @@ impl Http3Service {
         );
         Self::send_upstream_request(
             retry_backend_id,
-            retry_backend.as_str(),
+            retry_backend.as_ref(),
             retry_request,
             circuit_breakers,
             transport_pool,
@@ -630,7 +630,7 @@ impl Http3Service {
     pub(super) fn spawn_upstream_forward_task(
         req: &RequestEnvelope,
         pending_forward: Arc<PendingForward>,
-        backend_endpoint: BackendEndpoint,
+        backend_endpoint: Arc<BackendEndpoint>,
         request: Option<UpstreamRequest>,
         websocket_tunnel_body_rx: Option<mpsc::Receiver<Bytes>>,
         exec_ctx: &ForwardingExecutionCtx<'_>,
