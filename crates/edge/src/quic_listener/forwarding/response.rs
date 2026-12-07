@@ -651,7 +651,7 @@ impl Http3Service {
 
         let (backend_id, backend_addr, backend_index) =
             match (req.backend_id, &req.backend_addr, req.backend_index) {
-                (Some(id), Some(address), Some(index)) => (id, address.as_str(), index),
+                (Some(id), Some(address), Some(index)) => (id, address.as_ref(), index),
                 _ => {
                     let status = if req.method.is_empty() || req.path.is_empty() {
                         http::StatusCode::BAD_REQUEST

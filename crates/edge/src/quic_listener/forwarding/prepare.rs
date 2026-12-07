@@ -669,7 +669,7 @@ impl Http3Service {
                     route_reason,
                     route_path_len,
                     route_host_specific,
-                    backend_lb: Some(backend_lb.clone()),
+                    backend_lb: Some(backend_lb),
                 };
                 // Brownout is route-independent resilience state; keep the gauge
                 // current even on routes without plugins (single atomic store).
