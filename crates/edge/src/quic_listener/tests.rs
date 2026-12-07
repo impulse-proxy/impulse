@@ -1661,7 +1661,7 @@ fn make_dispatch_ready_envelope(
         route_reason: Some(routing.route_reason),
         route_path_len: Some(routing.route_path_len),
         route_host_specific: Some(routing.route_host_specific),
-        backend_lb: routing.backend_lb.clone(),
+        backend_lb: routing.backend_lb,
         upstream_pool: None,
         routing_transparency_enabled: false,
         routing_transparency_include_reason: false,

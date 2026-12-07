@@ -514,7 +514,7 @@ impl Http3Service {
         Self::log_backend_selection(
             request,
             &backend.backend_addr,
-            &backend.backend_lb,
+            backend.backend_lb,
             &route.upstream_name,
             route.route_path_len,
             route.route_host_specific,

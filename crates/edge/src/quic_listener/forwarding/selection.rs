@@ -140,7 +140,7 @@ impl ForwardingSelectionService {
             let id = selected.runtime_id();
             let address = selected.configured_address();
             let Some(transport_identity) =
-                transport_identity_for_backend(id, &address, backend_transport_identities)
+                transport_identity_for_backend(id, address, backend_transport_identities)
             else {
                 return Err(ProxyError::RequestTransport(
                     RequestFailure::UnknownBackendTransportIdentity,

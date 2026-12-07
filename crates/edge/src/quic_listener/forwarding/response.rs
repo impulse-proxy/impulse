@@ -533,7 +533,7 @@ impl Http3Service {
                 route_path_len: req.route_path_len,
                 route_host_specific: req.route_host_specific,
                 route_reason: req.route_reason.as_ref(),
-                backend_lb: req.backend_lb.as_deref(),
+                backend_lb: req.backend_lb,
             },
         );
         let mut headers: Vec<(Vec<u8>, Vec<u8>)> = response_headers
