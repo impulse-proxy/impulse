@@ -21,7 +21,7 @@ use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 use socket2::SockRef;
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
-const MAX_PACKET_BUFFERS: usize = 256;
+const MAX_RETAINED_PACKET_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
 #[cfg(unix)]
@@ -218,6 +218,7 @@ struct PacketBufferPool {
     available: Vec<PacketBuffer>,
     allocated: usize,
     capacity: usize,
+    retained_bytes: usize,
 }
 
 impl PacketBufferPool {
@@ -226,11 +227,13 @@ impl PacketBufferPool {
             available: Vec::with_capacity(capacity),
             allocated: 0,
             capacity,
+            retained_bytes: 0,
         }
     }
 
     fn take(&mut self) -> Option<PacketBuffer> {
         if let Some(buffer) = self.available.pop() {
+            self.retained_bytes -= buffer.storage.capacity();
             return Some(buffer);
         }
         if self.allocated == self.capacity {
@@ -242,6 +245,12 @@ impl PacketBufferPool {
 
     fn put(&mut self, buffer: PacketBuffer) {
         debug_assert!(self.available.len() < self.allocated);
+        let buffer_bytes = buffer.storage.capacity();
+        if self.retained_bytes.saturating_add(buffer_bytes) > MAX_RETAINED_PACKET_BUFFER_BYTES {
+            self.allocated -= 1;
+            return;
+        }
+        self.retained_bytes += buffer_bytes;
         self.available.push(buffer);
     }
 
@@ -463,8 +472,8 @@ where
     let packet_buffer_capacity = config
         .shard_count
         .max(1)
-        .saturating_mul(config.shard_queue_capacity.saturating_add(1))
-        .min(MAX_PACKET_BUFFERS);
+        .saturating_mul(config.shard_queue_capacity.saturating_add(2))
+        .saturating_add(1);
     let mut packet_buffers = PacketBufferPool::new(packet_buffer_capacity);
     while !runtime.shutdown.load(Ordering::Relaxed) {
         packet_buffers.collect_returns(&packet_buffer_returns);
