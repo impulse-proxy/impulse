@@ -138,10 +138,10 @@ impl QuotaPolicyRuntime {
     }
 }
 
-fn extract_quota_selector_key(
+fn extract_quota_selector_key<'a>(
     spec: &QuotaSelectorKeySpec,
-    context: &QuotaIdentityContext<'_>,
-) -> RequestKeyExtraction {
+    context: &QuotaIdentityContext<'a>,
+) -> RequestKeyExtraction<'a> {
     match spec {
         QuotaSelectorKeySpec::Path => extract_path_value(context.path),
         QuotaSelectorKeySpec::Authority => extract_authority_value(context.authority),
@@ -166,7 +166,9 @@ fn extract_quota_selector_key(
     }
 }
 
-fn extract_legacy_default_request_key(context: &QuotaIdentityContext<'_>) -> RequestKeyExtraction {
+fn extract_legacy_default_request_key<'a>(
+    context: &QuotaIdentityContext<'a>,
+) -> RequestKeyExtraction<'a> {
     if let Some(authority) = context
         .authority
         .map(str::trim)
@@ -188,19 +190,19 @@ fn extract_legacy_default_request_key(context: &QuotaIdentityContext<'_>) -> Req
     RequestKeyExtraction::Missing
 }
 
-fn extract_path_value(path: &str) -> RequestKeyExtraction {
+fn extract_path_value<'a>(path: &'a str) -> RequestKeyExtraction<'a> {
     let path_only = path.split_once('?').map(|(value, _)| value).unwrap_or(path);
     bounded_request_key_value(path_only)
 }
 
-fn extract_authority_value(authority: Option<&str>) -> RequestKeyExtraction {
+fn extract_authority_value<'a>(authority: Option<&'a str>) -> RequestKeyExtraction<'a> {
     let Some(authority) = authority.map(str::trim).filter(|value| !value.is_empty()) else {
         return RequestKeyExtraction::Missing;
     };
     bounded_request_key_value(authority)
 }
 
-fn extract_method_value(method: &str) -> RequestKeyExtraction {
+fn extract_method_value(method: &str) -> RequestKeyExtraction<'static> {
     let normalized = method.trim();
     if normalized.is_empty() {
         RequestKeyExtraction::Missing
@@ -209,23 +211,23 @@ fn extract_method_value(method: &str) -> RequestKeyExtraction {
     }
 }
 
-fn extract_cid_value(cid_key: Option<&str>) -> RequestKeyExtraction {
+fn extract_cid_value<'a>(cid_key: Option<&'a str>) -> RequestKeyExtraction<'a> {
     let Some(cid_key) = cid_key.map(str::trim).filter(|value| !value.is_empty()) else {
         return RequestKeyExtraction::Missing;
     };
     bounded_request_key_value(cid_key)
 }
 
-fn extract_client_ip_value(client_addr: Option<SocketAddr>) -> RequestKeyExtraction {
+fn extract_client_ip_value(client_addr: Option<SocketAddr>) -> RequestKeyExtraction<'static> {
     let Some(client_addr) = client_addr else {
         return RequestKeyExtraction::Missing;
     };
     bounded_owned_request_key_value(client_addr.ip().to_string())
 }
 
-fn extract_bearer_token_value(
-    header_lookup: Option<&QuotaHeaderLookup<'_>>,
-) -> RequestKeyExtraction {
+fn extract_bearer_token_value<'a>(
+    header_lookup: Option<&QuotaHeaderLookup<'a>>,
+) -> RequestKeyExtraction<'a> {
     let Some(raw) = header_lookup.and_then(|lookup| lookup(http::header::AUTHORIZATION.as_str()))
     else {
         return RequestKeyExtraction::Missing;
@@ -246,20 +248,20 @@ fn extract_bearer_token_value(
     bounded_request_key_value(token)
 }
 
-fn extract_header_value(
+fn extract_header_value<'a>(
     name: &str,
-    header_lookup: Option<&QuotaHeaderLookup<'_>>,
-) -> RequestKeyExtraction {
+    header_lookup: Option<&QuotaHeaderLookup<'a>>,
+) -> RequestKeyExtraction<'a> {
     let Some(value) = header_lookup.and_then(|lookup| lookup(name)) else {
         return RequestKeyExtraction::Missing;
     };
     bounded_request_key_value(value)
 }
 
-fn extract_cookie_key_value(
+fn extract_cookie_key_value<'a>(
     cookie_name: &str,
-    header_lookup: Option<&QuotaHeaderLookup<'_>>,
-) -> RequestKeyExtraction {
+    header_lookup: Option<&QuotaHeaderLookup<'a>>,
+) -> RequestKeyExtraction<'a> {
     let Some(cookie_header) =
         header_lookup.and_then(|lookup| lookup(http::header::COOKIE.as_str()))
     else {
@@ -287,15 +289,15 @@ fn extract_cookie_key_value(
     RequestKeyExtraction::Missing
 }
 
-fn extract_query_key_value(path: &str, param: &str) -> RequestKeyExtraction {
+fn extract_query_key_value(path: &str, param: &str) -> RequestKeyExtraction<'static> {
     match crate::query::extract_query_value(path, param) {
-        Ok(Some(value)) => bounded_request_key_value(&value),
+        Ok(Some(value)) => bounded_owned_request_key_value(value),
         Ok(None) => RequestKeyExtraction::Missing,
         Err(_) => RequestKeyExtraction::Invalid,
     }
 }
 
-fn bounded_request_key_value(value: &str) -> RequestKeyExtraction {
+fn bounded_request_key_value(value: &str) -> RequestKeyExtraction<'_> {
     let normalized = value.trim();
     if normalized.is_empty() {
         return RequestKeyExtraction::Missing;
@@ -303,17 +305,21 @@ fn bounded_request_key_value(value: &str) -> RequestKeyExtraction {
     if normalized.len() > MAX_REQUEST_DERIVED_QUOTA_IDENTITY_BYTES {
         return RequestKeyExtraction::Invalid;
     }
-    RequestKeyExtraction::Found(normalized.to_string())
+    RequestKeyExtraction::Found(std::borrow::Cow::Borrowed(normalized))
 }
 
-fn bounded_owned_request_key_value(value: String) -> RequestKeyExtraction {
-    if value.is_empty() {
+fn bounded_owned_request_key_value(mut value: String) -> RequestKeyExtraction<'static> {
+    let start = value.len() - value.trim_start().len();
+    let end = value.trim_end().len();
+    if start >= end {
         return RequestKeyExtraction::Missing;
     }
-    if value.len() > MAX_REQUEST_DERIVED_QUOTA_IDENTITY_BYTES {
+    if end - start > MAX_REQUEST_DERIVED_QUOTA_IDENTITY_BYTES {
         return RequestKeyExtraction::Invalid;
     }
-    RequestKeyExtraction::Found(value)
+    value.drain(end..);
+    value.drain(..start);
+    RequestKeyExtraction::Found(std::borrow::Cow::Owned(value))
 }
 
 pub(super) fn canonical_quota_identity_value(
