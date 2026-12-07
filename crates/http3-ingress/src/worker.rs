@@ -1,5 +1,3 @@
-#[cfg(target_os = "linux")]
-use std::mem::MaybeUninit;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::{
@@ -17,8 +15,6 @@ use impulse_config::runtime::{WorkerAffinity, http3_execution_units_per_worker};
 use log::error;
 #[cfg(unix)]
 use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
-#[cfg(target_os = "linux")]
-use socket2::SockRef;
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
 const MAX_RETAINED_PACKET_BUFFER_BYTES: usize = 16 * 1024 * 1024;
@@ -181,14 +177,8 @@ struct PacketBuffer {
 impl PacketBuffer {
     fn new() -> Self {
         Self {
-            storage: Vec::new(),
+            storage: vec![0; MAX_DATAGRAM_SIZE_BYTES],
             len: 0,
-        }
-    }
-
-    fn ensure_capacity(&mut self, len: usize) {
-        if self.storage.len() < len {
-            self.storage.resize(len, 0);
         }
     }
 
@@ -204,14 +194,6 @@ impl PacketBuffer {
     fn as_mut_slice(&mut self) -> &mut [u8] {
         &mut self.storage[..self.len]
     }
-}
-
-#[cfg(target_os = "linux")]
-fn peek_udp_datagram_length(socket: &UdpSocket) -> std::io::Result<usize> {
-    let mut probe = [MaybeUninit::uninit()];
-    SockRef::from(socket)
-        .recv_from_with_flags(&mut probe, libc::MSG_PEEK | libc::MSG_TRUNC)
-        .map(|(length, _)| length)
 }
 
 struct PacketBufferPool {
@@ -473,38 +455,19 @@ where
         .shard_count
         .max(1)
         .saturating_mul(config.shard_queue_capacity.saturating_add(2))
-        .saturating_add(1);
+        .saturating_add(1)
+        .min(MAX_RETAINED_PACKET_BUFFER_BYTES / MAX_DATAGRAM_SIZE_BYTES);
     let mut packet_buffers = PacketBufferPool::new(packet_buffer_capacity);
     while !runtime.shutdown.load(Ordering::Relaxed) {
         packet_buffers.collect_returns(&packet_buffer_returns);
         let mut packet_buffer = packet_buffers.take();
         let received = (|| {
-            #[cfg(target_os = "linux")]
-            {
-                let length = peek_udp_datagram_length(&runtime.socket)?;
-                if length > MAX_DATAGRAM_SIZE_BYTES {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "UDP datagram exceeds maximum size",
-                    ));
-                }
-                if let Some(buffer) = packet_buffer.as_mut() {
-                    buffer.ensure_capacity(length);
-                    runtime.socket.recv_from(buffer.receive_slice(length))
-                } else {
-                    runtime.socket.recv_from(&mut receive_buffer[..length])
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                if let Some(buffer) = packet_buffer.as_mut() {
-                    buffer.ensure_capacity(MAX_DATAGRAM_SIZE_BYTES);
-                    runtime
-                        .socket
-                        .recv_from(buffer.receive_slice(MAX_DATAGRAM_SIZE_BYTES))
-                } else {
-                    runtime.socket.recv_from(&mut receive_buffer)
-                }
+            if let Some(buffer) = packet_buffer.as_mut() {
+                runtime
+                    .socket
+                    .recv_from(buffer.receive_slice(MAX_DATAGRAM_SIZE_BYTES))
+            } else {
+                runtime.socket.recv_from(&mut receive_buffer)
             }
         })();
         match received {
@@ -804,8 +767,6 @@ mod tests {
     fn packet_buffer_pool_reuses_owned_buffers_within_its_cap() {
         let mut pool = PacketBufferPool::new(1);
         let first = pool.take().expect("first pooled buffer");
-        let mut first = first;
-        first.ensure_capacity(64);
         let address = first.storage.as_ptr();
         pool.put(first);
 
@@ -833,16 +794,9 @@ mod tests {
         sender
             .send_to(payload, receiver.local_addr().expect("receiver address"))
             .expect("send datagram");
-        #[cfg(target_os = "linux")]
-        assert_eq!(
-            peek_udp_datagram_length(&receiver).expect("peek datagram length"),
-            payload.len()
-        );
-
         let mut buffer = PacketBuffer::new();
-        buffer.ensure_capacity(payload.len());
         let (length, peer) = receiver
-            .recv_from(buffer.receive_slice(payload.len()))
+            .recv_from(buffer.receive_slice(MAX_DATAGRAM_SIZE_BYTES))
             .expect("receive into owned buffer");
         buffer.set_len(length);
 
