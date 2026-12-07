@@ -87,7 +87,7 @@ fn circuit_breaker_states_are_independent_per_backend() {
 
 #[test]
 fn retry_budget_respects_ratio() {
-    let rb = RetryBudget::new(true, 50, HashMap::new());
+    let rb = RetryBudget::new(true, 50, HashMap::new(), 1);
     let route = impulse_contracts::RouteId::new(0);
     rb.mark_primary(route);
     assert!(rb.allow_retry(route).is_ok());
@@ -96,7 +96,7 @@ fn retry_budget_respects_ratio() {
 
 #[test]
 fn retry_budget_disabled_allows_retries() {
-    let rb = RetryBudget::new(false, 0, HashMap::new());
+    let rb = RetryBudget::new(false, 0, HashMap::new(), 1);
     let route = impulse_contracts::RouteId::new(0);
     assert!(rb.allow_retry(route).is_ok());
     assert!(rb.allow_retry(route).is_ok());

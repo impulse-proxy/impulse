@@ -93,6 +93,7 @@ impl RuntimeResilience {
                 .iter()
                 .map(|(name, ratio)| (route_ids[name.as_str()], *ratio))
                 .collect(),
+            route_ids.len().max(1),
         ));
         let brownout = Arc::new(BrownoutController::new(
             config.brownout.enabled,
@@ -193,6 +194,7 @@ impl RuntimeResilience {
                 .iter()
                 .filter_map(|(name, ratio)| identities.route_id(name).map(|id| (id, *ratio)))
                 .collect(),
+            identities.upstream_names().len(),
         ));
         let brownout = Arc::new(BrownoutController::new(
             admission_policy.brownout.enabled,
