@@ -5,7 +5,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc::{self, SyncSender, TryRecvError, TrySendError},
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -17,6 +17,8 @@ use log::error;
 use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
+const PACKET_BUFFERS_PER_SHARD: usize = 8;
+const MAX_PACKET_BUFFERS: usize = 256;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
 #[cfg(unix)]
@@ -137,7 +139,132 @@ fn should_poll_idle(
 struct IngressPacket {
     peer: SocketAddr,
     local_addr: SocketAddr,
-    bytes: Vec<u8>,
+    bytes: PacketBytes,
+}
+
+enum PacketBytes {
+    Pooled(PacketBuffer),
+    Copied(Vec<u8>),
+}
+
+impl PacketBytes {
+    fn len(&self) -> usize {
+        match self {
+            Self::Pooled(buffer) => buffer.len,
+            Self::Copied(bytes) => bytes.len(),
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        match self {
+            Self::Pooled(buffer) => buffer.as_mut_slice(),
+            Self::Copied(bytes) => bytes,
+        }
+    }
+
+    fn into_pooled(self) -> Option<PacketBuffer> {
+        match self {
+            Self::Pooled(buffer) => Some(buffer),
+            Self::Copied(_) => None,
+        }
+    }
+}
+
+struct PacketBuffer {
+    storage: Vec<u8>,
+    len: usize,
+}
+
+impl PacketBuffer {
+    fn new() -> Self {
+        Self {
+            storage: vec![0; MAX_DATAGRAM_SIZE_BYTES],
+            len: 0,
+        }
+    }
+
+    fn receive_slice(&mut self) -> &mut [u8] {
+        &mut self.storage
+    }
+
+    fn set_len(&mut self, len: usize) {
+        debug_assert!(len <= self.storage.len());
+        self.len = len;
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.storage[..self.len]
+    }
+}
+
+struct PacketBufferPool {
+    available: Vec<PacketBuffer>,
+    allocated: usize,
+    capacity: usize,
+}
+
+impl PacketBufferPool {
+    fn new(capacity: usize) -> Self {
+        Self {
+            available: Vec::with_capacity(capacity),
+            allocated: 0,
+            capacity,
+        }
+    }
+
+    fn take(&mut self) -> Option<PacketBuffer> {
+        if let Some(buffer) = self.available.pop() {
+            return Some(buffer);
+        }
+        if self.allocated == self.capacity {
+            return None;
+        }
+        self.allocated += 1;
+        Some(PacketBuffer::new())
+    }
+
+    fn put(&mut self, buffer: PacketBuffer) {
+        debug_assert!(self.available.len() < self.allocated);
+        self.available.push(buffer);
+    }
+
+    fn collect_returns(&mut self, returns: &[Receiver<PacketBuffer>]) {
+        for receiver in returns {
+            while let Ok(buffer) = receiver.try_recv() {
+                self.put(buffer);
+            }
+        }
+    }
+}
+
+enum QueueSendError {
+    ByteLimit,
+    Full(IngressPacket),
+    Disconnected(IngressPacket),
+}
+
+fn try_queue_packet(
+    sender: &SyncSender<IngressPacket>,
+    queued_bytes: &AtomicUsize,
+    max_queued_bytes: usize,
+    packet_bytes: usize,
+    make_packet: impl FnOnce() -> IngressPacket,
+) -> Result<(), QueueSendError> {
+    if !try_reserve_shard_queue_bytes(queued_bytes, packet_bytes, max_queued_bytes) {
+        return Err(QueueSendError::ByteLimit);
+    }
+
+    match sender.try_send(make_packet()) {
+        Ok(()) => Ok(()),
+        Err(TrySendError::Full(packet)) => {
+            release_shard_queue_bytes(queued_bytes, packet_bytes);
+            Err(QueueSendError::Full(packet))
+        }
+        Err(TrySendError::Disconnected(packet)) => {
+            release_shard_queue_bytes(queued_bytes, packet_bytes);
+            Err(QueueSendError::Disconnected(packet))
+        }
+    }
 }
 
 struct WorkerThreadRuntime<F, O> {
@@ -237,6 +364,7 @@ where
     let mut shard_handles = Vec::with_capacity(config.shard_count);
     let mut shard_senders: Vec<SyncSender<IngressPacket>> = Vec::with_capacity(config.shard_count);
     let mut shard_queue_bytes = Vec::with_capacity(config.shard_count);
+    let mut packet_buffer_returns = Vec::with_capacity(config.shard_count);
 
     for shard_idx in 0..config.shard_count {
         let shard_socket = runtime.socket.try_clone().map_err(|error| {
@@ -256,6 +384,9 @@ where
         shard_queue_bytes.push(Arc::clone(&queue_bytes));
         let (sender, receiver) = mpsc::sync_channel(config.shard_queue_capacity);
         shard_senders.push(sender);
+        let (buffer_return_sender, buffer_return_receiver) =
+            mpsc::sync_channel(config.shard_queue_capacity.saturating_add(1));
+        packet_buffer_returns.push(buffer_return_receiver);
         let worker_idx = runtime.worker_idx;
         let pin_http3_workers = runtime.pin_http3_workers;
         let worker_affinity = runtime.worker_affinity.clone();
@@ -274,14 +405,18 @@ where
                 let mut observed_wake_generation = wake_signal.generation();
                 while !shutdown.load(Ordering::Relaxed) {
                     match receiver.try_recv() {
-                        Ok(mut packet) => {
+                        Ok(packet) => {
                             let packet_bytes = packet.bytes.len();
-                            worker.process_datagram(
-                                packet.peer,
-                                packet.local_addr,
-                                &mut packet.bytes,
-                            );
+                            let IngressPacket {
+                                peer,
+                                local_addr,
+                                mut bytes,
+                            } = packet;
+                            worker.process_datagram(peer, local_addr, bytes.as_mut_slice());
                             release_shard_queue_bytes(queue_bytes.as_ref(), packet_bytes);
+                            if let Some(buffer) = bytes.into_pooled() {
+                                let _ = buffer_return_sender.try_send(buffer);
+                            }
                             if has_new_wake(&wake_signal, &mut observed_wake_generation) {
                                 worker.poll_idle();
                             }
@@ -308,49 +443,70 @@ where
     }
 
     let mut receive_buffer = [0; MAX_DATAGRAM_SIZE_BYTES];
+    let packet_buffer_capacity = config
+        .shard_count
+        .max(1)
+        .saturating_mul(PACKET_BUFFERS_PER_SHARD)
+        .min(MAX_PACKET_BUFFERS);
+    let mut packet_buffers = PacketBufferPool::new(packet_buffer_capacity);
     while !runtime.shutdown.load(Ordering::Relaxed) {
-        match runtime.socket.recv_from(&mut receive_buffer) {
-            Ok((0, _)) => {}
+        packet_buffers.collect_returns(&packet_buffer_returns);
+        let mut packet_buffer = packet_buffers.take();
+        let received = if let Some(buffer) = packet_buffer.as_mut() {
+            runtime.socket.recv_from(buffer.receive_slice())
+        } else {
+            runtime.socket.recv_from(&mut receive_buffer)
+        };
+        match received {
+            Ok((0, _)) => {
+                if let Some(buffer) = packet_buffer {
+                    packet_buffers.put(buffer);
+                }
+            }
             Ok((length, peer)) => {
                 let shard_idx = shard_index_for_peer(&peer, config.shard_count);
-                if !try_reserve_shard_queue_bytes(
-                    shard_queue_bytes[shard_idx].as_ref(),
-                    length,
-                    config.shard_queue_max_bytes,
-                ) {
-                    runtime.observer.record_queue_drop(length);
-                    runtime
-                        .observer
-                        .set_queue_bytes(total_queue_bytes(&shard_queue_bytes));
-                    continue;
+                if let Some(buffer) = packet_buffer.as_mut() {
+                    buffer.set_len(length);
                 }
-                let packet = IngressPacket {
-                    peer,
-                    local_addr,
-                    bytes: receive_buffer[..length].to_vec(),
-                };
-                match shard_senders[shard_idx].try_send(packet) {
+                match try_queue_packet(
+                    &shard_senders[shard_idx],
+                    shard_queue_bytes[shard_idx].as_ref(),
+                    config.shard_queue_max_bytes,
+                    length,
+                    || IngressPacket {
+                        peer,
+                        local_addr,
+                        bytes: match packet_buffer.take() {
+                            Some(buffer) => PacketBytes::Pooled(buffer),
+                            None => PacketBytes::Copied(receive_buffer[..length].to_vec()),
+                        },
+                    },
+                ) {
                     Ok(()) => {
                         shard_handles[shard_idx].thread().unpark();
                         runtime
                             .observer
                             .set_queue_bytes(total_queue_bytes(&shard_queue_bytes));
                     }
-                    Err(TrySendError::Full(packet)) => {
-                        release_shard_queue_bytes(
-                            shard_queue_bytes[shard_idx].as_ref(),
-                            packet.bytes.len(),
-                        );
-                        runtime.observer.record_queue_drop(packet.bytes.len());
+                    Err(QueueSendError::ByteLimit) => {
+                        if let Some(buffer) = packet_buffer {
+                            packet_buffers.put(buffer);
+                        }
+                        runtime.observer.record_queue_drop(length);
                         runtime
                             .observer
                             .set_queue_bytes(total_queue_bytes(&shard_queue_bytes));
                     }
-                    Err(TrySendError::Disconnected(packet)) => {
-                        release_shard_queue_bytes(
-                            shard_queue_bytes[shard_idx].as_ref(),
-                            packet.bytes.len(),
-                        );
+                    Err(QueueSendError::Full(packet)) => {
+                        runtime.observer.record_queue_drop(packet.bytes.len());
+                        if let Some(buffer) = packet.bytes.into_pooled() {
+                            packet_buffers.put(buffer);
+                        }
+                        runtime
+                            .observer
+                            .set_queue_bytes(total_queue_bytes(&shard_queue_bytes));
+                    }
+                    Err(QueueSendError::Disconnected(_packet)) => {
                         return Err(format!(
                             "worker {} shard {} dispatch channel disconnected",
                             runtime.worker_idx, shard_idx
@@ -362,8 +518,16 @@ where
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
+                ) =>
+            {
+                if let Some(buffer) = packet_buffer {
+                    packet_buffers.put(buffer);
+                }
+            }
             Err(error) => {
+                if let Some(buffer) = packet_buffer {
+                    packet_buffers.put(buffer);
+                }
                 return Err(format!(
                     "worker {} ingress recv failed: {error}",
                     runtime.worker_idx
@@ -576,6 +740,90 @@ mod tests {
         fn bind_worker_slot(&self, _worker_slot: usize) {}
         fn record_queue_drop(&self, _packet_bytes: usize) {}
         fn set_queue_bytes(&self, _queued_bytes: usize) {}
+    }
+
+    fn test_packet(bytes: &[u8]) -> IngressPacket {
+        IngressPacket {
+            peer: "127.0.0.1:12345".parse().expect("peer address"),
+            local_addr: "127.0.0.1:443".parse().expect("local address"),
+            bytes: PacketBytes::Copied(bytes.to_vec()),
+        }
+    }
+
+    #[test]
+    fn packet_buffer_pool_reuses_owned_buffers_within_its_cap() {
+        let mut pool = PacketBufferPool::new(1);
+        let first = pool.take().expect("first pooled buffer");
+        let address = first.storage.as_ptr();
+        pool.put(first);
+
+        let reused = pool.take().expect("reused pooled buffer");
+        assert_eq!(reused.storage.as_ptr(), address);
+        assert!(pool.take().is_none(), "pool exceeded its configured cap");
+    }
+
+    #[test]
+    fn owned_packet_buffer_receives_initialized_datagram_bytes() {
+        let receiver = match UdpSocket::bind("127.0.0.1:0") {
+            Ok(socket) => socket,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
+            Err(error) => panic!("bind receiver: {error}"),
+        };
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .expect("set receiver timeout");
+        let sender = match UdpSocket::bind("127.0.0.1:0") {
+            Ok(socket) => socket,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
+            Err(error) => panic!("bind sender: {error}"),
+        };
+        let payload = b"owned UDP packet";
+        sender
+            .send_to(payload, receiver.local_addr().expect("receiver address"))
+            .expect("send datagram");
+
+        let mut buffer = PacketBuffer::new();
+        let (length, peer) = receiver
+            .recv_from(buffer.receive_slice())
+            .expect("receive into owned buffer");
+        buffer.set_len(length);
+
+        assert_eq!(peer, sender.local_addr().expect("sender address"));
+        assert_eq!(buffer.as_mut_slice(), payload);
+    }
+
+    #[test]
+    fn full_packet_queue_drops_without_leaking_queue_byte_reservation() {
+        let queued_bytes = AtomicUsize::new(0);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        assert!(try_queue_packet(&sender, &queued_bytes, 16, 5, || test_packet(b"first")).is_ok());
+        assert_eq!(queued_bytes.load(Ordering::Relaxed), 5);
+
+        let Err(QueueSendError::Full(dropped)) =
+            try_queue_packet(&sender, &queued_bytes, 16, 4, || test_packet(b"drop"))
+        else {
+            panic!("full channel should drop packet");
+        };
+        assert_eq!(dropped.bytes.len(), 4);
+        assert_eq!(queued_bytes.load(Ordering::Relaxed), 5);
+
+        let processed = receiver.try_recv().expect("queued packet");
+        release_shard_queue_bytes(&queued_bytes, processed.bytes.len());
+        assert_eq!(queued_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn packet_byte_limit_drops_without_reserving_more_bytes() {
+        let queued_bytes = AtomicUsize::new(6);
+        let (sender, _receiver) = mpsc::sync_channel(1);
+
+        let Err(QueueSendError::ByteLimit) =
+            try_queue_packet(&sender, &queued_bytes, 8, 7, || test_packet(b"too big"))
+        else {
+            panic!("packet over byte cap should be dropped");
+        };
+
+        assert_eq!(queued_bytes.load(Ordering::Relaxed), 6);
     }
 
     struct WakeResponseWorker {
