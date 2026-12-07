@@ -102,9 +102,6 @@ mod tls_runtime;
 mod validation;
 mod workers;
 
-#[cfg(feature = "bench-support")]
-pub use forwarding::BenchmarkLbKeyCase;
-
 #[cfg(feature = "jwt-auth")]
 pub(crate) use admission::{
     CompiledStaticJwtKey, compile_static_jwt_keys, log_jwt_validation_rejection,
@@ -115,6 +112,8 @@ pub(in crate::quic_listener) use async_runtime::{
     control_plane_runtime_handle, runtime_handle, spawn_async_task,
 };
 use connection::maybe_log_quic_connection_error;
+#[cfg(feature = "bench-support")]
+pub use forwarding::BenchmarkLbKeyCase;
 #[cfg(feature = "external-auth")]
 pub(crate) use forwarding::execute_external_auth_request;
 pub(crate) use forwarding::{

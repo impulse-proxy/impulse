@@ -383,6 +383,7 @@ impl Http3Service {
             .as_ref()
             .and_then(|state| state.response_plugin_plan.as_deref())
             .unwrap_or(&pending_forward.plugin_plan);
+        #[cfg(any(feature = "response-cache", feature = "response-compression"))]
         let has_response_plugins =
             !plugin_plan.cache_policy().is_empty() || !plugin_plan.response_policy().is_empty();
         #[cfg(feature = "response-compression")]
@@ -532,7 +533,7 @@ impl Http3Service {
                 route_path_len: req.route_path_len,
                 route_host_specific: req.route_host_specific,
                 route_reason: req.route_reason.as_ref(),
-                backend_lb: req.backend_lb.as_deref(),
+                backend_lb: req.backend_lb,
             },
         );
         let mut headers: Vec<(Vec<u8>, Vec<u8>)> = response_headers
@@ -650,7 +651,7 @@ impl Http3Service {
 
         let (backend_id, backend_addr, backend_index) =
             match (req.backend_id, &req.backend_addr, req.backend_index) {
-                (Some(id), Some(address), Some(index)) => (id, address.as_str(), index),
+                (Some(id), Some(address), Some(index)) => (id, address.as_ref(), index),
                 _ => {
                     let status = if req.method.is_empty() || req.path.is_empty() {
                         http::StatusCode::BAD_REQUEST

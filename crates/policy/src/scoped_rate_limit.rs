@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::{borrow::Cow, net::SocketAddr};
 
 use impulse_contracts::{RateLimitedDecision, RequestDecision};
 
@@ -56,17 +56,17 @@ impl<'a> ScopedRateLimitIdentity<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScopedRateLimitKeyExtraction {
-    Found(String),
+pub enum ScopedRateLimitKeyExtraction<'a> {
+    Found(Cow<'a, str>),
     Missing,
     Invalid,
 }
 
 #[must_use]
-pub fn extract_scoped_rate_limit_key(
+pub fn extract_scoped_rate_limit_key<'a>(
     spec: &RequestKeySpec,
-    context: &ScopedRateLimitIdentity<'_>,
-) -> ScopedRateLimitKeyExtraction {
+    context: &ScopedRateLimitIdentity<'a>,
+) -> ScopedRateLimitKeyExtraction<'a> {
     match spec {
         RequestKeySpec::Path => bounded(path_without_query(context.path)),
         RequestKeySpec::Authority => optional_bounded(context.authority),
@@ -75,13 +75,15 @@ pub fn extract_scoped_rate_limit_key(
             if method.is_empty() {
                 ScopedRateLimitKeyExtraction::Missing
             } else {
-                ScopedRateLimitKeyExtraction::Found(method.to_ascii_uppercase())
+                ScopedRateLimitKeyExtraction::Found(Cow::Owned(method.to_ascii_uppercase()))
             }
         }
         RequestKeySpec::Cid | RequestKeySpec::StickyCid => optional_bounded(context.cid_key),
         RequestKeySpec::PeerIp | RequestKeySpec::ClientIp => context
             .client_addr
-            .map(|address| ScopedRateLimitKeyExtraction::Found(address.ip().to_string()))
+            .map(|address| {
+                ScopedRateLimitKeyExtraction::Found(Cow::Owned(address.ip().to_string()))
+            })
             .unwrap_or(ScopedRateLimitKeyExtraction::Missing),
         RequestKeySpec::BearerToken => bearer_token(context.header_lookup),
         RequestKeySpec::Header(name) => header_value(name, context.header_lookup),
@@ -123,11 +125,13 @@ fn path_without_query(path: &str) -> &str {
     path.split_once('?').map_or(path, |(value, _)| value)
 }
 
-fn optional_bounded(value: Option<&str>) -> ScopedRateLimitKeyExtraction {
+fn optional_bounded<'a>(value: Option<&'a str>) -> ScopedRateLimitKeyExtraction<'a> {
     value.map_or(ScopedRateLimitKeyExtraction::Missing, bounded)
 }
 
-fn bearer_token(lookup: Option<&ScopedRateLimitHeaderLookup<'_>>) -> ScopedRateLimitKeyExtraction {
+fn bearer_token<'a>(
+    lookup: Option<&ScopedRateLimitHeaderLookup<'a>>,
+) -> ScopedRateLimitKeyExtraction<'a> {
     let Some(raw) = lookup.and_then(|lookup| lookup(http::header::AUTHORIZATION.as_str())) else {
         return ScopedRateLimitKeyExtraction::Missing;
     };
@@ -147,19 +151,19 @@ fn bearer_token(lookup: Option<&ScopedRateLimitHeaderLookup<'_>>) -> ScopedRateL
     }
 }
 
-fn header_value(
+fn header_value<'a>(
     name: &str,
-    lookup: Option<&ScopedRateLimitHeaderLookup<'_>>,
-) -> ScopedRateLimitKeyExtraction {
+    lookup: Option<&ScopedRateLimitHeaderLookup<'a>>,
+) -> ScopedRateLimitKeyExtraction<'a> {
     lookup
         .and_then(|lookup| lookup(name))
         .map_or(ScopedRateLimitKeyExtraction::Missing, bounded)
 }
 
-fn cookie_value(
+fn cookie_value<'a>(
     cookie_name: &str,
-    lookup: Option<&ScopedRateLimitHeaderLookup<'_>>,
-) -> ScopedRateLimitKeyExtraction {
+    lookup: Option<&ScopedRateLimitHeaderLookup<'a>>,
+) -> ScopedRateLimitKeyExtraction<'a> {
     let Some(cookies) = lookup.and_then(|lookup| lookup(http::header::COOKIE.as_str())) else {
         return ScopedRateLimitKeyExtraction::Missing;
     };
@@ -172,21 +176,71 @@ fn cookie_value(
         })
 }
 
-fn query_value(path: &str, parameter: &str) -> ScopedRateLimitKeyExtraction {
+fn query_value(path: &str, parameter: &str) -> ScopedRateLimitKeyExtraction<'static> {
     match crate::query::extract_query_value(path, parameter) {
-        Ok(Some(value)) => bounded(&value),
+        Ok(Some(value)) => bounded_owned(value),
         Ok(None) => ScopedRateLimitKeyExtraction::Missing,
         Err(_) => ScopedRateLimitKeyExtraction::Invalid,
     }
 }
 
-fn bounded(value: &str) -> ScopedRateLimitKeyExtraction {
+fn bounded(value: &str) -> ScopedRateLimitKeyExtraction<'_> {
     let value = value.trim();
     if value.is_empty() {
         ScopedRateLimitKeyExtraction::Missing
     } else if value.len() > MAX_REQUEST_DERIVED_IDENTITY_BYTES {
         ScopedRateLimitKeyExtraction::Invalid
     } else {
-        ScopedRateLimitKeyExtraction::Found(value.to_string())
+        ScopedRateLimitKeyExtraction::Found(Cow::Borrowed(value))
+    }
+}
+
+fn bounded_owned(mut value: String) -> ScopedRateLimitKeyExtraction<'static> {
+    let start = value.len() - value.trim_start().len();
+    let end = value.trim_end().len();
+    if start >= end {
+        ScopedRateLimitKeyExtraction::Missing
+    } else if end - start > MAX_REQUEST_DERIVED_IDENTITY_BYTES {
+        ScopedRateLimitKeyExtraction::Invalid
+    } else {
+        value.drain(end..);
+        value.drain(..start);
+        ScopedRateLimitKeyExtraction::Found(Cow::Owned(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::{
+        RequestKeySpec, ScopedRateLimitIdentity, ScopedRateLimitKeyExtraction,
+        extract_scoped_rate_limit_key,
+    };
+
+    #[test]
+    fn request_key_extraction_borrows_unchanged_values_and_owns_transformed_values() {
+        let context = ScopedRateLimitIdentity::new(
+            None,
+            "get",
+            " /v1?tenant=acme+inc ",
+            None,
+            None,
+            None,
+            None,
+        );
+
+        assert!(matches!(
+            extract_scoped_rate_limit_key(&RequestKeySpec::Path, &context),
+            ScopedRateLimitKeyExtraction::Found(Cow::Borrowed("/v1"))
+        ));
+        assert!(matches!(
+            extract_scoped_rate_limit_key(&RequestKeySpec::Method, &context),
+            ScopedRateLimitKeyExtraction::Found(Cow::Owned(value)) if value == "GET"
+        ));
+        assert!(matches!(
+            extract_scoped_rate_limit_key(&RequestKeySpec::Query("tenant".to_string()), &context),
+            ScopedRateLimitKeyExtraction::Found(Cow::Owned(value)) if value == "acme inc"
+        ));
     }
 }

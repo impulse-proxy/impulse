@@ -1,4 +1,6 @@
 #[cfg(feature = "scoped-rate-limit")]
+use std::borrow::Cow;
+#[cfg(feature = "scoped-rate-limit")]
 use std::collections::HashSet;
 #[cfg(feature = "connection-rate-limit")]
 use std::net::IpAddr;
@@ -374,12 +376,15 @@ impl ScopedRateLimitRule {
         self.store.prune_expired(self.idle_ttl);
     }
 
-    fn identity_key(&self, context: &ScopedRateLimitIdentity<'_>) -> ScopedRateLimitKeyExtraction {
+    fn identity_key<'a>(
+        &self,
+        context: &ScopedRateLimitIdentity<'a>,
+    ) -> ScopedRateLimitKeyExtraction<'a> {
         if matches!(self.scope, ScopedRateLimitScopeInput::Route) {
             return context
                 .route
                 .map_or(ScopedRateLimitKeyExtraction::Missing, |route| {
-                    ScopedRateLimitKeyExtraction::Found(route.to_string())
+                    ScopedRateLimitKeyExtraction::Found(Cow::Borrowed(route))
                 });
         }
 
@@ -398,27 +403,29 @@ impl ScopedRateLimitRule {
 }
 
 #[cfg(feature = "scoped-rate-limit")]
-fn legacy_identity_key(context: &ScopedRateLimitIdentity<'_>) -> ScopedRateLimitKeyExtraction {
+fn legacy_identity_key<'a>(
+    context: &ScopedRateLimitIdentity<'a>,
+) -> ScopedRateLimitKeyExtraction<'a> {
     if let Some(authority) = context
         .authority
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return bounded_legacy_identity(authority.to_string());
+        return bounded_legacy_identity(Cow::Borrowed(authority));
     }
     let path = context.path.trim();
     if !path.is_empty() {
-        return bounded_legacy_identity(path.to_string());
+        return bounded_legacy_identity(Cow::Borrowed(path));
     }
     let method = context.method.trim();
     if !method.is_empty() {
-        return bounded_legacy_identity(method.to_ascii_uppercase());
+        return bounded_legacy_identity(Cow::Owned(method.to_ascii_uppercase()));
     }
     ScopedRateLimitKeyExtraction::Missing
 }
 
 #[cfg(feature = "scoped-rate-limit")]
-fn bounded_legacy_identity(value: String) -> ScopedRateLimitKeyExtraction {
+fn bounded_legacy_identity<'a>(value: Cow<'a, str>) -> ScopedRateLimitKeyExtraction<'a> {
     if value.len() > MAX_SCOPED_IDENTITY_BYTES {
         ScopedRateLimitKeyExtraction::Invalid
     } else {

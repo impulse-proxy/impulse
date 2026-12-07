@@ -53,7 +53,7 @@ impl Http3Service {
             req.route_path_len,
             req.route_host_specific,
             req.route_reason.as_ref(),
-            req.backend_lb.as_deref(),
+            req.backend_lb,
             req.routing_transparency_include_reason,
         );
 

@@ -24,21 +24,21 @@ pub(crate) struct ForwardingSelectionService;
 
 pub(crate) struct BackendCandidate {
     pub(crate) id: BackendId,
-    pub(crate) address: String,
+    pub(crate) address: Arc<str>,
     pub(crate) index: usize,
-    pub(crate) transport_identity: BackendEndpoint,
+    pub(crate) transport_identity: Arc<BackendEndpoint>,
     pub(crate) admission_state: Arc<BackendSelectionState>,
 }
 
 fn transport_identity_for_backend(
     id: BackendId,
     address: &str,
-    identities: &[BackendEndpoint],
-) -> Option<BackendEndpoint> {
+    identities: &[Arc<BackendEndpoint>],
+) -> Option<Arc<BackendEndpoint>> {
     identities.get(id.get() as usize).cloned().or_else(|| {
         #[cfg(test)]
         {
-            return BackendEndpoint::parse(address).ok();
+            return BackendEndpoint::parse(address).ok().map(Arc::new);
         }
         #[cfg(not(test))]
         {
@@ -60,7 +60,7 @@ impl ForwardingSelectionService {
     pub(crate) fn select_backend(
         request: &TargetResolutionRequest<'_>,
         selector: &GenerationSelector<RuntimeBackendTlsPolicy>,
-        backend_transport_identities: &[BackendEndpoint],
+        backend_transport_identities: &[Arc<BackendEndpoint>],
         scope: SelectionScope,
         metrics: &Metrics,
     ) -> Result<BackendSelection, ProxyError> {
@@ -75,7 +75,7 @@ impl ForwardingSelectionService {
             }
             _ => Cow::Borrowed(""),
         };
-        let backend_lb = selector.lb_strategy().canonical_name().to_string();
+        let backend_lb = selector.lb_strategy().canonical_name();
         let Some(selected) = Self::select_backend_excluding(
             selector,
             backend_transport_identities,
@@ -100,7 +100,7 @@ impl ForwardingSelectionService {
 
     pub(crate) fn select_backend_excluding(
         selector: &GenerationSelector<RuntimeBackendTlsPolicy>,
-        backend_transport_identities: &[BackendEndpoint],
+        backend_transport_identities: &[Arc<BackendEndpoint>],
         input: BackendSelectionInput<'_>,
         metrics: &Metrics,
     ) -> Result<Option<BackendCandidate>, ProxyError> {
@@ -138,9 +138,9 @@ impl ForwardingSelectionService {
             }
             let index = selected.index();
             let id = selected.runtime_id();
-            let address = selected.configured_address().to_string();
+            let address = selected.configured_address();
             let Some(transport_identity) =
-                transport_identity_for_backend(id, &address, backend_transport_identities)
+                transport_identity_for_backend(id, address, backend_transport_identities)
             else {
                 return Err(ProxyError::RequestTransport(
                     RequestFailure::UnknownBackendTransportIdentity,
@@ -162,7 +162,7 @@ impl ForwardingSelectionService {
             metrics.runtime_observations().inc_pingora_lb_selection();
             return Ok(Some(BackendCandidate {
                 id,
-                address,
+                address: selected.configured_address_arc(),
                 index,
                 transport_identity,
                 admission_state: selected.admission_state(),
@@ -178,5 +178,43 @@ impl ForwardingSelectionService {
         circuit_breakers
             .allow_request(backend_id)
             .ok_or_else(|| ProxyError::Pool(PoolError::CircuitOpen(backend_addr.to_string())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use impulse_config::backend_endpoint::BackendEndpoint;
+    use impulse_contracts::BackendId;
+
+    use super::transport_identity_for_backend;
+
+    #[test]
+    fn transport_identity_is_borrowed_from_the_selected_generation() {
+        let first_generation = [Arc::new(
+            BackendEndpoint::parse("http://first.example:8080").expect("first endpoint"),
+        )];
+        let next_generation = [Arc::new(
+            BackendEndpoint::parse("http://next.example:8080").expect("next endpoint"),
+        )];
+
+        let first = transport_identity_for_backend(
+            BackendId::new(0),
+            "ignored.example:8080",
+            &first_generation,
+        )
+        .expect("first generation identity");
+        let next = transport_identity_for_backend(
+            BackendId::new(0),
+            "ignored.example:8080",
+            &next_generation,
+        )
+        .expect("next generation identity");
+
+        assert!(Arc::ptr_eq(&first, &first_generation[0]));
+        assert!(Arc::ptr_eq(&next, &next_generation[0]));
+        assert_eq!(first.authority_host(), "first.example");
+        assert_eq!(next.authority_host(), "next.example");
     }
 }

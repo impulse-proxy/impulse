@@ -53,14 +53,14 @@ pub(in crate::quic_listener) struct ResolutionContext<'a> {
     pingora_load_balancing: &'a PingoraLoadBalancingRuntimeState<RuntimeBackendTlsPolicy>,
     generation: u64,
     metrics: &'a Metrics,
-    backend_transport_identities: &'a [BackendEndpoint],
+    backend_transport_identities: &'a [Arc<BackendEndpoint>],
     worker_slot: usize,
 }
 
 impl<'a> ResolutionContext<'a> {
     pub(in crate::quic_listener) fn new(
         _pingora_load_balancing: &'a PingoraLoadBalancingRuntimeState<RuntimeBackendTlsPolicy>,
-        backend_transport_identities: &'a [BackendEndpoint],
+        backend_transport_identities: &'a [Arc<BackendEndpoint>],
         generation: u64,
         metrics: &'a Metrics,
         worker_slot: usize,
@@ -194,10 +194,10 @@ pub(in crate::quic_listener) struct RouteResolution {
 
 pub(crate) struct BackendSelection {
     pub(crate) backend_id: impulse_contracts::BackendId,
-    pub(crate) backend_addr: String,
+    pub(crate) backend_addr: Arc<str>,
     pub(crate) backend_index: usize,
-    pub(crate) transport_identity: BackendEndpoint,
-    pub(in crate::quic_listener) backend_lb: String,
+    pub(crate) transport_identity: Arc<BackendEndpoint>,
+    pub(in crate::quic_listener) backend_lb: &'static str,
     pub(crate) lb_key: String,
 }
 
@@ -215,10 +215,10 @@ pub(super) struct ForwardTargetResolution {
     pub(super) route_host_specific: bool,
     pub(super) route_reason: RouteDecisionReason,
     pub(super) backend_id: impulse_contracts::BackendId,
-    pub(super) backend_addr: String,
+    pub(super) backend_addr: Arc<str>,
     pub(super) backend_index: usize,
-    pub(super) transport_identity: BackendEndpoint,
-    pub(super) backend_lb: String,
+    pub(super) transport_identity: Arc<BackendEndpoint>,
+    pub(super) backend_lb: &'static str,
     pub(super) lb_key: String,
 }
 
@@ -514,7 +514,7 @@ impl Http3Service {
         Self::log_backend_selection(
             request,
             &backend.backend_addr,
-            &backend.backend_lb,
+            backend.backend_lb,
             &route.upstream_name,
             route.route_path_len,
             route.route_host_specific,
@@ -751,7 +751,7 @@ mod tests {
                 .expect("resolved backend");
 
         assert_eq!(route.upstream_name.as_ref(), "websocket_connect");
-        assert_eq!(backend.backend_addr, "http://127.0.0.1:7002");
+        assert_eq!(backend.backend_addr.as_ref(), "http://127.0.0.1:7002");
     }
 
     #[test]

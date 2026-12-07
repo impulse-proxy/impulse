@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
+#[cfg(feature = "response-cache")]
+use crate::runtime::cache::response_cache_storage_limits;
 use crate::runtime::{
     bundle::{ActiveRuntimeGeneration, RuntimeBundle},
-    cache::response_cache_storage_limits,
     listener::Http3Service,
     policy::{ReloadCompatibilityAuthority, TransitionRejection},
 };
@@ -190,18 +191,21 @@ pub(crate) fn validate_startup_owned_reload_compatibility(
 ) -> Result<(), Vec<TransitionRejection>> {
     let mut authority = ReloadCompatibilityAuthority::new();
 
-    let current_cache_limits = response_cache_storage_limits(&current.runtime_config);
-    let next_cache_limits = response_cache_storage_limits(&next.runtime_config);
-    authority.note_restart_required_change(
-        "upstreams[].cache.max_bytes",
-        &current_cache_limits.map(|limits| limits.0),
-        &next_cache_limits.map(|limits| limits.0),
-    );
-    authority.note_restart_required_change(
-        "upstreams[].cache.max_entries",
-        &current_cache_limits.map(|limits| limits.1),
-        &next_cache_limits.map(|limits| limits.1),
-    );
+    #[cfg(feature = "response-cache")]
+    {
+        let current_cache_limits = response_cache_storage_limits(&current.runtime_config);
+        let next_cache_limits = response_cache_storage_limits(&next.runtime_config);
+        authority.note_restart_required_change(
+            "upstreams[].cache.max_bytes",
+            &current_cache_limits.map(|limits| limits.0),
+            &next_cache_limits.map(|limits| limits.0),
+        );
+        authority.note_restart_required_change(
+            "upstreams[].cache.max_entries",
+            &current_cache_limits.map(|limits| limits.1),
+            &next_cache_limits.map(|limits| limits.1),
+        );
+    }
     authority.note_restart_required_change(
         "log.file.enabled",
         &current.startup.log_config.file.enabled,

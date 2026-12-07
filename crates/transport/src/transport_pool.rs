@@ -25,7 +25,7 @@ use crate::{
     pingora_h1::PingoraH1UpstreamSession,
     pingora_h2::PingoraH2UpstreamSession,
     pingora_peer::build_pingora_http_peer,
-    runtime_config::SharedDnsResolver,
+    runtime_config::{SharedDnsResolver, normalize_dns_cache_host},
 };
 
 #[derive(Clone)]
@@ -185,11 +185,7 @@ impl UpstreamTransportPool {
                 ProxyError::Pool(PoolError::UnknownBackend(backend.to_string()))
             });
         };
-        if let Some(mut address) = self
-            .dns_resolver
-            .cached_addrs(&config.host)
-            .and_then(|addresses| addresses.into_iter().next())
-        {
+        if let Some(mut address) = self.dns_resolver.cached_first_addr_normalized(&config.host) {
             address.set_port(config.port);
             config.peer._address = address.into();
             config.identity.address = address;
@@ -230,7 +226,7 @@ impl UpstreamTransportPool {
             pingora_backends.insert(
                 backend_addr,
                 PingoraBackend {
-                    host: input.endpoint.authority_host,
+                    host: normalize_dns_cache_host(&input.endpoint.authority_host),
                     port: input.endpoint.authority_port,
                     peer,
                     identity,

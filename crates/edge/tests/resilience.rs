@@ -56,7 +56,7 @@ fn route_queue_global_cap_enforced() {
 
 #[test]
 fn circuit_breaker_opens_after_threshold() {
-    let cb = CircuitBreakers::new(true, 2, Duration::from_secs(1), 1);
+    let cb = CircuitBreakers::new(true, 2, Duration::from_secs(1), 1, 1);
     let backend = impulse_contracts::BackendId::new(0);
     cb.allow_request(backend)
         .expect("first request")
@@ -68,8 +68,26 @@ fn circuit_breaker_opens_after_threshold() {
 }
 
 #[test]
+fn circuit_breaker_states_are_independent_per_backend() {
+    let breakers = CircuitBreakers::new(true, 1, Duration::from_secs(60), 1, 2);
+    let failing_backend = impulse_contracts::BackendId::new(0);
+    let healthy_backend = impulse_contracts::BackendId::new(1);
+
+    breakers
+        .allow_request(failing_backend)
+        .expect("first backend request")
+        .record_failure();
+
+    assert!(breakers.allow_request(failing_backend).is_none());
+    breakers
+        .allow_request(healthy_backend)
+        .expect("other backend remains available")
+        .record_success();
+}
+
+#[test]
 fn retry_budget_respects_ratio() {
-    let rb = RetryBudget::new(true, 50, HashMap::new());
+    let rb = RetryBudget::new(true, 50, HashMap::new(), 1);
     let route = impulse_contracts::RouteId::new(0);
     rb.mark_primary(route);
     assert!(rb.allow_retry(route).is_ok());
@@ -78,7 +96,7 @@ fn retry_budget_respects_ratio() {
 
 #[test]
 fn retry_budget_disabled_allows_retries() {
-    let rb = RetryBudget::new(false, 0, HashMap::new());
+    let rb = RetryBudget::new(false, 0, HashMap::new(), 1);
     let route = impulse_contracts::RouteId::new(0);
     assert!(rb.allow_retry(route).is_ok());
     assert!(rb.allow_retry(route).is_ok());

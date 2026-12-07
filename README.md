@@ -201,6 +201,8 @@ make build-custom PLUGIN_FEATURES="connection-rate-limit,api-key-auth,jwt-auth"
 
 Custom builds can select any combination of `connection-rate-limit`, `api-key-auth`, `jwt-auth`, `external-auth`, `scoped-rate-limit`, `quota`, `response-cache`, and `response-compression`.
 
+Run the local pairwise build matrix with `bash scripts/test-build-matrix-minimal.sh`. It builds every single-feature and two-feature combination, plus the full profile, then runs workspace tests for the full and minimal profiles. Run `bash scripts/test-build-matrix-full.sh` to build all 256 feature combinations and run those same two test profiles. Logs are written under `target/build-matrix-minimal/` or `target/build-matrix-full/`; these scripts are not part of CI.
+
 Minimal and custom builds reject startup or reload configurations that require a plugin not compiled into the binary. For example, a build without `connection-rate-limit` only starts if the configuration sets `performance.connection_rate_limit_enabled: false`, because it defaults to `true`.
 
 ## Production And Operations

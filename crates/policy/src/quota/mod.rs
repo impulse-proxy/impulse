@@ -260,10 +260,10 @@ impl From<&RuntimeRequestKeySpec> for QuotaSelectorKeySpec {
 }
 
 #[cfg(test)]
-fn extract_runtime_request_key(
+fn extract_runtime_request_key<'a>(
     spec: &RuntimeRequestKeySpec,
-    context: &QuotaIdentityContext<'_>,
-) -> RequestKeyExtraction {
+    context: &QuotaIdentityContext<'a>,
+) -> RequestKeyExtraction<'a> {
     let spec = match spec {
         RuntimeRequestKeySpec::Path => crate::RequestKeySpec::Path,
         RuntimeRequestKeySpec::Authority => crate::RequestKeySpec::Authority,
@@ -1469,48 +1469,48 @@ mod tests {
 
         assert_eq!(
             extract_runtime_request_key(&RuntimeRequestKeySpec::Path, &context),
-            RequestKeyExtraction::Found("/v1/payments".to_string())
+            RequestKeyExtraction::Found(std::borrow::Cow::Borrowed("/v1/payments"))
         );
         assert_eq!(
             extract_runtime_request_key(&RuntimeRequestKeySpec::Authority, &context),
-            RequestKeyExtraction::Found("api.example.com".to_string())
+            RequestKeyExtraction::Found(std::borrow::Cow::Borrowed("api.example.com"))
         );
         assert_eq!(
             extract_runtime_request_key(&RuntimeRequestKeySpec::Method, &context),
-            RequestKeyExtraction::Found("POST".to_string())
+            RequestKeyExtraction::Found(std::borrow::Cow::Owned("POST".to_string()))
         );
         assert_eq!(
             extract_runtime_request_key(&RuntimeRequestKeySpec::Cid, &context),
-            RequestKeyExtraction::Found("cid-123".to_string())
+            RequestKeyExtraction::Found(std::borrow::Cow::Borrowed("cid-123"))
         );
         assert_eq!(
             extract_runtime_request_key(&RuntimeRequestKeySpec::ClientIp, &context),
-            RequestKeyExtraction::Found("203.0.113.10".to_string())
+            RequestKeyExtraction::Found(std::borrow::Cow::Owned("203.0.113.10".to_string()))
         );
         assert_eq!(
             extract_runtime_request_key(&RuntimeRequestKeySpec::BearerToken, &context),
-            RequestKeyExtraction::Found("token-1".to_string())
+            RequestKeyExtraction::Found(std::borrow::Cow::Borrowed("token-1"))
         );
         assert_eq!(
             extract_runtime_request_key(
                 &RuntimeRequestKeySpec::Cookie("session".to_string()),
                 &context
             ),
-            RequestKeyExtraction::Found("s123".to_string())
+            RequestKeyExtraction::Found(std::borrow::Cow::Borrowed("s123"))
         );
         assert_eq!(
             extract_runtime_request_key(
                 &RuntimeRequestKeySpec::Query("tenant".to_string()),
                 &context
             ),
-            RequestKeyExtraction::Found("acme".to_string())
+            RequestKeyExtraction::Found(std::borrow::Cow::Owned("acme".to_string()))
         );
         assert_eq!(
             extract_runtime_request_key(
                 &RuntimeRequestKeySpec::Header("x-client-id".to_string()),
                 &context
             ),
-            RequestKeyExtraction::Found("client-a".to_string())
+            RequestKeyExtraction::Found(std::borrow::Cow::Borrowed("client-a"))
         );
     }
 
