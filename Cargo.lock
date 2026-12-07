@@ -1604,6 +1604,7 @@ dependencies = [
  "http",
  "impulse-config",
  "impulse-contracts",
+ "libc",
  "log",
  "mio",
  "quiche",

@@ -9,6 +9,7 @@ boring.workspace = true
 http.workspace = true
 impulse-config = { path = "../config" }
 impulse-contracts = { path = "../contracts" }
+libc.workspace = true
 log.workspace = true
 mio = { version = "1.2.3", features = ["os-poll", "os-ext"] }
 quiche.workspace = true
