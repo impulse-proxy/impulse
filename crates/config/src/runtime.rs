@@ -818,6 +818,22 @@ mod tests {
     }
 
     #[test]
+    fn runtime_config_reports_http3_shard_minimum_worker_budget() {
+        let mut config = sample_config();
+        config.performance.worker_threads = 3;
+        config.performance.worker_threads_explicit = true;
+        config.performance.packet_shards_per_worker = 2;
+        config.performance.reuseport = true;
+
+        let err = RuntimeConfig::from_config(&config)
+            .expect_err("one Pingora worker and two HTTP/3 shards need four slots");
+        assert_eq!(
+            err.to_string(),
+            "config_invalid: performance.worker_threads=3 is below the minimum of 4 data-plane slots required by the configured listener/protocol groups (1 Pingora listener groups × 1 worker plus 1 HTTP/3 listener groups × 3 execution units per worker (packet_shards_per_worker=2))"
+        );
+    }
+
+    #[test]
     fn runtime_config_rejects_malformed_route_host() {
         let mut config = sample_config();
         let upstream = config.upstream.get_mut("api").expect("api upstream");

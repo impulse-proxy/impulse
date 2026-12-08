@@ -149,7 +149,10 @@ log:
 performance:
     # Omit worker_threads to size one global budget from available CPUs and
     # distribute it across the configured listeners and protocol groups.
-    # Set it only to choose an explicit total worker budget.
+    # Set it to choose an explicit total worker budget. For one http3 listener
+    # with two packet shards, four slots cover one Pingora worker plus one
+    # HTTP/3 dispatcher and its two shard threads. A budget of five gives
+    # Pingora two workers; six gives it three.
     # worker_threads: 4
     control_plane_threads: 2  # Tokio worker threads for control-plane async tasks (startup, health checks, metrics)
     packet_shards_per_worker: 1

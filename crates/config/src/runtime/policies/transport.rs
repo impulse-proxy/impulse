@@ -195,8 +195,15 @@ impl RuntimeDataPlaneTopology {
         };
         if worker_threads_explicit && worker_budget < minimum_worker_budget {
             return Err(config_invalid(format!(
-                "performance.worker_threads={} is below the minimum of {} required by configured listener/protocol groups",
-                worker_budget, minimum_worker_budget
+                "performance.worker_threads={} is below the minimum of {} data-plane slots required by the configured listener/protocol groups ({})",
+                worker_budget,
+                minimum_worker_budget,
+                worker_budget_requirement(
+                    pingora_listener_groups,
+                    http3_listener_groups,
+                    http3_worker_cost,
+                    packet_shards_per_worker,
+                )
             )));
         }
         // Reserve half the soft descriptor table for listener and connection
@@ -218,7 +225,14 @@ impl RuntimeDataPlaneTopology {
                 )
             };
             return Err(config_invalid(format!(
-                "{limit_description}, fewer than the {minimum_worker_budget} workers required by the configured listener/protocol topology"
+                "{limit_description}, fewer than the minimum of {} data-plane slots required by the configured listener/protocol topology ({})",
+                minimum_worker_budget,
+                worker_budget_requirement(
+                    pingora_listener_groups,
+                    http3_listener_groups,
+                    http3_worker_cost,
+                    packet_shards_per_worker,
+                )
             )));
         }
         let effective_worker_budget = resource_limited_worker_budget;
@@ -281,6 +295,29 @@ impl RuntimeDataPlaneTopology {
             listener_workers,
         })
     }
+}
+
+fn worker_budget_requirement(
+    pingora_listener_groups: usize,
+    http3_listener_groups: usize,
+    http3_worker_cost: usize,
+    packet_shards_per_worker: usize,
+) -> String {
+    let pingora_requirement =
+        format!("{pingora_listener_groups} Pingora listener groups × 1 worker");
+    let http3_requirement = if http3_listener_groups == 0 {
+        "0 HTTP/3 listener groups".to_string()
+    } else {
+        let unit_label = if http3_worker_cost == 1 {
+            "execution unit"
+        } else {
+            "execution units"
+        };
+        format!(
+            "{http3_listener_groups} HTTP/3 listener groups × {http3_worker_cost} {unit_label} per worker (packet_shards_per_worker={packet_shards_per_worker})"
+        )
+    };
+    format!("{pingora_requirement} plus {http3_requirement}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -554,8 +591,53 @@ mod tests {
 
         assert_eq!(
             err.to_string(),
-            "config_invalid: performance.worker_threads=1 is below the minimum of 2 required by configured listener/protocol groups"
+            "config_invalid: performance.worker_threads=1 is below the minimum of 2 data-plane slots required by the configured listener/protocol groups (1 Pingora listener groups × 1 worker plus 1 HTTP/3 listener groups × 1 execution unit per worker (packet_shards_per_worker=1))"
         );
+    }
+
+    #[test]
+    fn topology_assigns_remaining_budget_to_pingora_after_http3_minimum() {
+        let listeners = [crate::config::Listen {
+            protocol: "http3".to_string(),
+            ..crate::config::Listen::default()
+        }];
+
+        for (worker_threads, pingora_workers) in [(4, 1), (5, 2), (6, 3)] {
+            let performance = Performance {
+                worker_threads,
+                worker_threads_explicit: true,
+                packet_shards_per_worker: 2,
+                ..Performance::default()
+            };
+            let topology = RuntimeDataPlaneTopology::calculate(&performance, &listeners)
+                .expect("worker budget must fit the listener groups");
+
+            assert_eq!(
+                topology.listener_workers[0].pingora_workers,
+                pingora_workers
+            );
+            assert_eq!(topology.listener_workers[0].http3_workers, 1);
+        }
+    }
+
+    #[test]
+    fn topology_keeps_one_shard_default_and_distributes_budget_to_pingora() {
+        let performance = Performance {
+            worker_threads: 4,
+            worker_threads_explicit: true,
+            ..Performance::default()
+        };
+        let listeners = [crate::config::Listen {
+            protocol: "http3".to_string(),
+            ..crate::config::Listen::default()
+        }];
+
+        let topology = RuntimeDataPlaneTopology::calculate(&performance, &listeners)
+            .expect("one-shard topology");
+
+        assert_eq!(performance.packet_shards_per_worker, 1);
+        assert_eq!(topology.listener_workers[0].pingora_workers, 2);
+        assert_eq!(topology.listener_workers[0].http3_workers, 2);
     }
 
     #[test]
