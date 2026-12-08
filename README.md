@@ -119,8 +119,16 @@ An `http3` listener serves HTTP/1.1 and HTTP/2 over TCP and HTTP/3 over QUIC on 
 same configured port. Add a top-level `listeners:` list to configure multiple
 addresses or TLS identities; when present, it replaces `listen`. Worker sizing is
 automatic from available CPUs by default, with the total budget distributed across
-all listener and protocol groups. Set `performance.worker_threads` only to choose
-an explicit global budget.
+all listener and protocol groups. Set `performance.worker_threads` to choose an
+explicit global budget. An HTTP/3 listener uses one Pingora worker group and one
+HTTP/3 worker group. With `packet_shards_per_worker: 2`, its minimum is four
+slots: one Pingora worker plus an HTTP/3 dispatcher and two shard threads. At
+that budget Pingora gets one worker; setting `worker_threads: 5` gives Pingora
+two workers while keeping one HTTP/3 worker, and `worker_threads: 6` gives it
+three. More Pingora workers can raise HTTP/1.1 and HTTP/2 throughput while
+reducing CPU available to HTTP/3, so compare total throughput and HTTP/3 p99 for
+your workload. The one-shard default remains unchanged; with four slots and one
+HTTP/3 listener it allocates two Pingora and two HTTP/3 workers.
 
 ## Configuration
 
