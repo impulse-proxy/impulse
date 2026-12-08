@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The data-plane worker budget includes every Pingora worker plus every HTTP/3 dispatcher and packet-shard thread. With one HTTP/3 listener and two shards, a budget of four allocates one Pingora worker; budgets of five and six allocate two and three Pingora workers respectively. The one-shard default is unchanged.
+
+### Compatibility
+
+- No configuration key was added or removed. The existing worker allocation is unchanged. Explicit budgets below the listener topology minimum still fail at startup; the error now reports the required Pingora and HTTP/3 execution units.
+
 ## [0.7.10] - 2026-12-08
 
 ### Fixed
