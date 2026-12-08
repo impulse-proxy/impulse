@@ -1467,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "impulse"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "clap",
  "impulse-config",
@@ -1481,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-bridge"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "bytes",
  "http",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-config"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "core_affinity",
  "hex",
@@ -1518,14 +1518,14 @@ dependencies = [
 
 [[package]]
 name = "impulse-contracts"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "http",
 ]
 
 [[package]]
 name = "impulse-edge"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "async-trait",
  "base64",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-errors"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "http",
  "impulse-contracts",
@@ -1589,7 +1589,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-h3-client"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "clap",
  "quiche",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-http3-ingress"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "boring",
  "http",
@@ -1612,7 +1612,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-lb"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "async-trait",
  "criterion",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-observability"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "impulse-contracts",
  "serde",
@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-operations"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-pingora-ingress"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "async-trait",
  "pingora-core",
@@ -1667,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-plugins"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "http",
  "impulse-contracts",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-policy"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "base64",
  "boring",
@@ -1706,14 +1706,14 @@ dependencies = [
 
 [[package]]
 name = "impulse-runtime"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "impulse-transport"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "bytes",
  "h2",
@@ -1729,7 +1729,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-utils"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "env_logger",
  "libc",

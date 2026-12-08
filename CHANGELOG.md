@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.10] - 2026-12-08
+
+### Fixed
+
+- **HTTP/3 responses are sent as soon as they are ready, with the default `packet_shards_per_worker: 1`.** The single-shard worker used to block in a socket read with a 50 ms timeout and nothing woke it when a backend response, authentication result, cached response or response body frame became ready, so every response waited for the next packet or the timeout (51 ms per request on one connection, and with 100 connections about 650 req/s with 44% to 56% of requests timing out in a 150000-request run). The worker now waits on the socket and a wake signal together, drains every queued datagram after a readiness event, and is woken from every completion path. On the benchmark host the same run completes every request at about 7400 to 8100 req/s with a p99 of about 27 ms, and one request on one connection takes about 0.5 ms. With two shards, the occasional 4 to 11 ms tail (the idle poll interval) is gone.
+- **Client disconnects no longer eject a healthy backend.** Errors that originate on the client side of a Pingora connection (for example `Downstream H2Error` or `ReadError`) used to count as backend failures, so a few dropped clients could put the only backend into cooldown and every request then returned `500 no healthy servers`. They are now ignored for passive health, unless the backend's request or body timeout had already elapsed. Upstream, connect and timeout failures count as before.
+- **Running out of file descriptors no longer marks a backend unhealthy.** Socket-creation failures caused by `EMFILE` or `ENFILE` are local resource errors and no longer count against passive backend health.
+- **The upstream keep-alive pool works at the default `ulimit -n` of 1024.** The descriptor reserve for active connections was sized from `max_active_connections` (default 20000) per listener group, which exceeded the limit and set the pool capacity to 0, so every request opened a new backend connection with only an INFO log. The reserve is now capped at half the soft limit, so the pool keeps its 256 slots at 1024, 4096 and 65535. Startup logs a warning when descriptor pressure reduces the keep-alive capacity.
+- Builds with reduced feature sets compile and pass their tests: the HTTP/3 response plugin checks, the Pingora response plugin plan, the cache reload checks and the JWT tests are gated on their features.
+
+### Changed
+
+- **`max_active_connections` is lowered to fit the descriptor budget.** The active connection limit per listener group is capped to what the process descriptor limit can serve, budgeting one downstream and one upstream descriptor per connection after the listener, service, runtime and idle-pool reserves. Startup logs a warning with the configured and effective values and the soft limit. For example, the default 20000 becomes 175 at `ulimit -n 1024`, and with several listener groups the cap is applied per group (8055 per group at 65535 with four groups). An explicitly set lower value is never raised. Raise `ulimit -n` to allow more concurrent connections.
+- HTTP/3 connections that stay on the same peer address keep their route entry instead of removing and re-inserting it for every packet, and the connection registry skips unchanged connection-ID routes.
+- Less allocation and copying on the request path: request path validation and request strings, the response header map for compression evaluation, load-balancing key inputs, external-auth header construction, response-cache key construction, content-type checks, the default-route lookup for host routes, Pingora request translation, request identity keys, and cached DNS addresses (only the selected address is read).
+- HTTP/3 reuses worker-owned buffers instead of zeroing 64 KiB arrays for every datagram (about 4% of HTTP/3 CPU samples in the profile), which lowers CPU per request by about 4%.
+- Circuit breaker state is sharded by backend and retry budgets use per-route counters, so concurrent requests to different backends and routes do not contend on one lock. Backend ids are kept through selection instead of being looked up again.
+
+### Added
+
+- Criterion benchmarks and per-operation allocation counts for the request-path hot spots (`crates/edge/benches/hot_path.rs` and `hot_path_allocations.rs`), behind the new `bench-support` feature, which is off by default and adds nothing to the public API.
+- Local build matrix scripts, `scripts/test-build-matrix-minimal.sh` (every single-feature and two-feature combination plus the full profile) and `scripts/test-build-matrix-full.sh` (all 256 feature combinations). They are not part of CI.
+- `mio` is a new dependency of the HTTP/3 ingress crate (Linux and other Unix targets).
+
+### Compatibility
+
+- **The active connection limit can now be lower than the configured `max_active_connections`** when the process descriptor limit is low (see Changed). Connections above the effective limit are refused, where before they were accepted and the process could run out of descriptors. If you run with a low `ulimit -n` and expect high connection counts, raise the limit; the startup warning shows the effective value.
+- No configuration key was added, removed or renamed. The default `packet_shards_per_worker` is unchanged at 1.
+- Non-Unix targets keep the previous blocking HTTP/3 worker loop.
+
 ## [0.7.9] - 2026-12-06
 
 ### Changed
