@@ -135,18 +135,51 @@ pub fn response_cache_ttl(
         return None;
     }
 
-    let origin_ttl = cache_control_seconds(headers, "s-maxage")?
+    let date = match single_cache_header(headers, header::DATE)? {
+        Some(value) => Some(httpdate::parse_http_date(value).ok()?),
+        None => None,
+    };
+    let age = match single_cache_header(headers, header::AGE)? {
+        Some(value) => {
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            Duration::from_secs(value.parse::<u64>().ok()?)
+        }
+        None => Duration::ZERO,
+    };
+    let apparent_age = date
+        .and_then(|date| now.duration_since(date).ok())
+        .unwrap_or(Duration::ZERO);
+    let current_age = age.max(apparent_age);
+    let freshness_lifetime = match cache_control_seconds(headers, "s-maxage")?
         .or(cache_control_seconds(headers, "max-age")?)
-        .map(Duration::from_secs)
-        .or_else(|| {
-            let expires = headers.get(header::EXPIRES)?.to_str().ok()?;
+    {
+        Some(seconds) => Duration::from_secs(seconds),
+        None => {
+            let expires = single_cache_header(headers, header::EXPIRES)??;
             httpdate::parse_http_date(expires)
                 .ok()?
-                .duration_since(now)
-                .ok()
-        })?;
-    let ttl = origin_ttl.min(Duration::from_secs(max_ttl_secs));
+                .duration_since(date.unwrap_or(now))
+                .ok()?
+        }
+    };
+    let ttl = freshness_lifetime
+        .checked_sub(current_age)?
+        .min(Duration::from_secs(max_ttl_secs));
     (!ttl.is_zero()).then_some(ttl)
+}
+
+fn single_cache_header(headers: &HeaderMap, name: http::HeaderName) -> Option<Option<&str>> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next();
+    if values.next().is_some() {
+        return None;
+    }
+    match value {
+        Some(value) => Some(Some(value.to_str().ok()?.trim())),
+        None => Some(None),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,5 +577,114 @@ mod tests {
             response_cache_ttl(&HeaderMap::new(), 1, SystemTime::now()),
             None
         );
+    }
+
+    #[test]
+    fn cache_freshness_accounts_for_age_and_date() {
+        let now = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").expect("fixed time");
+        for (date, age, cap, expected) in [
+            (None, None, 120, Some(60)),
+            (
+                Some("Wed, 21 Oct 2015 07:28:00 GMT"),
+                Some("55"),
+                120,
+                Some(5),
+            ),
+            (
+                Some("Wed, 21 Oct 2015 07:27:40 GMT"),
+                Some("10"),
+                120,
+                Some(40),
+            ),
+            (
+                Some("Wed, 21 Oct 2015 07:27:40 GMT"),
+                Some("55"),
+                120,
+                Some(5),
+            ),
+            (None, Some("60"), 120, None),
+            (None, Some("61"), 120, None),
+            (Some("Wed, 21 Oct 2015 07:26:00 GMT"), None, 120, None),
+            (Some("Wed, 21 Oct 2015 07:29:00 GMT"), None, 120, Some(60)),
+            (None, Some("55"), 3, Some(3)),
+            (None, None, 0, None),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CACHE_CONTROL,
+                http::HeaderValue::from_static("max-age=60"),
+            );
+            if let Some(date) = date {
+                headers.insert(header::DATE, http::HeaderValue::from_static(date));
+            }
+            if let Some(age) = age {
+                headers.insert(header::AGE, http::HeaderValue::from_static(age));
+            }
+            assert_eq!(
+                response_cache_ttl(&headers, cap, now),
+                expected.map(Duration::from_secs),
+                "date={date:?}, age={age:?}, cap={cap}"
+            );
+        }
+    }
+
+    #[test]
+    fn cache_freshness_rejects_invalid_or_duplicate_age_and_date() {
+        let now = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").expect("fixed time");
+        for (name, value) in [
+            (header::AGE, "invalid"),
+            (header::AGE, "-1"),
+            (header::AGE, "+1"),
+            (header::AGE, "1.5"),
+            (header::AGE, ""),
+            (header::AGE, "18446744073709551616"),
+            (header::DATE, "invalid"),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CACHE_CONTROL,
+                http::HeaderValue::from_static("max-age=60"),
+            );
+            headers.insert(name, http::HeaderValue::from_static(value));
+            assert_eq!(response_cache_ttl(&headers, 120, now), None);
+        }
+        for (name, value) in [
+            (header::AGE, "5"),
+            (header::DATE, "Wed, 21 Oct 2015 07:28:00 GMT"),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CACHE_CONTROL,
+                http::HeaderValue::from_static("max-age=60"),
+            );
+            headers.append(name.clone(), http::HeaderValue::from_static(value));
+            headers.append(name, http::HeaderValue::from_static(value));
+            assert_eq!(response_cache_ttl(&headers, 120, now), None);
+        }
+    }
+
+    #[test]
+    fn expires_freshness_uses_date_without_subtracting_apparent_age_twice() {
+        let now = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").expect("fixed time");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::DATE,
+            http::HeaderValue::from_static("Wed, 21 Oct 2015 07:27:40 GMT"),
+        );
+        headers.insert(
+            header::EXPIRES,
+            http::HeaderValue::from_static("Wed, 21 Oct 2015 07:28:40 GMT"),
+        );
+        assert_eq!(
+            response_cache_ttl(&headers, 120, now),
+            Some(Duration::from_secs(40))
+        );
+        headers.insert(header::AGE, http::HeaderValue::from_static("55"));
+        assert_eq!(
+            response_cache_ttl(&headers, 120, now),
+            Some(Duration::from_secs(5))
+        );
+        headers.insert(header::AGE, http::HeaderValue::from_static("60"));
+        assert_eq!(response_cache_ttl(&headers, 120, now), None);
     }
 }
