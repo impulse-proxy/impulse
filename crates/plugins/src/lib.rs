@@ -42,8 +42,8 @@ pub use input::{
     JwtVerificationKeyInput, PluginConstructionInputs, QuotaBackendFailureInput,
     QuotaCounterBackendInput, QuotaEnforcementInput, QuotaInput, QuotaLocalFallbackInput,
     QuotaPolicyInput, QuotaSelectorInput, QuotaWindowInput, RequestKeyInput, ResponseCacheInput,
-    ResponseCompressionInput, ScopedRateLimitInput, ScopedRateLimitScopeInput,
-    UpstreamPluginInputs,
+    ResponseCompressionInput, ScopedRateLimitInput, ScopedRateLimitMissingIdentityInput,
+    ScopedRateLimitScopeInput, UpstreamPluginInputs,
 };
 #[cfg(feature = "jwt-auth")]
 pub use instance::CompiledJwtAuth;

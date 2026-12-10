@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 #[cfg(feature = "connection-rate-limit")]
 use crate::ConnectionRateLimitInput;
 #[cfg(feature = "scoped-rate-limit")]
-use crate::{ScopedRateLimitInput, ScopedRateLimitScopeInput};
+use crate::{ScopedRateLimitInput, ScopedRateLimitMissingIdentityInput, ScopedRateLimitScopeInput};
 
 #[cfg(feature = "connection-rate-limit")]
 const PER_SOURCE_RATE_DIVISOR: u32 = 10;
@@ -317,8 +317,34 @@ impl ScopedRateLimitRuntime {
             if !rule.applies_to(request.runtime_route_id) {
                 continue;
             }
+            // Invalid header bytes must not become a missing identity and bypass a rule.
+            let identity_header = match rule.key.as_ref() {
+                Some(RequestKeySpec::Header(name)) => Some(name.as_str()),
+                Some(RequestKeySpec::Cookie(_)) => Some("cookie"),
+                Some(RequestKeySpec::BearerToken) => Some("authorization"),
+                None if matches!(rule.scope, ScopedRateLimitScopeInput::Token) => {
+                    Some("authorization")
+                }
+                _ => None,
+            };
+            if identity_header
+                .and_then(|name| request.header(name))
+                .is_some_and(|value| std::str::from_utf8(value).is_err())
+            {
+                return ScopedRateLimitDecision::Deny {
+                    retry_after_seconds: rule.retry_after_seconds,
+                };
+            }
             let key = match rule.identity_key(&identity) {
                 ScopedRateLimitKeyExtraction::Found(key) => key,
+                ScopedRateLimitKeyExtraction::Missing
+                    if matches!(
+                        rule.missing_identity,
+                        ScopedRateLimitMissingIdentityInput::Skip
+                    ) =>
+                {
+                    continue;
+                }
                 ScopedRateLimitKeyExtraction::Missing | ScopedRateLimitKeyExtraction::Invalid => {
                     return ScopedRateLimitDecision::Deny {
                         retry_after_seconds: rule.retry_after_seconds,
@@ -351,6 +377,7 @@ struct ScopedRateLimitRule {
     key: Option<RequestKeySpec>,
     route_allowlist: HashSet<RouteId>,
     idle_ttl: Duration,
+    missing_identity: ScopedRateLimitMissingIdentityInput,
     retry_after_seconds: u32,
     store: ScopedIdentityStore,
 }
@@ -363,6 +390,7 @@ impl ScopedRateLimitRule {
             key: input.key.as_deref().map(request_key_spec),
             route_allowlist: input.route_allowlist.into_vec().into_iter().collect(),
             idle_ttl: input.idle_ttl,
+            missing_identity: input.missing_identity,
             retry_after_seconds: 1,
             store: ScopedIdentityStore::new(input.requests_per_second, input.burst),
         }
@@ -397,7 +425,16 @@ impl ScopedRateLimitRule {
         match extract_scoped_rate_limit_key(self.key.as_ref().unwrap_or(&default), context) {
             found @ ScopedRateLimitKeyExtraction::Found(_) => found,
             ScopedRateLimitKeyExtraction::Invalid => ScopedRateLimitKeyExtraction::Invalid,
-            ScopedRateLimitKeyExtraction::Missing => legacy_identity_key(context),
+            ScopedRateLimitKeyExtraction::Missing => match self.missing_identity {
+                ScopedRateLimitMissingIdentityInput::Reject
+                | ScopedRateLimitMissingIdentityInput::Skip => {
+                    ScopedRateLimitKeyExtraction::Missing
+                }
+                ScopedRateLimitMissingIdentityInput::PeerIp => {
+                    extract_scoped_rate_limit_key(&RequestKeySpec::PeerIp, context)
+                }
+                ScopedRateLimitMissingIdentityInput::LegacyFallback => legacy_identity_key(context),
+            },
         }
     }
 }
@@ -594,6 +631,133 @@ mod connection_tests {
 #[cfg(all(test, feature = "scoped-rate-limit"))]
 mod scoped_tests {
     use super::*;
+
+    fn input(mode: ScopedRateLimitMissingIdentityInput, key: &str) -> ScopedRateLimitInput {
+        ScopedRateLimitInput {
+            name: "client-limit".to_string(),
+            scope: ScopedRateLimitScopeInput::Client,
+            requests_per_second: 1,
+            burst: 1,
+            key: Some(key.to_string()),
+            route_allowlist: Box::new([]),
+            idle_ttl: Duration::from_secs(300),
+            missing_identity: mode,
+        }
+    }
+
+    fn request<'a>(
+        peer: &str,
+        headers: Option<&'a impulse_contracts::PluginHeaderLookup<'a>>,
+    ) -> PluginRequestView<'a> {
+        PluginRequestView {
+            request_id: 1,
+            generation: 1,
+            worker_slot: 0,
+            runtime_route_id: RouteId::new(0),
+            route_id: Some("api"),
+            upstream_name: "api",
+            method: "GET",
+            path: "/api/items",
+            authority: Some("api.example.com"),
+            peer_address: peer.parse().expect("peer address"),
+            headers,
+            has_body: false,
+            body_replayable: true,
+            ingress_protocol: impulse_contracts::IngressProtocol::Http2,
+        }
+    }
+
+    #[test]
+    fn missing_headers_and_bearer_tokens_follow_configured_behavior() {
+        use ScopedRateLimitMissingIdentityInput::*;
+        for key in ["header:x-client-id", "bearer_token"] {
+            for mode in [Reject, Skip, PeerIp, LegacyFallback] {
+                let runtime = ScopedRateLimitRuntime::new(vec![input(mode, key)].into());
+                let first = request("192.0.2.1:1234", None);
+                let second = request("192.0.2.2:1234", None);
+                assert_eq!(
+                    matches!(runtime.evaluate(first), ScopedRateLimitDecision::Admit),
+                    mode != Reject
+                );
+                assert_eq!(
+                    matches!(runtime.evaluate(first), ScopedRateLimitDecision::Admit),
+                    mode == Skip
+                );
+                assert_eq!(
+                    matches!(runtime.evaluate(second), ScopedRateLimitDecision::Admit),
+                    matches!(mode, Skip | PeerIp)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn skip_continues_to_other_rules() {
+        let mut route = input(ScopedRateLimitMissingIdentityInput::Reject, "path");
+        route.scope = ScopedRateLimitScopeInput::Route;
+        route.key = None;
+        let runtime = ScopedRateLimitRuntime::new(
+            vec![
+                input(
+                    ScopedRateLimitMissingIdentityInput::Skip,
+                    "header:x-client-id",
+                ),
+                route,
+            ]
+            .into(),
+        );
+        let request = request("192.0.2.1:1234", None);
+        assert!(matches!(
+            runtime.evaluate(request),
+            ScopedRateLimitDecision::Admit
+        ));
+        assert!(matches!(
+            runtime.evaluate(request),
+            ScopedRateLimitDecision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn invalid_identities_never_use_missing_identity_fallback() {
+        use ScopedRateLimitMissingIdentityInput::*;
+        let oversized = vec![b'x'; 257];
+        for (key, header, value) in [
+            ("header:x-client-id", "x-client-id", oversized.as_slice()),
+            ("header:x-client-id", "x-client-id", &[0xff][..]),
+            ("bearer_token", "authorization", &b"Basic invalid"[..]),
+            ("bearer_token", "authorization", &[0xff][..]),
+            ("cookie:Session", "cookie", &[0xff][..]),
+        ] {
+            let lookup = |name: &str| (name == header).then_some(value);
+            for mode in [Reject, Skip, PeerIp, LegacyFallback] {
+                let runtime = ScopedRateLimitRuntime::new(vec![input(mode, key)].into());
+                assert!(matches!(
+                    runtime.evaluate(request("192.0.2.1:1234", Some(&lookup))),
+                    ScopedRateLimitDecision::Deny { .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn present_identity_keeps_one_budget_across_different_peers() {
+        let lookup = |name: &str| (name == "x-client-id").then_some(&b"customer-a"[..]);
+        let runtime = ScopedRateLimitRuntime::new(
+            vec![input(
+                ScopedRateLimitMissingIdentityInput::PeerIp,
+                "header:x-client-id",
+            )]
+            .into(),
+        );
+        assert!(matches!(
+            runtime.evaluate(request("192.0.2.1:1234", Some(&lookup))),
+            ScopedRateLimitDecision::Admit
+        ));
+        assert!(matches!(
+            runtime.evaluate(request("192.0.2.2:1234", Some(&lookup))),
+            ScopedRateLimitDecision::Deny { .. }
+        ));
+    }
 
     #[test]
     fn selectors_preserve_cookie_and_query_names_and_normalize_headers() {

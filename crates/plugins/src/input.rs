@@ -124,6 +124,14 @@ pub enum ScopedRateLimitScopeInput {
     Token,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScopedRateLimitMissingIdentityInput {
+    Reject,
+    Skip,
+    PeerIp,
+    LegacyFallback,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScopedRateLimitInput {
     pub name: String,
@@ -133,6 +141,7 @@ pub struct ScopedRateLimitInput {
     pub key: Option<String>,
     pub route_allowlist: Box<[RouteId]>,
     pub idle_ttl: Duration,
+    pub missing_identity: ScopedRateLimitMissingIdentityInput,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
