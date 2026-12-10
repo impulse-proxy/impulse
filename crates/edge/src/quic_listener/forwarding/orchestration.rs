@@ -33,6 +33,7 @@ use crate::{
             TerminalReason,
         },
     },
+    upstream_lock_profile::{AccountingSite, accounting_write},
 };
 
 pub(super) fn record_early_data_policy_decision(
@@ -668,7 +669,7 @@ impl Http3Service {
                 return Ok(false);
             }
         };
-        if let Ok(pool) = upstream_pool.write() {
+        if let Some(pool) = accounting_write(&upstream_pool, AccountingSite::Http3) {
             pool.begin_request_for_accounting(backend_index);
         }
         if let Err(state_err) = req.transition_admitted_to_awaiting_upstream(body_tx, result_rx) {

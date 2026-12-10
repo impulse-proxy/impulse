@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 default = ["plugins-full"]
+upstream-lock-profile = []
 connection-rate-limit = ["impulse-plugins/connection-rate-limit"]
 api-key-auth = ["impulse-plugins/api-key-auth"]
 jwt-auth = ["impulse-plugins/jwt-auth"]

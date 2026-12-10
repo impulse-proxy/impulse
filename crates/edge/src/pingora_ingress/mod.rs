@@ -136,6 +136,7 @@ use crate::{
         listener::Http3Service,
         tls::store::ListenerTlsReloadStore,
     },
+    upstream_lock_profile::{AccountingSite, accounting_write},
 };
 
 #[cfg(feature = "response-compression")]
@@ -234,7 +235,7 @@ struct PingoraSelectedBackend {
 
 impl Drop for PingoraSelectedBackend {
     fn drop(&mut self) {
-        if let Ok(mut pool) = self.pool.write() {
+        if let Some(mut pool) = accounting_write(&self.pool, AccountingSite::Pingora) {
             pool.finish_request(self.index, self.selected_at.elapsed(), self.finish_status);
         }
     }

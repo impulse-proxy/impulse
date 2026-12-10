@@ -19,6 +19,7 @@ mod pingora_ingress;
 mod quic_listener;
 pub mod resilience;
 pub mod runtime;
+mod upstream_lock_profile;
 
 pub(crate) use body::ChannelBody;
 pub use edge_core::routing;
