@@ -7,13 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Scoped rate-limit rules accept `missing_identity: reject | skip | peer_ip | legacy_fallback`. The default is `legacy_fallback`, which preserves the historical authority, path, then method fallback. `skip` skips only the affected rule; `peer_ip` uses the directly connected peer address. Invalid identity values are rejected regardless of this setting.
+- Scoped rate-limit rules accept `max_identities` (a positive integer, default `1024`) and `overflow: reject | skip` (default `reject`). Capacity is local to each rule in the process. On reaching capacity, the store attempts to reclaim entries older than `idle_ttl_secs` from available shards before retrying admission. Active entries are retained. `overflow: skip` skips only the full rule and continues evaluating later policies.
+- `impulse_scoped_rate_limit_outcomes_total{outcome="..."}` exposes a fixed set of outcomes: `allowed`, `bucket_exhausted`, `identity_capacity_exhausted`, `overflow_skipped`, `internal_failure`, `missing_identity`, and `invalid_identity`. Client identities and request values are not metric labels.
+- The metrics endpoint exposes `impulse_application_log_dropped_messages_total` and `impulse_application_log_write_failures_total`. Logging failures update counters directly without recursively writing to the same logger.
+
 ### Changed
 
 - The data-plane worker budget includes every Pingora worker plus every HTTP/3 dispatcher and packet-shard thread. With one HTTP/3 listener and two shards, a budget of four allocates one Pingora worker; budgets of five and six allocate two and three Pingora workers respectively. The one-shard default is unchanged.
+- Query and cookie selector names retain their configured spelling and match exactly in scoped rate limits, quotas, and load-balancing key lookup. Header names continue to normalize to lowercase. Query decoding in rate-limit and quota identity extraction still rejects duplicate occurrences of the same decoded name.
+- Retry budgets use a shared, fixed 10-second window instead of lifetime traffic counts. Global and route counters reset together; retry reservations and rollback remain atomic within the active window. Existing ratio settings and the one-retry allowance at the start of a window remain in place.
+- Application file writes run on a dedicated thread behind a queue of 1024 messages. Enqueueing does not wait for disk I/O; messages are dropped when the queue is full or disconnected, or when a formatted message exceeds 64 KiB. Failed writes count as both a write failure and a dropped message. Security audit records sent to the application log bypass this queue through a separate synchronous file handle.
+- Normal shutdown and explicit fatal exits close application file logging and wait up to two seconds for queued writes and the final flush. A stalled or panicked writer does not cause an unbounded join. An incomplete drain is reported directly to stderr.
+
+### Fixed
+
+- Request access logs, QUIC request diagnostics, and request tracing fields omit query strings, preventing query credentials and signed URL values from being emitted in those fields. The complete request target remains available for routing and forwarding.
+- Response cache freshness deducts the greater of the `Age` header and apparent age from `Date` before applying the configured local TTL cap. `Expires` freshness is calculated relative to `Date` when present. Already stale responses, malformed or duplicate `Age`/`Date` headers, and invalid expiry values used for freshness calculation are not cached.
+- Scoped rate limits distinguish a depleted token bucket, a full identity table, and an internal storage failure. The default denial status and retry response remain unchanged. Non-UTF-8 identity headers are treated as invalid rather than missing, preventing missing-identity fallback from bypassing the rule.
 
 ### Compatibility
 
-- No configuration key was added or removed. The existing worker allocation is unchanged. Explicit budgets below the listener topology minimum still fail at startup; the error now reports the required Pingora and HTTP/3 execution units.
+- Existing YAML configurations continue to load without changes. The new scoped-limit settings are optional and default to the previous identity fallback, the previous 1024-entry capacity, and rejection on overflow. Expiry reclamation can now admit new identities that previously received a capacity denial. Select `overflow: skip` only when bypassing that rule on capacity exhaustion is acceptable; it does not bypass other policies or storage failures.
+- Check query and cookie selector spelling before upgrading: `Tenant` and `tenant`, or `Session` and `session`, now select different names. A selector that relied on case-insensitive matching may now be missing. Scoped limits then follow their configured `missing_identity` behavior; quota and load-balancing selectors retain their respective missing-key handling. Header selectors retain their existing case normalization.
+- Query values are no longer available in the affected log and trace path fields. Cache hit rates can decrease for aged responses or invalid age metadata, and long-running healthy traffic no longer accumulates retry credit beyond the active window.
+- Application file logging can drop messages under pressure. Monitor the new counters. Queued records are not guaranteed to survive a forced process termination or an expired shutdown drain deadline. Audit delivery remains separate from the application queue.
+- The public Rust configuration, plugin-input, and plugin-observation structs have new fields. Code constructing these structs directly must supply them; the YAML defaults do not apply to Rust struct literals.
+- The existing worker allocation is unchanged. Explicit budgets below the listener topology minimum still fail at startup; the error now reports the required Pingora and HTTP/3 execution units.
 
 ## [0.7.10] - 2026-12-08
 
