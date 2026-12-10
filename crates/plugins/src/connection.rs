@@ -46,6 +46,7 @@ pub fn execute_connection_plugins<'a>(
                 kind: plugin.kind(),
                 phase: PluginPhase::ConnectionAdmission,
                 outcome: PluginExecutionOutcome::Reject,
+                scoped_rate_limit_outcome: None,
                 async_duration: None,
             });
             return ConnectionPluginExecution::Reject {
@@ -64,6 +65,7 @@ pub fn execute_connection_plugins<'a>(
             kind: plugin.kind(),
             phase: PluginPhase::ConnectionAdmission,
             outcome: PluginExecutionOutcome::Continue,
+            scoped_rate_limit_outcome: None,
             async_duration: None,
         });
     }

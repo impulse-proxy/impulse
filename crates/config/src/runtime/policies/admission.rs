@@ -74,6 +74,9 @@ pub struct RuntimeScopedRateLimitPolicy {
     pub key: Option<String>,
     pub route_allowlist: Vec<String>,
     pub idle_ttl: Duration,
+    pub missing_identity: crate::config::ScopedRateLimitMissingIdentity,
+    pub max_identities: usize,
+    pub overflow: crate::config::ScopedRateLimitOverflow,
 }
 
 impl RuntimeScopedRateLimitPolicy {
@@ -95,6 +98,12 @@ impl RuntimeScopedRateLimitPolicy {
         if rule.burst == 0 {
             return Err(config_invalid(format!(
                 "resilience.scoped_rate_limits['{}'].burst must be greater than 0",
+                rule_name
+            )));
+        }
+        if rule.max_identities == 0 {
+            return Err(config_invalid(format!(
+                "resilience.scoped_rate_limits['{}'].max_identities must be greater than 0",
                 rule_name
             )));
         }
@@ -157,6 +166,9 @@ impl RuntimeScopedRateLimitPolicy {
             key,
             route_allowlist,
             idle_ttl: Duration::from_secs(rule.idle_ttl_secs),
+            missing_identity: rule.missing_identity,
+            max_identities: rule.max_identities,
+            overflow: rule.overflow,
         })
     }
 }
@@ -462,6 +474,9 @@ mod tests {
             key: None,
             route_allowlist: vec!["payments".to_string()],
             idle_ttl_secs: 60,
+            missing_identity: Default::default(),
+            max_identities: crate::config::ScopedRateLimit::default_max_identities(),
+            overflow: Default::default(),
         }
     }
 
@@ -678,6 +693,46 @@ mod tests {
         assert_config_invalid(
             err,
             "resilience.brownout.recover_inflight_percent must be < trigger_inflight_percent",
+        );
+    }
+
+    #[test]
+    fn normalization_preserves_missing_identity_behavior() {
+        use crate::config::ScopedRateLimitMissingIdentity;
+        for mode in [
+            ScopedRateLimitMissingIdentity::Reject,
+            ScopedRateLimitMissingIdentity::Skip,
+            ScopedRateLimitMissingIdentity::PeerIp,
+            ScopedRateLimitMissingIdentity::LegacyFallback,
+        ] {
+            let rule = ScopedRateLimit {
+                missing_identity: mode,
+                max_identities: crate::config::ScopedRateLimit::default_max_identities(),
+                overflow: Default::default(),
+                ..valid_scoped_rule(ScopedRateLimitScope::Client)
+            };
+            let normalized = RuntimeScopedRateLimitPolicy::normalize(&rule).expect("valid rule");
+            assert_eq!(normalized.missing_identity, mode);
+        }
+    }
+
+    #[test]
+    fn identity_capacity_and_overflow_survive_normalization() {
+        let mut rule = valid_scoped_rule(ScopedRateLimitScope::Client);
+        rule.max_identities = 2;
+        rule.overflow = crate::config::ScopedRateLimitOverflow::Skip;
+        let normalized = RuntimeScopedRateLimitPolicy::normalize(&rule).expect("valid rule");
+        assert_eq!(normalized.max_identities, 2);
+        assert_eq!(
+            normalized.overflow,
+            crate::config::ScopedRateLimitOverflow::Skip
+        );
+        rule.max_identities = 0;
+        assert!(
+            RuntimeScopedRateLimitPolicy::normalize(&rule)
+                .expect_err("zero capacity")
+                .to_string()
+                .contains("max_identities")
         );
     }
 }

@@ -175,9 +175,9 @@ impl QuotaSelectorKeySpec {
             "client_ip" => Self::ClientIp,
             "bearer_token" => Self::BearerToken,
             _ => {
-                if let Some((source, key)) = normalized.split_once(':') {
-                    return match source {
-                        "header" => Self::Header(key.trim().to_string()),
+                if let Some((source, key)) = value.trim().split_once(':') {
+                    return match source.to_ascii_lowercase().as_str() {
+                        "header" => Self::Header(key.trim().to_ascii_lowercase()),
                         "cookie" => Self::Cookie(key.trim().to_string()),
                         "query" => Self::Query(key.trim().to_string()),
                         _ => Self::Header(normalized),

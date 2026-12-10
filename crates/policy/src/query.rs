@@ -17,7 +17,7 @@ pub(crate) fn extract_query_value(
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let name = decode_query_component(name)?;
-        if !name.eq_ignore_ascii_case(parameter) {
+        if name != parameter {
             continue;
         }
         if result.is_some() {
@@ -96,5 +96,21 @@ mod tests {
             extract_query_value("/api?tenant=first&tenant", "tenant"),
             Err(QueryValueError::Invalid)
         );
+    }
+
+    #[test]
+    fn query_names_are_case_sensitive_after_decoding() {
+        let target = "/api?Tenant=upper&tenant=lower&%54ENANT=encoded";
+        for (name, expected) in [
+            ("Tenant", "upper"),
+            ("tenant", "lower"),
+            ("TENANT", "encoded"),
+        ] {
+            assert_eq!(
+                extract_query_value(target, name),
+                Ok(Some(expected.to_string()))
+            );
+        }
+        assert_eq!(extract_query_value(target, "tEnAnT"), Ok(None));
     }
 }

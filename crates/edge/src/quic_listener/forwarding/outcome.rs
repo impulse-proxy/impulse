@@ -1,3 +1,5 @@
+use impulse_utils::telemetry::request_path_for_telemetry;
+
 use super::{orchestration_service::ForwardingOrchestrationService, *};
 use crate::runtime::connection::{
     outcome::{BackendOutcomeTarget, RouteOutcomeTarget, observe_route_decision},
@@ -65,6 +67,7 @@ impl Http3Service {
         let trace_id = trace_id.map_or("-", |id| id.as_str());
         let span_id = span_id.map_or("-", |id| id.as_str());
         let latency_ms = req.start.elapsed().as_millis() as u64;
+        let path = request_path_for_telemetry(&req.path);
         if let Some(span) = req.trace_span() {
             span.in_scope(|| match req.error_kind.as_ref() {
                 Some(e) => tracing::warn!(
@@ -72,7 +75,7 @@ impl Http3Service {
                     trace_id = trace_id,
                     span_id = span_id,
                     method = %req.method,
-                    path = %req.path,
+                    path = %path,
                     status = status,
                     backend = %req.backend_addr.as_deref().unwrap_or("-"),
                     upstream = %req.upstream_name.as_deref().unwrap_or("-"),
@@ -86,7 +89,7 @@ impl Http3Service {
                     trace_id = trace_id,
                     span_id = span_id,
                     method = %req.method,
-                    path = %req.path,
+                    path = %path,
                     status = status,
                     backend = %req.backend_addr.as_deref().unwrap_or("-"),
                     upstream = %req.upstream_name.as_deref().unwrap_or("-"),
@@ -104,7 +107,7 @@ impl Http3Service {
                 trace_id,
                 span_id,
                 req.method,
-                req.path,
+                path,
                 status,
                 req.backend_addr.as_deref().unwrap_or("-"),
                 req.upstream_name.as_deref().unwrap_or("-"),
@@ -118,7 +121,7 @@ impl Http3Service {
                 trace_id,
                 span_id,
                 req.method,
-                req.path,
+                path,
                 status,
                 req.backend_addr.as_deref().unwrap_or("-"),
                 req.upstream_name.as_deref().unwrap_or("-"),

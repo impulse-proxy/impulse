@@ -75,6 +75,12 @@ impl Resilience {
                     rule_name
                 ));
             }
+            if rule.max_identities == 0 {
+                return Err(format!(
+                    "resilience.scoped_rate_limits['{}'].max_identities must be > 0",
+                    rule_name
+                ));
+            }
             if rule.idle_ttl_secs == 0 {
                 return Err(format!(
                     "resilience.scoped_rate_limits['{}'].idle_ttl_secs must be > 0",
@@ -198,6 +204,32 @@ pub enum ScopedRateLimitScope {
     Token,
 }
 
+/// Fallback when a scoped rate limit cannot find its configured identity.
+/// Invalid identity values remain errors regardless of this setting.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopedRateLimitMissingIdentity {
+    /// Reject the request when the selected identity is absent.
+    Reject,
+    /// Skip this rule while continuing other request policies.
+    Skip,
+    /// Use the directly connected peer IP as the identity.
+    PeerIp,
+    /// Preserve the historical authority, path, then method fallback during migration.
+    #[default]
+    LegacyFallback,
+}
+
+/// Behavior when a scoped rule cannot track another identity after expiry cleanup.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopedRateLimitOverflow {
+    #[default]
+    Reject,
+    /// Skip only this rule; other request policies still apply.
+    Skip,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedRateLimit {
@@ -211,9 +243,19 @@ pub struct ScopedRateLimit {
     pub route_allowlist: Vec<String>,
     #[serde(default = "ScopedRateLimit::default_idle_ttl_secs")]
     pub idle_ttl_secs: u64,
+    #[serde(default)]
+    pub missing_identity: ScopedRateLimitMissingIdentity,
+    #[serde(default = "ScopedRateLimit::default_max_identities")]
+    pub max_identities: usize,
+    #[serde(default)]
+    pub overflow: ScopedRateLimitOverflow,
 }
 
 impl ScopedRateLimit {
+    pub const fn default_max_identities() -> usize {
+        1_024
+    }
+
     pub(crate) fn default_idle_ttl_secs() -> u64 {
         300
     }

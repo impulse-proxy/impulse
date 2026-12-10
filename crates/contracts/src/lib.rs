@@ -30,7 +30,7 @@ pub use plugin::{
     PluginExecutionOutcome, PluginHeaderLookup, PluginHeaderMutation, PluginHeaderMutationError,
     PluginKind, PluginPhase, PluginRejection, PluginRejectionError, PluginRejectionReason,
     PluginRequestView, PluginResponseHeader, PluginResponseMetadataView, PluginResponseView,
-    PluginScope, PluginStateOwnership,
+    PluginScope, PluginStateOwnership, ScopedRateLimitOutcome,
 };
 pub use request::{
     AuthChallengeKind, BoundedRejectionResponse, HeaderMutation, HeaderMutationRef,

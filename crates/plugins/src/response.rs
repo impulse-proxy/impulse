@@ -67,6 +67,7 @@ pub fn execute_cache_plugins<'request, 'response>(
                 CachePluginDecision::Continue => PluginExecutionOutcome::Continue,
                 CachePluginDecision::Bypass => PluginExecutionOutcome::Bypass,
             },
+            scoped_rate_limit_outcome: None,
             async_duration: None,
         });
         if decision == CachePluginDecision::Bypass {
@@ -104,6 +105,7 @@ pub fn execute_response_plugins<'request, 'response>(
                 ResponsePluginDecision::Continue => PluginExecutionOutcome::Continue,
                 ResponsePluginDecision::Bypass => PluginExecutionOutcome::Bypass,
             },
+            scoped_rate_limit_outcome: None,
             async_duration: None,
         });
         if decision == ResponsePluginDecision::Bypass {

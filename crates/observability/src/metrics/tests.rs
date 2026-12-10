@@ -500,3 +500,46 @@ fn worker_counter_shards_do_not_share_cache_lines() {
     assert_eq!(std::mem::align_of::<WorkerStatsAtomic>(), 64);
     assert_eq!(std::mem::size_of::<WorkerStatsAtomic>() % 64, 0);
 }
+
+#[test]
+fn scoped_rate_limit_metrics_use_fixed_outcomes_and_preserve_execution_counts() {
+    let metrics = Metrics::default();
+    for reason in ScopedRateLimitOutcome::ALL {
+        metrics.record_plugin_execution(PluginExecutionObservation {
+            kind: PluginKind::ScopedRateLimit,
+            phase: PluginPhase::RequestGate,
+            outcome: if matches!(
+                reason,
+                ScopedRateLimitOutcome::Allowed | ScopedRateLimitOutcome::OverflowSkipped
+            ) {
+                PluginExecutionOutcome::Continue
+            } else {
+                PluginExecutionOutcome::Reject
+            },
+            async_duration: None,
+            scoped_rate_limit_outcome: Some(reason),
+        });
+    }
+    let rendered = metrics.render_prometheus();
+    for reason in ScopedRateLimitOutcome::ALL {
+        assert!(rendered.contains(&format!(
+            "impulse_scoped_rate_limit_outcomes_total{{outcome=\"{}\"}} 1",
+            reason.label()
+        )));
+    }
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.starts_with("impulse_scoped_rate_limit_outcomes_total{"))
+            .count(),
+        ScopedRateLimitOutcome::COUNT
+    );
+    assert_eq!(
+        metrics.plugin_execution_count(
+            PluginKind::ScopedRateLimit,
+            PluginPhase::RequestGate,
+            PluginExecutionOutcome::Reject
+        ),
+        5
+    );
+}

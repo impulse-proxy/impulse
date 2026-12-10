@@ -8,6 +8,7 @@ use impulse_contracts::{
 #[cfg(feature = "external-auth")]
 use impulse_plugins::CompiledAsyncRequestPlugin;
 use impulse_plugins::ExternalAuthInput;
+use impulse_utils::telemetry::request_path_for_telemetry;
 use smallvec::SmallVec;
 
 use super::{
@@ -436,7 +437,7 @@ impl Http3Service {
                     trace_id = %trace_id,
                     span_id = %span_id,
                     method = %method,
-                    path = %path
+                    path = %request_path_for_telemetry(path)
                 )
             });
 

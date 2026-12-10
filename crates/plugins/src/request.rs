@@ -86,6 +86,10 @@ pub fn execute_synchronous_request_plugins<'a>(
 
     let mut mutations = None;
     for plugin in plugins {
+        #[cfg(feature = "scoped-rate-limit")]
+        let mut scoped_rate_limit_outcome = None;
+        #[cfg(not(feature = "scoped-rate-limit"))]
+        let scoped_rate_limit_outcome = None;
         let decision = match plugin {
             #[cfg(feature = "api-key-auth")]
             CompiledRequestPlugin::ApiKeyAuth(policy) => match evaluate_api_key(
@@ -110,10 +114,23 @@ pub fn execute_synchronous_request_plugins<'a>(
             CompiledRequestPlugin::ScopedRateLimit(compiled) => match compiled.evaluate(request) {
                 ScopedRateLimitDecision::Deny {
                     retry_after_seconds,
-                } => SynchronousRequestPluginDecision::Reject(PluginRejection::rate_limited(
-                    retry_after_seconds,
-                )),
-                ScopedRateLimitDecision::Admit => SynchronousRequestPluginDecision::Continue,
+                    reason,
+                } => {
+                    scoped_rate_limit_outcome = Some(reason);
+                    SynchronousRequestPluginDecision::Reject(PluginRejection::rate_limited(
+                        retry_after_seconds,
+                    ))
+                }
+                ScopedRateLimitDecision::OverflowSkipped => {
+                    scoped_rate_limit_outcome =
+                        Some(impulse_contracts::ScopedRateLimitOutcome::OverflowSkipped);
+                    SynchronousRequestPluginDecision::Continue
+                }
+                ScopedRateLimitDecision::Admit => {
+                    scoped_rate_limit_outcome =
+                        Some(impulse_contracts::ScopedRateLimitOutcome::Allowed);
+                    SynchronousRequestPluginDecision::Continue
+                }
             },
             #[cfg(feature = "jwt-auth")]
             CompiledRequestPlugin::JwtAuth(_) => _evaluate(plugin, request),
@@ -128,6 +145,7 @@ pub fn execute_synchronous_request_plugins<'a>(
             kind: plugin.kind(),
             phase: PluginPhase::RequestGate,
             outcome: request_decision_outcome(&decision),
+            scoped_rate_limit_outcome,
             async_duration: None,
         });
         match decision {
@@ -182,6 +200,7 @@ where
             kind: plugin.kind(),
             phase: PluginPhase::AsyncRequestGate,
             outcome: async_request_decision_outcome(&decision),
+            scoped_rate_limit_outcome: None,
             async_duration: started_at.map(|started_at| started_at.elapsed()),
         });
         match decision {

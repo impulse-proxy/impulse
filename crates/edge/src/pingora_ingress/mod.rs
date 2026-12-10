@@ -44,6 +44,7 @@ use impulse_plugins::ResponseCacheKeyParts;
 use impulse_plugins::{AsyncRequestPluginExecutionGuard, RouteExecutionClass};
 #[cfg(feature = "response-cache")]
 use impulse_policy::ResponseCacheRepresentation;
+use impulse_utils::telemetry::request_path_for_telemetry;
 #[cfg(feature = "response-cache")]
 use pingora_cache::{CacheKey, CacheMeta, CachePhase, NoCacheReason, RespCacheable};
 #[cfg(feature = "response-compression")]
@@ -1250,6 +1251,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                             PluginExecutionOutcome::Fail
                         }
                     },
+                    scoped_rate_limit_outcome: None,
                     async_duration: started_at.map(|started_at| started_at.elapsed()),
                 });
             match decision {
@@ -2330,7 +2332,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 "request_id={} method={} path={} status={} backend={} upstream={} latency_ms={} retries={} error={}",
                 ctx.request_id,
                 ctx.method.as_deref().unwrap_or("-"),
-                ctx.path.as_deref().unwrap_or("-"),
+                request_path_for_telemetry(ctx.path.as_deref().unwrap_or("-")),
                 status.map_or(0, |status| status.as_u16()),
                 ctx.selected_backend
                     .as_ref()

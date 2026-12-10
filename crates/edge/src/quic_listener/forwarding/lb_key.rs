@@ -76,7 +76,7 @@ fn extract_cookie_value<'a>(cookie_header: &'a str, cookie_name: &str) -> Option
             continue;
         }
         let (name, value) = part.split_once('=')?;
-        if name.trim().eq_ignore_ascii_case(cookie_name) {
+        if name.trim() == cookie_name {
             let value = value.trim();
             if value.is_empty() {
                 return None;
@@ -95,7 +95,7 @@ fn extract_query_param<'a>(path: &'a str, param: &str) -> Option<&'a str> {
             continue;
         }
         let (name, value) = entry.split_once('=')?;
-        if name.eq_ignore_ascii_case(param) && !value.is_empty() {
+        if name == param && !value.is_empty() {
             return Some(value);
         }
     }
@@ -413,6 +413,30 @@ mod tests {
     ) {
         assert_eq!(resolved.value, expected_value);
         assert_eq!(resolved.source, expected_source);
+    }
+
+    #[test]
+    fn cookie_and_query_keys_match_case_exactly() {
+        for (name, expected) in [("Session", "upper"), ("session", "lower")] {
+            assert_eq!(
+                super::extract_cookie_value("Session=upper; session=lower", name),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            super::extract_cookie_value("session=lower", "Session"),
+            None
+        );
+        for (name, expected) in [("Tenant", "upper"), ("tenant", "lower")] {
+            assert_eq!(
+                super::extract_query_param("/api?Tenant=upper&tenant=lower", name),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            super::extract_query_param("/api?tenant=lower", "Tenant"),
+            None
+        );
     }
 
     #[test]

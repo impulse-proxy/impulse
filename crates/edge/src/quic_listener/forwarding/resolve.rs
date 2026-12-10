@@ -6,6 +6,7 @@ use std::{
 
 use impulse_config::{backend_endpoint::BackendEndpoint, runtime::RuntimeBackendTlsPolicy};
 use impulse_lb::pingora_backend::{GenerationSelector, PingoraLoadBalancingRuntimeState};
+use impulse_utils::telemetry::request_path_for_telemetry;
 
 use super::{
     selection::{ForwardingSelectionService, SelectionScope},
@@ -269,11 +270,19 @@ impl Http3Service {
         match failure_kind {
             RouteResolutionFailureKind::NoRoute => debug!(
                 "route/backend resolution failed method={} path={} authority={} kind={:?}: {}",
-                request.method, request.path, authority, failure_kind, err
+                request.method,
+                request_path_for_telemetry(request.path),
+                authority,
+                failure_kind,
+                err
             ),
             _ => warn!(
                 "route/backend resolution failed method={} path={} authority={} kind={:?}: {}",
-                request.method, request.path, authority, failure_kind, err
+                request.method,
+                request_path_for_telemetry(request.path),
+                authority,
+                failure_kind,
+                err
             ),
         }
     }
@@ -471,7 +480,7 @@ impl Http3Service {
         debug!(
             "Resolved backend method={} path={} authority={} route={} backend={} via={} path_len={} host_specific={} reason={:?}",
             request.method,
-            request.path,
+            request_path_for_telemetry(request.path),
             request.authority.unwrap_or("-"),
             upstream_name,
             backend_addr,
