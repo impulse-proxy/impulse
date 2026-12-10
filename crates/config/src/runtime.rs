@@ -717,6 +717,8 @@ mod tests {
             route_allowlist: vec!["api".to_string()],
             idle_ttl_secs: 30,
             missing_identity: Default::default(),
+            max_identities: crate::config::ScopedRateLimit::default_max_identities(),
+            overflow: Default::default(),
         }];
 
         let runtime = RuntimeConfig::from_config(&config).expect("runtime config");

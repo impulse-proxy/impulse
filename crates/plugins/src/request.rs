@@ -121,6 +121,11 @@ pub fn execute_synchronous_request_plugins<'a>(
                         retry_after_seconds,
                     ))
                 }
+                ScopedRateLimitDecision::OverflowSkipped => {
+                    scoped_rate_limit_outcome =
+                        Some(impulse_contracts::ScopedRateLimitOutcome::OverflowSkipped);
+                    SynchronousRequestPluginDecision::Continue
+                }
                 ScopedRateLimitDecision::Admit => {
                     scoped_rate_limit_outcome =
                         Some(impulse_contracts::ScopedRateLimitOutcome::Allowed);

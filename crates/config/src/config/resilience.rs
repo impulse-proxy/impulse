@@ -75,6 +75,12 @@ impl Resilience {
                     rule_name
                 ));
             }
+            if rule.max_identities == 0 {
+                return Err(format!(
+                    "resilience.scoped_rate_limits['{}'].max_identities must be > 0",
+                    rule_name
+                ));
+            }
             if rule.idle_ttl_secs == 0 {
                 return Err(format!(
                     "resilience.scoped_rate_limits['{}'].idle_ttl_secs must be > 0",
@@ -214,6 +220,16 @@ pub enum ScopedRateLimitMissingIdentity {
     LegacyFallback,
 }
 
+/// Behavior when a scoped rule cannot track another identity after expiry cleanup.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopedRateLimitOverflow {
+    #[default]
+    Reject,
+    /// Skip only this rule; other request policies still apply.
+    Skip,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedRateLimit {
@@ -229,9 +245,17 @@ pub struct ScopedRateLimit {
     pub idle_ttl_secs: u64,
     #[serde(default)]
     pub missing_identity: ScopedRateLimitMissingIdentity,
+    #[serde(default = "ScopedRateLimit::default_max_identities")]
+    pub max_identities: usize,
+    #[serde(default)]
+    pub overflow: ScopedRateLimitOverflow,
 }
 
 impl ScopedRateLimit {
+    pub const fn default_max_identities() -> usize {
+        1_024
+    }
+
     pub(crate) fn default_idle_ttl_secs() -> u64 {
         300
     }

@@ -125,16 +125,18 @@ pub enum ScopedRateLimitOutcome {
     Allowed,
     BucketExhausted,
     IdentityCapacityExhausted,
+    OverflowSkipped,
     InternalFailure,
     MissingIdentity,
     InvalidIdentity,
 }
 
 impl ScopedRateLimitOutcome {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Allowed,
         Self::BucketExhausted,
         Self::IdentityCapacityExhausted,
+        Self::OverflowSkipped,
         Self::InternalFailure,
         Self::MissingIdentity,
         Self::InvalidIdentity,
@@ -152,6 +154,7 @@ impl ScopedRateLimitOutcome {
             Self::Allowed => "allowed",
             Self::BucketExhausted => "bucket_exhausted",
             Self::IdentityCapacityExhausted => "identity_capacity_exhausted",
+            Self::OverflowSkipped => "overflow_skipped",
             Self::InternalFailure => "internal_failure",
             Self::MissingIdentity => "missing_identity",
             Self::InvalidIdentity => "invalid_identity",

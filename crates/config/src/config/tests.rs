@@ -827,3 +827,40 @@ fn scoped_missing_identity_rejects_unknown_modes_and_wrong_types() {
         );
     }
 }
+
+#[test]
+fn scoped_identity_capacity_and_overflow_defaults_and_round_trip() {
+    let base = "name: client-limit\nscope: client\nrequests_per_sec: 10\nburst: 20\n";
+    let default: super::ScopedRateLimit = serde_yaml::from_str(base).expect("defaults");
+    assert_eq!(default.max_identities, 1_024);
+    assert_eq!(default.overflow, super::ScopedRateLimitOverflow::Reject);
+    for mode in ["reject", "skip"] {
+        let rule: super::ScopedRateLimit =
+            serde_yaml::from_str(&format!("{base}max_identities: 2\noverflow: {mode}\n"))
+                .expect("configured rule");
+        let yaml = serde_yaml::to_string(&rule).expect("serialize");
+        let restored: super::ScopedRateLimit = serde_yaml::from_str(&yaml).expect("round trip");
+        assert_eq!(restored.max_identities, 2);
+        assert_eq!(restored.overflow, rule.overflow);
+        let mut resilience = super::Resilience::default();
+        resilience.scoped_rate_limits.push(restored);
+        assert!(resilience.validate().is_ok());
+        resilience.scoped_rate_limits[0].max_identities = 0;
+        assert!(
+            resilience
+                .validate()
+                .expect_err("zero capacity")
+                .contains("max_identities")
+        );
+    }
+    for field in [
+        "overflow: evict",
+        "overflow: allow",
+        "overflow: null",
+        "max_identities: -1",
+    ] {
+        assert!(
+            serde_yaml::from_str::<super::ScopedRateLimit>(&format!("{base}{field}\n")).is_err()
+        );
+    }
+}

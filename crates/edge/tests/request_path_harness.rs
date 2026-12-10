@@ -781,6 +781,8 @@ fn quic_request_path_rate_limit_deny_rejects_before_second_upstream_dispatch() {
         route_allowlist: vec!["api".to_string()],
         idle_ttl_secs: 300,
         missing_identity: Default::default(),
+        max_identities: 1_024,
+        overflow: Default::default(),
     }];
 
     harness.start_listener(config).expect("listener");
@@ -2023,6 +2025,8 @@ fn quic_request_path_rate_limit_outcome_records_rate_limited_bucket() {
         route_allowlist: vec!["api".to_string()],
         idle_ttl_secs: 300,
         missing_identity: Default::default(),
+        max_identities: 1_024,
+        overflow: Default::default(),
     }];
     harness.start_listener(config).expect("listener");
     let before = harness

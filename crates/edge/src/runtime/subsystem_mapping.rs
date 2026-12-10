@@ -4,7 +4,9 @@ use impulse_bridge::{
     request::{RequestBuildPolicies, RequestBuildTarget},
 };
 #[cfg(feature = "scoped-rate-limit")]
-use impulse_config::config::{ScopedRateLimitMissingIdentity, ScopedRateLimitScope};
+use impulse_config::config::{
+    ScopedRateLimitMissingIdentity, ScopedRateLimitOverflow, ScopedRateLimitScope,
+};
 #[cfg(feature = "external-auth")]
 use impulse_config::runtime::{
     RuntimeExternalAuth, RuntimeExternalAuthFailureMode, RuntimeExternalAuthRequestHeader,
@@ -62,7 +64,8 @@ use impulse_plugins::{
 };
 #[cfg(feature = "scoped-rate-limit")]
 use impulse_plugins::{
-    ScopedRateLimitInput, ScopedRateLimitMissingIdentityInput, ScopedRateLimitScopeInput,
+    ScopedRateLimitInput, ScopedRateLimitMissingIdentityInput, ScopedRateLimitOverflowInput,
+    ScopedRateLimitScopeInput,
 };
 #[cfg(feature = "jwt-auth")]
 use impulse_policy::{JwtAllowedAlgorithms, JwtPolicyInput};
@@ -469,6 +472,11 @@ pub(crate) fn plugin_construction_inputs(
                             .collect::<Vec<_>>()
                             .into_boxed_slice(),
                         idle_ttl: policy.idle_ttl,
+                        max_identities: policy.max_identities,
+                        overflow: match policy.overflow {
+                            ScopedRateLimitOverflow::Reject => ScopedRateLimitOverflowInput::Reject,
+                            ScopedRateLimitOverflow::Skip => ScopedRateLimitOverflowInput::Skip,
+                        },
                         missing_identity: match policy.missing_identity {
                             ScopedRateLimitMissingIdentity::Reject => {
                                 ScopedRateLimitMissingIdentityInput::Reject

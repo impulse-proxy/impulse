@@ -119,6 +119,8 @@ fn runtime_config_normalizes_jwt_and_scoped_rate_limit_contracts() {
             route_allowlist: vec![" api ".to_string()],
             idle_ttl_secs: 9,
             missing_identity: Default::default(),
+            max_identities: 1_024,
+            overflow: Default::default(),
         }];
     });
     let api = api_runtime_upstream(&runtime);

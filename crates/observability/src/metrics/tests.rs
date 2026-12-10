@@ -508,7 +508,10 @@ fn scoped_rate_limit_metrics_use_fixed_outcomes_and_preserve_execution_counts() 
         metrics.record_plugin_execution(PluginExecutionObservation {
             kind: PluginKind::ScopedRateLimit,
             phase: PluginPhase::RequestGate,
-            outcome: if reason == ScopedRateLimitOutcome::Allowed {
+            outcome: if matches!(
+                reason,
+                ScopedRateLimitOutcome::Allowed | ScopedRateLimitOutcome::OverflowSkipped
+            ) {
                 PluginExecutionOutcome::Continue
             } else {
                 PluginExecutionOutcome::Reject

@@ -132,6 +132,12 @@ pub enum ScopedRateLimitMissingIdentityInput {
     LegacyFallback,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScopedRateLimitOverflowInput {
+    Reject,
+    Skip,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScopedRateLimitInput {
     pub name: String,
@@ -142,6 +148,8 @@ pub struct ScopedRateLimitInput {
     pub route_allowlist: Box<[RouteId]>,
     pub idle_ttl: Duration,
     pub missing_identity: ScopedRateLimitMissingIdentityInput,
+    pub max_identities: usize,
+    pub overflow: ScopedRateLimitOverflowInput,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
