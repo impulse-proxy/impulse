@@ -606,6 +606,7 @@ fn pingora_and_http3_share_scoped_rate_limit_outcomes() {
         key: None,
         route_allowlist: vec!["api".to_string()],
         idle_ttl_secs: 60,
+        missing_identity: Default::default(),
     });
 
     let mut pingora_config = config.clone();

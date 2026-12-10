@@ -118,6 +118,7 @@ fn runtime_config_normalizes_jwt_and_scoped_rate_limit_contracts() {
             key: Some("header:x-tenant-id".to_string()),
             route_allowlist: vec![" api ".to_string()],
             idle_ttl_secs: 9,
+            missing_identity: Default::default(),
         }];
     });
     let api = api_runtime_upstream(&runtime);

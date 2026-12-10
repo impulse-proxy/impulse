@@ -778,3 +778,52 @@ request_headers:
     assert!(!external_oidc_yaml.contains("oidc-header-super-secret"));
     assert!(!external_oidc_yaml.contains("request_headers:"));
 }
+
+#[test]
+fn scoped_missing_identity_defaults_to_legacy_fallback() {
+    let rule: super::ScopedRateLimit = serde_yaml::from_str(
+        "name: client-limit\nscope: client\nrequests_per_sec: 10\nburst: 20\n",
+    )
+    .expect("existing scoped rule");
+    assert_eq!(
+        rule.missing_identity,
+        super::ScopedRateLimitMissingIdentity::LegacyFallback
+    );
+}
+
+#[test]
+fn scoped_missing_identity_modes_round_trip() {
+    use super::{ScopedRateLimit, ScopedRateLimitMissingIdentity};
+    for (name, expected) in [
+        ("reject", ScopedRateLimitMissingIdentity::Reject),
+        ("skip", ScopedRateLimitMissingIdentity::Skip),
+        ("peer_ip", ScopedRateLimitMissingIdentity::PeerIp),
+        (
+            "legacy_fallback",
+            ScopedRateLimitMissingIdentity::LegacyFallback,
+        ),
+    ] {
+        let yaml = format!(
+            "name: client-limit\nscope: client\nrequests_per_sec: 10\nburst: 20\nmissing_identity: {name}\n"
+        );
+        let rule: ScopedRateLimit = serde_yaml::from_str(&yaml).expect("valid mode");
+        assert_eq!(rule.missing_identity, expected);
+        let serialized = serde_yaml::to_string(&rule).expect("serialize rule");
+        assert!(serialized.contains(&format!("missing_identity: {name}")));
+        let round_trip: ScopedRateLimit = serde_yaml::from_str(&serialized).expect("round trip");
+        assert_eq!(round_trip.missing_identity, expected);
+    }
+}
+
+#[test]
+fn scoped_missing_identity_rejects_unknown_modes_and_wrong_types() {
+    for mode in ["allow", "legacy", "PEER_IP", "null", "[]", "{}", "42"] {
+        let yaml = format!(
+            "name: client-limit\nscope: client\nrequests_per_sec: 10\nburst: 20\nmissing_identity: {mode}\n"
+        );
+        assert!(
+            serde_yaml::from_str::<super::ScopedRateLimit>(&yaml).is_err(),
+            "accepted {mode}"
+        );
+    }
+}

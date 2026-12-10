@@ -74,6 +74,7 @@ pub struct RuntimeScopedRateLimitPolicy {
     pub key: Option<String>,
     pub route_allowlist: Vec<String>,
     pub idle_ttl: Duration,
+    pub missing_identity: crate::config::ScopedRateLimitMissingIdentity,
 }
 
 impl RuntimeScopedRateLimitPolicy {
@@ -157,6 +158,7 @@ impl RuntimeScopedRateLimitPolicy {
             key,
             route_allowlist,
             idle_ttl: Duration::from_secs(rule.idle_ttl_secs),
+            missing_identity: rule.missing_identity,
         })
     }
 }
@@ -462,6 +464,7 @@ mod tests {
             key: None,
             route_allowlist: vec!["payments".to_string()],
             idle_ttl_secs: 60,
+            missing_identity: Default::default(),
         }
     }
 
@@ -679,5 +682,23 @@ mod tests {
             err,
             "resilience.brownout.recover_inflight_percent must be < trigger_inflight_percent",
         );
+    }
+
+    #[test]
+    fn normalization_preserves_missing_identity_behavior() {
+        use crate::config::ScopedRateLimitMissingIdentity;
+        for mode in [
+            ScopedRateLimitMissingIdentity::Reject,
+            ScopedRateLimitMissingIdentity::Skip,
+            ScopedRateLimitMissingIdentity::PeerIp,
+            ScopedRateLimitMissingIdentity::LegacyFallback,
+        ] {
+            let rule = ScopedRateLimit {
+                missing_identity: mode,
+                ..valid_scoped_rule(ScopedRateLimitScope::Client)
+            };
+            let normalized = RuntimeScopedRateLimitPolicy::normalize(&rule).expect("valid rule");
+            assert_eq!(normalized.missing_identity, mode);
+        }
     }
 }

@@ -198,6 +198,22 @@ pub enum ScopedRateLimitScope {
     Token,
 }
 
+/// Fallback when a scoped rate limit cannot find its configured identity.
+/// Invalid identity values remain errors regardless of this setting.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopedRateLimitMissingIdentity {
+    /// Reject the request when the selected identity is absent.
+    Reject,
+    /// Skip this rule while continuing other request policies.
+    Skip,
+    /// Use the directly connected peer IP as the identity.
+    PeerIp,
+    /// Preserve the historical authority, path, then method fallback during migration.
+    #[default]
+    LegacyFallback,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedRateLimit {
@@ -211,6 +227,8 @@ pub struct ScopedRateLimit {
     pub route_allowlist: Vec<String>,
     #[serde(default = "ScopedRateLimit::default_idle_ttl_secs")]
     pub idle_ttl_secs: u64,
+    #[serde(default)]
+    pub missing_identity: ScopedRateLimitMissingIdentity,
 }
 
 impl ScopedRateLimit {

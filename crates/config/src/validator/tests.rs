@@ -1693,6 +1693,7 @@ fn accepts_scoped_rate_limit_with_supported_key_spec() {
         key: Some("header:x-tenant-id".to_string()),
         route_allowlist: vec!["test_upstream".to_string()],
         idle_ttl_secs: 300,
+        missing_identity: Default::default(),
     });
 
     assert!(validate(&cfg).is_ok());
@@ -1712,6 +1713,7 @@ fn rejects_tenant_scoped_rate_limit_without_key() {
         key: None,
         route_allowlist: Vec::new(),
         idle_ttl_secs: 300,
+        missing_identity: Default::default(),
     });
 
     assert!(validate(&cfg).is_err());
@@ -1731,6 +1733,7 @@ fn rejects_route_scoped_rate_limit_with_custom_key() {
         key: Some("header:x-tenant-id".to_string()),
         route_allowlist: Vec::new(),
         idle_ttl_secs: 300,
+        missing_identity: Default::default(),
     });
 
     assert!(validate(&cfg).is_err());
@@ -1750,6 +1753,7 @@ fn rejects_scoped_rate_limit_with_empty_allowlist_entry() {
         key: Some("peer_ip".to_string()),
         route_allowlist: vec![" ".to_string()],
         idle_ttl_secs: 300,
+        missing_identity: Default::default(),
     });
 
     assert!(validate(&cfg).is_err());

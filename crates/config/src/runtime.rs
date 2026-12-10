@@ -716,6 +716,7 @@ mod tests {
             key: Some("peer_ip".to_string()),
             route_allowlist: vec!["api".to_string()],
             idle_ttl_secs: 30,
+            missing_identity: Default::default(),
         }];
 
         let runtime = RuntimeConfig::from_config(&config).expect("runtime config");
