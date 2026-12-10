@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use http_body_util::Full;
+use impulse_utils::telemetry::request_path_for_telemetry;
 #[cfg(feature = "quota")]
 use impulse_contracts::{
     PluginExecutionObservation, PluginExecutionOutcome, PluginKind, PluginPhase,
@@ -953,7 +954,10 @@ impl Http3Service {
                     if let Some(req) = connection.streams.get(&stream_id) {
                         debug!(
                             "request_id={} method={} path={} stream_id={}",
-                            req.request_id, req.method, req.path, stream_id
+                            req.request_id,
+                            req.method,
+                            request_path_for_telemetry(&req.path),
+                            stream_id
                         );
                     }
                 }

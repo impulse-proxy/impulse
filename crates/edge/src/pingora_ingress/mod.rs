@@ -48,6 +48,7 @@ use impulse_policy::ResponseCacheRepresentation;
 use pingora_cache::{CacheKey, CacheMeta, CachePhase, NoCacheReason, RespCacheable};
 #[cfg(feature = "response-compression")]
 use pingora_core::protocols::http::compression::Algorithm;
+use impulse_utils::telemetry::request_path_for_telemetry;
 use pingora_core::{
     Error, ErrorSource, HTTPStatus, InternalError, Result,
     apps::ServerApp,
@@ -2330,7 +2331,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 "request_id={} method={} path={} status={} backend={} upstream={} latency_ms={} retries={} error={}",
                 ctx.request_id,
                 ctx.method.as_deref().unwrap_or("-"),
-                ctx.path.as_deref().unwrap_or("-"),
+                request_path_for_telemetry(ctx.path.as_deref().unwrap_or("-")),
                 status.map_or(0, |status| status.as_u16()),
                 ctx.selected_backend
                     .as_ref()
