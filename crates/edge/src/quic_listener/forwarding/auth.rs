@@ -53,6 +53,7 @@ pub(super) fn observe_external_auth_plugin_completion(
             kind: PluginKind::ExternalAuth,
             phase: PluginPhase::AsyncRequestGate,
             outcome,
+            scoped_rate_limit_outcome: None,
             async_duration: if metrics.detailed_plugin_timing_enabled() {
                 started_at.map(|started_at| started_at.elapsed())
             } else {

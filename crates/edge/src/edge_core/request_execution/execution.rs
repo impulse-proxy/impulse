@@ -252,6 +252,7 @@ impl<'a> EdgeRequestService<'a> {
                                         }
                                     },
                                 ),
+                                scoped_rate_limit_outcome: None,
                                 async_duration: started_at.map(|started_at| started_at.elapsed()),
                             },
                         );

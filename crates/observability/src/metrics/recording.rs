@@ -210,6 +210,7 @@ impl Metrics {
             external_auth_timeout: AtomicU64::new(0),
             external_auth_error: AtomicU64::new(0),
             request_rate_limited: AtomicU64::new(0),
+            scoped_rate_limit_outcomes: std::array::from_fn(|_| AtomicU64::new(0)),
             early_data_accepted: AtomicU64::new(0),
             early_data_rejected: AtomicU64::new(0),
             health_checks_total: AtomicU64::new(0),
@@ -1204,6 +1205,11 @@ impl Metrics {
     }
 
     pub fn record_plugin_execution(&self, observation: PluginExecutionObservation) {
+        if observation.kind == PluginKind::ScopedRateLimit
+            && let Some(outcome) = observation.scoped_rate_limit_outcome
+        {
+            self.scoped_rate_limit_outcomes[outcome.index()].fetch_add(1, Ordering::Relaxed);
+        }
         self.plugin_executions[observation.kind.index()][observation.phase.index()]
             [observation.outcome.index()]
         .fetch_add(1, Ordering::Relaxed);

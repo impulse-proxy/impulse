@@ -514,6 +514,16 @@ impl Metrics {
             self.request_rate_limited.load(Ordering::Relaxed)
         ));
 
+        out.push_str("# HELP impulse_scoped_rate_limit_outcomes_total Scoped rate limit executions by bounded outcome.\n");
+        out.push_str("# TYPE impulse_scoped_rate_limit_outcomes_total counter\n");
+        for outcome in ScopedRateLimitOutcome::ALL {
+            out.push_str(&format!(
+                "impulse_scoped_rate_limit_outcomes_total{{outcome=\"{}\"}} {}\n",
+                outcome.label(),
+                self.scoped_rate_limit_outcomes[outcome.index()].load(Ordering::Relaxed)
+            ));
+        }
+
         out.push_str(
             "# HELP impulse_response_compression_outcomes_total Response compression decisions grouped by a bounded outcome.\n",
         );

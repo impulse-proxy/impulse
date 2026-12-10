@@ -1,13 +1,13 @@
 use std::time::{Duration, Instant};
 
 use http_body_util::Full;
-use impulse_utils::telemetry::request_path_for_telemetry;
 #[cfg(feature = "quota")]
 use impulse_contracts::{
     PluginExecutionObservation, PluginExecutionOutcome, PluginKind, PluginPhase,
 };
 #[cfg(feature = "quota")]
 use impulse_plugins::CompiledAsyncRequestPlugin;
+use impulse_utils::telemetry::request_path_for_telemetry;
 
 use super::{
     prepare::{RequestFinalizationConfig, RequestRoutingInput, StartedRequestEnvelope},
@@ -300,6 +300,7 @@ impl Http3Service {
                     kind: PluginKind::Quota,
                     phase: PluginPhase::AsyncRequestGate,
                     outcome,
+                    scoped_rate_limit_outcome: None,
                     async_duration: metrics
                         .detailed_plugin_timing_enabled()
                         .then(|| started_at.elapsed()),

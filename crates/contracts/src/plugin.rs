@@ -119,12 +119,53 @@ impl PluginExecutionOutcome {
     }
 }
 
+/// Bounded reasons emitted by scoped request rate limiting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScopedRateLimitOutcome {
+    Allowed,
+    BucketExhausted,
+    IdentityCapacityExhausted,
+    InternalFailure,
+    MissingIdentity,
+    InvalidIdentity,
+}
+
+impl ScopedRateLimitOutcome {
+    pub const ALL: [Self; 6] = [
+        Self::Allowed,
+        Self::BucketExhausted,
+        Self::IdentityCapacityExhausted,
+        Self::InternalFailure,
+        Self::MissingIdentity,
+        Self::InvalidIdentity,
+    ];
+    pub const COUNT: usize = Self::ALL.len();
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::BucketExhausted => "bucket_exhausted",
+            Self::IdentityCapacityExhausted => "identity_capacity_exhausted",
+            Self::InternalFailure => "internal_failure",
+            Self::MissingIdentity => "missing_identity",
+            Self::InvalidIdentity => "invalid_identity",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PluginExecutionObservation {
     pub kind: PluginKind,
     pub phase: PluginPhase,
     pub outcome: PluginExecutionOutcome,
     pub async_duration: Option<Duration>,
+    pub scoped_rate_limit_outcome: Option<ScopedRateLimitOutcome>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

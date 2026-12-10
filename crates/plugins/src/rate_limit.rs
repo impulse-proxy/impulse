@@ -17,7 +17,7 @@ use std::{
 };
 
 #[cfg(feature = "scoped-rate-limit")]
-use impulse_contracts::{PluginRequestView, RouteId};
+use impulse_contracts::{PluginRequestView, RouteId, ScopedRateLimitOutcome};
 #[cfg(feature = "scoped-rate-limit")]
 use impulse_policy::{
     RequestKeySpec, ScopedRateLimitIdentity, ScopedRateLimitKeyExtraction,
@@ -273,7 +273,10 @@ impl PerSourceTokenBucket {
 #[cfg(feature = "scoped-rate-limit")]
 pub(crate) enum ScopedRateLimitDecision {
     Admit,
-    Deny { retry_after_seconds: u32 },
+    Deny {
+        retry_after_seconds: u32,
+        reason: ScopedRateLimitOutcome,
+    },
 }
 
 #[cfg(feature = "scoped-rate-limit")]
@@ -332,6 +335,7 @@ impl ScopedRateLimitRuntime {
                 .is_some_and(|value| std::str::from_utf8(value).is_err())
             {
                 return ScopedRateLimitDecision::Deny {
+                    reason: ScopedRateLimitOutcome::InvalidIdentity,
                     retry_after_seconds: rule.retry_after_seconds,
                 };
             }
@@ -345,8 +349,14 @@ impl ScopedRateLimitRuntime {
                 {
                     continue;
                 }
-                ScopedRateLimitKeyExtraction::Missing | ScopedRateLimitKeyExtraction::Invalid => {
+                missing_or_invalid => {
                     return ScopedRateLimitDecision::Deny {
+                        reason: match missing_or_invalid {
+                            ScopedRateLimitKeyExtraction::Missing => {
+                                ScopedRateLimitOutcome::MissingIdentity
+                            }
+                            _ => ScopedRateLimitOutcome::InvalidIdentity,
+                        },
                         retry_after_seconds: rule.retry_after_seconds,
                     };
                 }
@@ -355,8 +365,9 @@ impl ScopedRateLimitRuntime {
             let digest = (!matches!(rule.scope, ScopedRateLimitScopeInput::Route))
                 .then(|| Sha256::digest(identity_bytes));
             let store_key = digest.as_ref().map_or(identity_bytes, |digest| &digest[..]);
-            if rule.store.try_consume(store_key) != Some(true) {
+            if let Err(reason) = rule.store.try_consume(store_key) {
                 return ScopedRateLimitDecision::Deny {
+                    reason,
                     retry_after_seconds: rule.retry_after_seconds,
                 };
             }
@@ -527,13 +538,19 @@ impl ScopedIdentityStore {
         }
     }
 
-    fn try_consume(&self, key: &[u8]) -> Option<bool> {
+    fn try_consume(&self, key: &[u8]) -> Result<(), ScopedRateLimitOutcome> {
         let now = Instant::now();
         let shard_index = (self.hash_builder.hash_one(key) as usize) % self.shards.len();
-        let mut shard = self.shards[shard_index].lock().ok()?;
+        let mut shard = self.shards[shard_index]
+            .lock()
+            .map_err(|_| ScopedRateLimitOutcome::InternalFailure)?;
         if let Some((bucket, last_seen)) = shard.get_mut(key) {
             *last_seen = now;
-            return Some(bucket.try_consume());
+            return if bucket.try_consume() {
+                Ok(())
+            } else {
+                Err(ScopedRateLimitOutcome::BucketExhausted)
+            };
         }
         if self
             .live_buckets
@@ -542,12 +559,16 @@ impl ScopedIdentityStore {
             })
             .is_err()
         {
-            return None;
+            return Err(ScopedRateLimitOutcome::IdentityCapacityExhausted);
         }
         let (bucket, _) = shard
             .entry(key.into())
             .or_insert_with(|| (TokenBucket::new(self.rate_per_sec, self.burst), now));
-        Some(bucket.try_consume())
+        if bucket.try_consume() {
+            Ok(())
+        } else {
+            Err(ScopedRateLimitOutcome::BucketExhausted)
+        }
     }
 
     fn prune_expired(&self, idle_ttl: Duration) {
@@ -776,12 +797,84 @@ mod scoped_tests {
     }
 
     #[test]
+    fn full_identity_table_preserves_existing_buckets_and_reports_capacity() {
+        let store = ScopedIdentityStore::new(1, 2);
+        for key in 0..MAX_SCOPED_IDENTITIES_PER_RULE {
+            assert_eq!(store.try_consume(&key.to_be_bytes()), Ok(()));
+        }
+        assert_eq!(
+            store.try_consume(b"new-client"),
+            Err(ScopedRateLimitOutcome::IdentityCapacityExhausted)
+        );
+        assert_eq!(store.try_consume(&0usize.to_be_bytes()), Ok(()));
+        assert_eq!(
+            store.try_consume(&0usize.to_be_bytes()),
+            Err(ScopedRateLimitOutcome::BucketExhausted)
+        );
+    }
+
+    #[test]
+    fn poisoned_identity_shard_reports_internal_failure() {
+        let store = ScopedIdentityStore::new(1, 2);
+        let key = b"client";
+        let shard = (store.hash_builder.hash_one(key.as_slice()) as usize) % store.shards.len();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = store.shards[shard].lock().expect("lock shard");
+            panic!("poison shard for regression coverage");
+        }));
+        assert!(result.is_err());
+        assert_eq!(
+            store.try_consume(key),
+            Err(ScopedRateLimitOutcome::InternalFailure)
+        );
+    }
+
+    #[test]
+    fn capacity_and_internal_failures_still_deny_requests() {
+        let runtime = ScopedRateLimitRuntime::new(
+            vec![input(
+                ScopedRateLimitMissingIdentityInput::PeerIp,
+                "header:x-client-id",
+            )]
+            .into(),
+        );
+        runtime.rules[0]
+            .store
+            .live_buckets
+            .store(MAX_SCOPED_IDENTITIES_PER_RULE, Ordering::Relaxed);
+        assert!(matches!(
+            runtime.evaluate(request("192.0.2.1:1234", None)),
+            ScopedRateLimitDecision::Deny {
+                reason: ScopedRateLimitOutcome::IdentityCapacityExhausted,
+                retry_after_seconds: 1
+            }
+        ));
+        for shard in &runtime.rules[0].store.shards {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = shard.lock().expect("lock shard");
+                panic!("poison shard for regression coverage");
+            }));
+            assert!(result.is_err());
+        }
+        assert!(matches!(
+            runtime.evaluate(request("192.0.2.1:1234", None)),
+            ScopedRateLimitDecision::Deny {
+                reason: ScopedRateLimitOutcome::InternalFailure,
+                retry_after_seconds: 1
+            }
+        ));
+    }
+
+    #[test]
     fn identity_store_enforces_one_budget_per_key() {
         let store = ScopedIdentityStore::new(1, 2);
-        assert_eq!(store.try_consume(b"tenant-a"), Some(true));
-        assert_eq!(store.try_consume(b"tenant-a"), Some(true));
-        assert_eq!(store.try_consume(b"tenant-a"), Some(false));
+        assert_eq!(store.try_consume(b"tenant-a"), Ok(()));
+        assert_eq!(store.try_consume(b"tenant-a"), Ok(()));
+        assert_eq!(
+            store.try_consume(b"tenant-a"),
+            Err(ScopedRateLimitOutcome::BucketExhausted)
+        );
         // A different identity has its own bucket.
-        assert_eq!(store.try_consume(b"tenant-b"), Some(true));
+        assert_eq!(store.try_consume(b"tenant-b"), Ok(()));
     }
 }

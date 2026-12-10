@@ -12,7 +12,7 @@ use std::{
 use impulse_contracts::{
     BackendId, HealthFailureReason, PluginActivationOutcome, PluginExecutionObservation,
     PluginExecutionOutcome, PluginKind, PluginPhase, RetryAttemptTelemetryReason,
-    RetryPolicyDenialReason, RouteId, UpstreamId,
+    RetryPolicyDenialReason, RouteId, ScopedRateLimitOutcome, UpstreamId,
 };
 
 use crate::{
@@ -145,6 +145,7 @@ pub struct Metrics {
     pub external_auth_timeout: AtomicU64,
     pub external_auth_error: AtomicU64,
     pub request_rate_limited: AtomicU64,
+    scoped_rate_limit_outcomes: [AtomicU64; ScopedRateLimitOutcome::COUNT],
     pub early_data_accepted: AtomicU64,
     pub early_data_rejected: AtomicU64,
     pub health_checks_total: AtomicU64,
