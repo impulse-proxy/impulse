@@ -74,7 +74,7 @@ impl RuntimeRequestKeySpec {
             "client_ip" => Ok(Self::ClientIp),
             "bearer_token" => Ok(Self::BearerToken),
             _ => {
-                let Some((source, key_name)) = normalized.split_once(':') else {
+                let Some((source, key_name)) = raw.trim().split_once(':') else {
                     return Err(config_invalid(format!(
                         "unsupported request key spec '{}'",
                         raw
@@ -86,8 +86,8 @@ impl RuntimeRequestKeySpec {
                         raw
                     )));
                 }
-                match source {
-                    "header" => Ok(Self::Header(key_name.to_string())),
+                match source.to_ascii_lowercase().as_str() {
+                    "header" => Ok(Self::Header(key_name.to_ascii_lowercase())),
                     "cookie" => Ok(Self::Cookie(key_name.to_string())),
                     "query" => Ok(Self::Query(key_name.to_string())),
                     _ => Err(config_invalid(format!(
@@ -255,11 +255,11 @@ mod tests {
         );
         assert_eq!(
             RuntimeRequestKeySpec::normalize("cookie:Session_Id").expect("cookie key"),
-            RuntimeRequestKeySpec::Cookie("session_id".to_string())
+            RuntimeRequestKeySpec::Cookie("Session_Id".to_string())
         );
         assert_eq!(
-            RuntimeRequestKeySpec::normalize("query:user_id").expect("query key"),
-            RuntimeRequestKeySpec::Query("user_id".to_string())
+            RuntimeRequestKeySpec::normalize("QuErY:User_Id").expect("query key"),
+            RuntimeRequestKeySpec::Query("User_Id".to_string())
         );
     }
 

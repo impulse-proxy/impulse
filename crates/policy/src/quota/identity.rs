@@ -276,7 +276,7 @@ fn extract_cookie_key_value<'a>(
         let Some((name, value)) = part.split_once('=') else {
             continue;
         };
-        if !name.trim().eq_ignore_ascii_case(cookie_name) {
+        if name.trim() != cookie_name {
             continue;
         }
         let value = value.trim();
@@ -402,4 +402,42 @@ fn append_key_component(output: &mut String, label: &str, value: &str) {
     output.push(':');
     output.push_str(value);
     output.push('|');
+}
+
+#[cfg(test)]
+mod selector_case_tests {
+    use super::*;
+
+    #[test]
+    fn quota_selectors_preserve_names_and_match_exactly() {
+        let lookup = |name: &str| (name == "cookie").then_some("Session=upper; session=lower");
+        for (raw, descriptor) in [
+            ("CoOkIe:Session", "cookie:Session"),
+            ("QuErY:Tenant", "query:Tenant"),
+            ("HEADER:X-Tenant", "header:x-tenant"),
+        ] {
+            assert_eq!(
+                QuotaSelectorKeySpec::from_raw_key(raw).descriptor(),
+                descriptor
+            );
+        }
+        for (name, expected) in [("Session", "upper"), ("session", "lower")] {
+            assert_eq!(
+                extract_cookie_key_value(name, Some(&lookup)),
+                RequestKeyExtraction::Found(std::borrow::Cow::Borrowed(expected))
+            );
+        }
+        assert_eq!(
+            extract_cookie_key_value("SESSION", Some(&lookup)),
+            RequestKeyExtraction::Missing
+        );
+        assert_eq!(
+            extract_query_key_value("/api?Tenant=upper&tenant=lower", "Tenant"),
+            RequestKeyExtraction::Found(std::borrow::Cow::Owned("upper".to_string()))
+        );
+        assert_eq!(
+            extract_query_key_value("/api?tenant=lower", "Tenant"),
+            RequestKeyExtraction::Missing
+        );
+    }
 }

@@ -170,7 +170,7 @@ fn cookie_value<'a>(
     cookies
         .split(';')
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| name.trim().eq_ignore_ascii_case(cookie_name))
+        .find(|(name, _)| name.trim() == cookie_name)
         .map_or(ScopedRateLimitKeyExtraction::Missing, |(_, value)| {
             bounded(value)
         })
@@ -242,5 +242,39 @@ mod tests {
             extract_scoped_rate_limit_key(&RequestKeySpec::Query("tenant".to_string()), &context),
             ScopedRateLimitKeyExtraction::Found(Cow::Owned(value)) if value == "acme inc"
         ));
+    }
+
+    #[test]
+    fn cookie_and_query_selectors_distinguish_names_by_case() {
+        let lookup = |name: &str| (name == "cookie").then_some("Session=upper; session=lower");
+        let context = ScopedRateLimitIdentity::new(
+            None,
+            "GET",
+            "/api?Tenant=upper&tenant=lower",
+            None,
+            None,
+            None,
+            Some(&lookup),
+        );
+        for (spec, expected) in [
+            (RequestKeySpec::Cookie("Session".to_string()), "upper"),
+            (RequestKeySpec::Cookie("session".to_string()), "lower"),
+            (RequestKeySpec::Query("Tenant".to_string()), "upper"),
+            (RequestKeySpec::Query("tenant".to_string()), "lower"),
+        ] {
+            assert_eq!(
+                extract_scoped_rate_limit_key(&spec, &context),
+                ScopedRateLimitKeyExtraction::Found(Cow::Borrowed(expected))
+            );
+        }
+        for spec in [
+            RequestKeySpec::Cookie("SESSION".to_string()),
+            RequestKeySpec::Query("TENANT".to_string()),
+        ] {
+            assert_eq!(
+                extract_scoped_rate_limit_key(&spec, &context),
+                ScopedRateLimitKeyExtraction::Missing
+            );
+        }
     }
 }

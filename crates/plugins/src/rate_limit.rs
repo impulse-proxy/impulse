@@ -445,11 +445,14 @@ fn request_key_spec(raw: &str) -> RequestKeySpec {
         "peer_ip" => RequestKeySpec::PeerIp,
         "client_ip" => RequestKeySpec::ClientIp,
         "bearer_token" => RequestKeySpec::BearerToken,
-        _ => match normalized.split_once(':') {
-            Some(("cookie", name)) => RequestKeySpec::Cookie(name.to_string()),
-            Some(("query", name)) => RequestKeySpec::Query(name.to_string()),
-            Some(("header", name)) => RequestKeySpec::Header(name.to_string()),
-            _ => RequestKeySpec::Header(normalized),
+        _ => match raw.trim().split_once(':') {
+            Some((source, name)) => match source.to_ascii_lowercase().as_str() {
+                "cookie" => RequestKeySpec::Cookie(name.to_string()),
+                "query" => RequestKeySpec::Query(name.to_string()),
+                "header" => RequestKeySpec::Header(name.to_ascii_lowercase()),
+                _ => RequestKeySpec::Header(normalized),
+            },
+            None => RequestKeySpec::Header(normalized),
         },
     }
 }
@@ -591,6 +594,22 @@ mod connection_tests {
 #[cfg(all(test, feature = "scoped-rate-limit"))]
 mod scoped_tests {
     use super::*;
+
+    #[test]
+    fn selectors_preserve_cookie_and_query_names_and_normalize_headers() {
+        assert_eq!(
+            request_key_spec("CoOkIe:Session"),
+            RequestKeySpec::Cookie("Session".to_string())
+        );
+        assert_eq!(
+            request_key_spec("QuErY:Tenant"),
+            RequestKeySpec::Query("Tenant".to_string())
+        );
+        assert_eq!(
+            request_key_spec("HEADER:X-Tenant"),
+            RequestKeySpec::Header("x-tenant".to_string())
+        );
+    }
 
     #[test]
     fn identity_store_enforces_one_budget_per_key() {
