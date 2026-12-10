@@ -161,7 +161,7 @@ async fn run(
         Ok(supervisor) => supervisor,
         Err(err) => {
             error!("Failed to initialize runtime supervisor: {}", err);
-            std::process::exit(1);
+            exit_after_log_drain(1);
         }
     };
     let binds_privileged_port = runtime_config
@@ -192,7 +192,7 @@ async fn run(
         Ok(services) => services,
         Err(err) => {
             error!("Failed to start runtime services: {}", err);
-            std::process::exit(1);
+            exit_after_log_drain(1);
         }
     };
     let mut process_failed = !services.startup_succeeded();
@@ -221,10 +221,11 @@ async fn run(
 
     if process_failed {
         impulse_utils::telemetry::init::shutdown_tracing();
-        std::process::exit(1);
+        exit_after_log_drain(1);
     }
     impulse_utils::telemetry::init::shutdown_tracing();
     info!("Impulse shutdown complete");
+    drain_application_logs();
 }
 #[cfg(unix)]
 async fn wait_for_shutdown_signal() {
@@ -258,6 +259,17 @@ fn fatal_startup_error(message: &str, logger_ready: bool, exit_code: i32) -> ! {
     } else {
         eprintln!("Error: {}", message);
     }
+    exit_after_log_drain(exit_code);
+}
+
+fn drain_application_logs() {
+    if !impulse_utils::logger::shutdown_file_logger(std::time::Duration::from_secs(2)) {
+        eprintln!("Application log writer did not finish draining within the shutdown deadline");
+    }
+}
+
+fn exit_after_log_drain(exit_code: i32) -> ! {
+    drain_application_logs();
     std::process::exit(exit_code);
 }
 

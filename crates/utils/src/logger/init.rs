@@ -15,7 +15,10 @@ use log::LevelFilter;
 
 use crate::logger::{
     errors::{build_create_log_dir_error, build_open_log_file_error},
-    file_writer::{AsyncFileWriter, FILE_LOG_QUEUE_CAPACITY, counters},
+    file_writer::{
+        AsyncFileWriter, FILE_LOG_QUEUE_CAPACITY, FileLogControl, counters,
+        install_file_log_control,
+    },
     formatter::{build_json_payload, sanitize_log_text, should_passthrough_raw_json_target},
 };
 
@@ -88,6 +91,7 @@ fn configure_and_init_logger(
     });
 
     let mut audit_file = None;
+    let mut file_control = None;
     let mut builder = Builder::new();
     // Keep env_logger's internal filter fully open and use log::set_max_level
     // as the single effective runtime gate so live level raises work too.
@@ -127,7 +131,7 @@ fn configure_and_init_logger(
             && let Err(err) = create_dir_all(parent)
         {
             eprintln!("{}", build_create_log_dir_error(log_file, parent, &err));
-            return try_init_builder(builder, level, None);
+            return try_init_builder(builder, level, None, None);
         }
 
         // Restrict newly-created log files (0o640, not world-readable) and
@@ -137,7 +141,7 @@ fn configure_and_init_logger(
             Ok(file) => file,
             Err(err) => {
                 eprintln!("{}", build_open_log_file_error(log_file, &err));
-                return try_init_builder(builder, level, None);
+                return try_init_builder(builder, level, None, None);
             }
         };
 
@@ -147,11 +151,12 @@ fn configure_and_init_logger(
             Ok(audit) => audit,
             Err(err) => {
                 eprintln!("Failed to clone application log handle for audit delivery: {err}");
-                return try_init_builder(builder, level, None);
+                return try_init_builder(builder, level, None, None);
             }
         };
         match AsyncFileWriter::spawn(file, FILE_LOG_QUEUE_CAPACITY, counters()) {
             Ok((writer, _worker)) => {
+                file_control = Some(writer.control());
                 builder.target(Target::Pipe(Box::new(writer)));
                 audit_file = Some(audit);
             }
@@ -160,7 +165,7 @@ fn configure_and_init_logger(
     }
     // else → default (stderr)
 
-    try_init_builder(builder, level, audit_file)
+    try_init_builder(builder, level, audit_file, file_control)
 }
 
 fn open_log_file(log_file: &str) -> std::io::Result<File> {
@@ -194,7 +199,7 @@ struct ApplicationLogger {
 
 impl log::Log for ApplicationLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        self.application.enabled(metadata)
+        log::Log::enabled(&self.application, metadata)
     }
 
     fn log(&self, record: &log::Record<'_>) {
@@ -207,11 +212,11 @@ impl log::Log for ApplicationLogger {
             }
             return;
         }
-        self.application.log(record);
+        log::Log::log(&self.application, record);
     }
 
     fn flush(&self) {
-        self.application.flush();
+        log::Log::flush(&self.application);
     }
 }
 
@@ -219,6 +224,7 @@ fn try_init_builder(
     mut builder: Builder,
     effective_level: LevelFilter,
     audit_file: Option<File>,
+    file_control: Option<std::sync::Arc<FileLogControl>>,
 ) -> LoggerInitStatus {
     let logger = ApplicationLogger {
         application: builder.build(),
@@ -226,6 +232,9 @@ fn try_init_builder(
     };
     match log::set_boxed_logger(Box::new(logger)) {
         Ok(()) => {
+            if let Some(control) = file_control {
+                install_file_log_control(control);
+            }
             log::set_max_level(effective_level);
             LoggerInitStatus::Initialized
         }

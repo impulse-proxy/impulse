@@ -1,15 +1,17 @@
 use std::{
     io::{self, Write},
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, SyncSender, TrySendError},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 pub(super) const FILE_LOG_QUEUE_CAPACITY: usize = 1_024;
 const MAX_FILE_LOG_MESSAGE_BYTES: usize = 64 * 1024;
+static FILE_LOG_CONTROL: OnceLock<Arc<FileLogControl>> = OnceLock::new();
 static FILE_LOG_STATS: OnceLock<Arc<FileLogCounters>> = OnceLock::new();
 
 #[derive(Default)]
@@ -37,18 +39,65 @@ pub(super) fn counters() -> Arc<FileLogCounters> {
     Arc::clone(FILE_LOG_STATS.get_or_init(|| Arc::new(FileLogCounters::default())))
 }
 
+/// Close application file logging and wait at most `timeout` for queued writes.
+/// Returns false if the writer stalls, panics, or a concurrent operation holds a control lock.
+/// Write failures remain visible in `file_log_stats`, even when draining completes.
+pub fn shutdown_file_logger(timeout: Duration) -> bool {
+    FILE_LOG_CONTROL
+        .get()
+        .is_none_or(|control| control.shutdown(timeout))
+}
+
+pub(super) fn install_file_log_control(control: Arc<FileLogControl>) {
+    let _ = FILE_LOG_CONTROL.set(control);
+}
+
+pub(super) struct FileLogControl {
+    sender: Mutex<Option<SyncSender<Vec<u8>>>>,
+    completion: Mutex<Receiver<()>>,
+    completed: Arc<AtomicBool>,
+}
+
+impl FileLogControl {
+    fn shutdown(&self, timeout: Duration) -> bool {
+        let started = Instant::now();
+        let Ok(mut sender) = self.sender.try_lock() else {
+            return false;
+        };
+        sender.take();
+        drop(sender);
+        if self.completed.load(Ordering::Acquire) {
+            return true;
+        }
+        let Ok(completion) = self.completion.try_lock() else {
+            return false;
+        };
+        completion
+            .recv_timeout(timeout.saturating_sub(started.elapsed()))
+            .is_ok()
+            || self.completed.load(Ordering::Acquire)
+    }
+}
+
 pub(super) struct AsyncFileWriter {
-    sender: SyncSender<Vec<u8>>,
+    control: Arc<FileLogControl>,
     stats: Arc<FileLogCounters>,
 }
 
 impl AsyncFileWriter {
+    pub(super) fn control(&self) -> Arc<FileLogControl> {
+        Arc::clone(&self.control)
+    }
+
     pub(super) fn spawn<W: Write + Send + 'static>(
         mut sink: W,
         capacity: usize,
         stats: Arc<FileLogCounters>,
     ) -> io::Result<(Self, JoinHandle<()>)> {
         let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(capacity);
+        let (done_tx, done_rx) = mpsc::channel();
+        let completed = Arc::new(AtomicBool::new(false));
+        let worker_completed = Arc::clone(&completed);
         let worker_stats = Arc::clone(&stats);
         let worker = thread::Builder::new()
             .name("impulse-log-writer".to_string())
@@ -64,8 +113,15 @@ impl AsyncFileWriter {
                 if sink.flush().is_err() {
                     worker_stats.write_failures.fetch_add(1, Ordering::Relaxed);
                 }
+                worker_completed.store(true, Ordering::Release);
+                let _ = done_tx.send(());
             })?;
-        Ok((Self { sender, stats }, worker))
+        let control = Arc::new(FileLogControl {
+            sender: Mutex::new(Some(sender)),
+            completion: Mutex::new(done_rx),
+            completed,
+        });
+        Ok((Self { control, stats }, worker))
     }
 }
 
@@ -75,11 +131,22 @@ impl Write for AsyncFileWriter {
             return Ok(0);
         }
         // Bound both queue length and individual allocations under hostile input.
-        if bytes.len() > MAX_FILE_LOG_MESSAGE_BYTES {
-            self.stats.dropped_messages.fetch_add(1, Ordering::Relaxed);
-        } else if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) =
-            self.sender.try_send(bytes.to_vec())
-        {
+        let dropped = if bytes.len() > MAX_FILE_LOG_MESSAGE_BYTES {
+            true
+        } else {
+            let message = bytes.to_vec();
+            match self.control.sender.lock() {
+                Ok(sender) => match sender.as_ref() {
+                    Some(sender) => matches!(
+                        sender.try_send(message),
+                        Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
+                    ),
+                    None => true,
+                },
+                Err(_) => true,
+            }
+        };
+        if dropped {
             self.stats.dropped_messages.fetch_add(1, Ordering::Relaxed);
         }
         // Drops are observed through counters, never logged back into this sink.
@@ -87,7 +154,7 @@ impl Write for AsyncFileWriter {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        // The worker flushes after channel closure; lifecycle draining is separate.
+        // Explicit shutdown closes the queue and waits for the worker flush.
         Ok(())
     }
 }
@@ -95,7 +162,6 @@ impl Write for AsyncFileWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     struct BlockedWriter {
         started: Option<mpsc::Sender<()>>,
@@ -173,7 +239,11 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(1);
         let stats = Arc::new(FileLogCounters::default());
         let mut writer = AsyncFileWriter {
-            sender,
+            control: Arc::new(FileLogControl {
+                sender: Mutex::new(Some(sender)),
+                completion: Mutex::new(mpsc::channel().1),
+                completed: Arc::new(AtomicBool::new(false)),
+            }),
             stats: Arc::clone(&stats),
         };
         writer
@@ -188,5 +258,101 @@ mod tests {
             .write_all(b"disconnected\n")
             .expect("disconnected drop");
         assert_eq!(stats.dropped_messages.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn shutdown_drains_and_flushes_while_logger_still_owns_writer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("application.log");
+        let sink = io::BufWriter::new(std::fs::File::create(&path).expect("file"));
+        let stats = Arc::new(FileLogCounters::default());
+        let (mut writer, worker) =
+            AsyncFileWriter::spawn(sink, 2, Arc::clone(&stats)).expect("worker");
+        writer.write_all(b"first\n").expect("first");
+        writer.write_all(b"final shutdown record\n").expect("final");
+        let control = writer.control();
+        assert!(control.shutdown(Duration::from_secs(2)));
+        assert_eq!(
+            std::fs::read(&path).expect("flushed log"),
+            b"first\nfinal shutdown record\n"
+        );
+        assert!(control.shutdown(Duration::ZERO));
+        writer.write_all(b"after shutdown\n").expect("count drop");
+        assert_eq!(stats.dropped_messages.load(Ordering::Relaxed), 1);
+        worker.join().expect("worker");
+    }
+
+    #[test]
+    fn shutdown_times_out_without_joining_a_blocked_writer() {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let sink = BlockedWriter {
+            started: Some(started_tx),
+            release: release_rx,
+            output: Arc::clone(&output),
+        };
+        let (mut writer, worker) =
+            AsyncFileWriter::spawn(sink, 1, Arc::new(FileLogCounters::default())).expect("worker");
+        writer.write_all(b"blocked\n").expect("enqueue");
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("started");
+        writer.write_all(b"queued\n").expect("enqueue");
+        let control = writer.control();
+        let started = Instant::now();
+        let drained = control.shutdown(Duration::from_millis(10));
+        let elapsed = started.elapsed();
+        release_tx.send(()).expect("release");
+        worker.join().expect("worker");
+        assert!(!drained);
+        assert!(elapsed < Duration::from_secs(1));
+        assert!(control.shutdown(Duration::ZERO));
+        assert_eq!(*output.lock().expect("output"), b"blocked\nqueued\n");
+    }
+
+    #[test]
+    fn shutdown_completes_after_failed_writes() {
+        let stats = Arc::new(FileLogCounters::default());
+        let (mut writer, worker) =
+            AsyncFileWriter::spawn(FailingWriter, 1, Arc::clone(&stats)).expect("worker");
+        writer.write_all(b"failed\n").expect("enqueue");
+        assert!(writer.control().shutdown(Duration::from_secs(2)));
+        worker.join().expect("worker");
+        assert_eq!(stats.write_failures.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.dropped_messages.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn shutdown_never_waits_on_a_busy_control_lock() {
+        let (writer, worker) =
+            AsyncFileWriter::spawn(io::sink(), 1, Arc::new(FileLogCounters::default()))
+                .expect("worker");
+        let control = writer.control();
+        let guard = control.sender.lock().expect("sender");
+        assert!(!control.shutdown(Duration::ZERO));
+        drop(guard);
+        assert!(control.shutdown(Duration::from_secs(2)));
+        worker.join().expect("worker");
+    }
+
+    struct PanickingWriter;
+    impl Write for PanickingWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            panic!("writer failed");
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn shutdown_reports_a_panicked_worker_without_hanging() {
+        let (mut writer, worker) =
+            AsyncFileWriter::spawn(PanickingWriter, 1, Arc::new(FileLogCounters::default()))
+                .expect("worker");
+        writer.write_all(b"panic\n").expect("enqueue");
+        assert!(worker.join().is_err());
+        assert!(!writer.control().shutdown(Duration::from_secs(2)));
     }
 }
