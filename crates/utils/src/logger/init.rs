@@ -15,6 +15,7 @@ use log::LevelFilter;
 
 use crate::logger::{
     errors::{build_create_log_dir_error, build_open_log_file_error},
+    file_writer::{AsyncFileWriter, FILE_LOG_QUEUE_CAPACITY, counters},
     formatter::{build_json_payload, sanitize_log_text, should_passthrough_raw_json_target},
 };
 
@@ -86,6 +87,7 @@ fn configure_and_init_logger(
         LevelFilter::Info
     });
 
+    let mut audit_file = None;
     let mut builder = Builder::new();
     // Keep env_logger's internal filter fully open and use log::set_max_level
     // as the single effective runtime gate so live level raises work too.
@@ -125,7 +127,7 @@ fn configure_and_init_logger(
             && let Err(err) = create_dir_all(parent)
         {
             eprintln!("{}", build_create_log_dir_error(log_file, parent, &err));
-            return try_init_builder(builder, level);
+            return try_init_builder(builder, level, None);
         }
 
         // Restrict newly-created log files (0o640, not world-readable) and
@@ -135,15 +137,30 @@ fn configure_and_init_logger(
             Ok(file) => file,
             Err(err) => {
                 eprintln!("{}", build_open_log_file_error(log_file, &err));
-                return try_init_builder(builder, level);
+                return try_init_builder(builder, level, None);
             }
         };
 
-        builder.target(Target::Pipe(Box::new(file)));
+        // Audit records use an independent synchronous handle so application
+        // queue saturation cannot silently drop security audit events.
+        let audit = match file.try_clone() {
+            Ok(audit) => audit,
+            Err(err) => {
+                eprintln!("Failed to clone application log handle for audit delivery: {err}");
+                return try_init_builder(builder, level, None);
+            }
+        };
+        match AsyncFileWriter::spawn(file, FILE_LOG_QUEUE_CAPACITY, counters()) {
+            Ok((writer, _worker)) => {
+                builder.target(Target::Pipe(Box::new(writer)));
+                audit_file = Some(audit);
+            }
+            Err(err) => eprintln!("Failed to start application log writer: {err}; using stderr"),
+        }
     }
     // else → default (stderr)
 
-    try_init_builder(builder, level)
+    try_init_builder(builder, level, audit_file)
 }
 
 fn open_log_file(log_file: &str) -> std::io::Result<File> {
@@ -170,8 +187,44 @@ fn open_log_file(log_file: &str) -> std::io::Result<File> {
     Ok(file)
 }
 
-fn try_init_builder(mut builder: Builder, effective_level: LevelFilter) -> LoggerInitStatus {
-    match builder.try_init() {
+struct ApplicationLogger {
+    application: env_logger::Logger,
+    audit_file: Option<Mutex<File>>,
+}
+
+impl log::Log for ApplicationLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        self.application.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if should_passthrough_raw_json_target(record.target())
+            && let Some(file) = &self.audit_file
+        {
+            let mut file = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Err(err) = file.write_all(format!("{}\n", record.args()).as_bytes()) {
+                eprintln!("Failed to write security audit record to application log: {err}");
+            }
+            return;
+        }
+        self.application.log(record);
+    }
+
+    fn flush(&self) {
+        self.application.flush();
+    }
+}
+
+fn try_init_builder(
+    mut builder: Builder,
+    effective_level: LevelFilter,
+    audit_file: Option<File>,
+) -> LoggerInitStatus {
+    let logger = ApplicationLogger {
+        application: builder.build(),
+        audit_file: audit_file.map(Mutex::new),
+    };
+    match log::set_boxed_logger(Box::new(logger)) {
         Ok(()) => {
             log::set_max_level(effective_level);
             LoggerInitStatus::Initialized
@@ -202,7 +255,42 @@ fn parse_log_level_filter(level: &str) -> Result<LevelFilter, LogLevelError> {
 mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
-    use super::open_log_file;
+    use super::{ApplicationLogger, open_log_file};
+
+    struct RejectApplicationWrites;
+    impl std::io::Write for RejectApplicationWrites {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            panic!("audit event entered application queue");
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn audit_records_bypass_application_queue() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("audit.log");
+        let file = open_log_file(path.to_str().expect("path")).expect("file");
+        let mut builder = env_logger::Builder::new();
+        builder.target(env_logger::Target::Pipe(Box::new(RejectApplicationWrites)));
+        let logger = ApplicationLogger {
+            application: builder.build(),
+            audit_file: Some(std::sync::Mutex::new(file)),
+        };
+        log::Log::log(
+            &logger,
+            &log::Record::builder()
+                .target(crate::logger::CONTROL_API_AUDIT_LOG_TARGET)
+                .level(log::Level::Info)
+                .args(format_args!("{{\"audit\":true}}"))
+                .build(),
+        );
+        assert_eq!(
+            fs::read_to_string(path).expect("audit contents"),
+            "{\"audit\":true}\n"
+        );
+    }
 
     #[test]
     fn open_log_file_tightens_preexisting_permissions() {
