@@ -11,6 +11,7 @@ use std::{
 
 pub(super) const FILE_LOG_QUEUE_CAPACITY: usize = 1_024;
 const MAX_FILE_LOG_MESSAGE_BYTES: usize = 64 * 1024;
+const FILE_LOG_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 static FILE_LOG_CONTROL: OnceLock<Arc<FileLogControl>> = OnceLock::new();
 static FILE_LOG_STATS: OnceLock<Arc<FileLogCounters>> = OnceLock::new();
 
@@ -56,6 +57,8 @@ pub(super) struct FileLogControl {
     sender: Mutex<Option<SyncSender<Vec<u8>>>>,
     completion: Mutex<Receiver<()>>,
     completed: Arc<AtomicBool>,
+    enqueued_messages: AtomicU64,
+    written_messages: Arc<AtomicU64>,
 }
 
 impl FileLogControl {
@@ -99,6 +102,8 @@ impl AsyncFileWriter {
         let completed = Arc::new(AtomicBool::new(false));
         let worker_completed = Arc::clone(&completed);
         let worker_stats = Arc::clone(&stats);
+        let written_messages = Arc::new(AtomicU64::new(0));
+        let worker_written_messages = Arc::clone(&written_messages);
         let worker = thread::Builder::new()
             .name("impulse-log-writer".to_string())
             .spawn(move || {
@@ -109,6 +114,7 @@ impl AsyncFileWriter {
                             .dropped_messages
                             .fetch_add(1, Ordering::Relaxed);
                     }
+                    worker_written_messages.fetch_add(1, Ordering::Release);
                 }
                 if sink.flush().is_err() {
                     worker_stats.write_failures.fetch_add(1, Ordering::Relaxed);
@@ -120,6 +126,8 @@ impl AsyncFileWriter {
             sender: Mutex::new(Some(sender)),
             completion: Mutex::new(done_rx),
             completed,
+            enqueued_messages: AtomicU64::new(0),
+            written_messages,
         });
         Ok((Self { control, stats }, worker))
     }
@@ -137,10 +145,15 @@ impl Write for AsyncFileWriter {
             let message = bytes.to_vec();
             match self.control.sender.lock() {
                 Ok(sender) => match sender.as_ref() {
-                    Some(sender) => matches!(
-                        sender.try_send(message),
-                        Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
-                    ),
+                    Some(sender) => match sender.try_send(message) {
+                        Ok(()) => {
+                            self.control
+                                .enqueued_messages
+                                .fetch_add(1, Ordering::Release);
+                            false
+                        }
+                        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => true,
+                    },
                     None => true,
                 },
                 Err(_) => true,
@@ -154,7 +167,17 @@ impl Write for AsyncFileWriter {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        // Explicit shutdown closes the queue and waits for the worker flush.
+        let target = match self.control.sender.lock() {
+            Ok(_) => self.control.enqueued_messages.load(Ordering::Acquire),
+            Err(_) => return Ok(()),
+        };
+        let deadline = Instant::now() + FILE_LOG_FLUSH_TIMEOUT;
+        while self.control.written_messages.load(Ordering::Acquire) < target
+            && !self.control.completed.load(Ordering::Acquire)
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
         Ok(())
     }
 }
@@ -243,6 +266,8 @@ mod tests {
                 sender: Mutex::new(Some(sender)),
                 completion: Mutex::new(mpsc::channel().1),
                 completed: Arc::new(AtomicBool::new(false)),
+                enqueued_messages: AtomicU64::new(0),
+                written_messages: Arc::new(AtomicU64::new(0)),
             }),
             stats: Arc::clone(&stats),
         };
