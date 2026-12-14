@@ -28,10 +28,8 @@ pub fn admit_initial_connection(
         Some(ConnectionAdmissionRejection::Draining)
     } else if packet_type != quiche::Type::Initial {
         Some(ConnectionAdmissionRejection::Unroutable)
-    } else if let Err(reason) = admission.admit_connection_plugins(peer) {
-        Some(reason)
     } else {
-        None
+        admission.admit_connection_plugins(peer).err()
     };
 
     if let Some(reason) = rejection {
