@@ -15,12 +15,18 @@ impl Http3Service {
             Ok(route) => route,
             Err(response) => return *response,
         };
-        let authorization_generation = state.current_service_state().auth_policy_generation();
-        req.extensions_mut()
-            .insert(super::state::ControlApiAuthorizationGeneration {
-                runtime: authorization_generation.0,
-                listener_tls: authorization_generation.1,
-            });
+        let Some(authorization_generation) = req
+            .extensions()
+            .get::<super::state::ControlApiAuthorizationGeneration>()
+            .copied()
+        else {
+            return stale_control_api_connection_response();
+        };
+        if !authorization_generation
+            .is_current(state.current_service_state().auth_policy_generation())
+        {
+            return stale_control_api_connection_response();
+        }
         let identity = req.extensions().get::<AdminIdentity>().cloned();
         let request_context = req.extensions().get::<ControlApiRequestContext>().cloned();
         let service_state = state.current_service_state();
