@@ -17,11 +17,39 @@ pub enum SecretProvider {
     },
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SecretRef {
     #[serde(rename = "ref")]
+    #[serde(serialize_with = "serialize_redacted_secret_reference")]
     pub reference: String,
+}
+
+fn serialize_redacted_secret_reference<S>(
+    _reference: &String,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    // Literal references contain the secret inline. Keep file-backed
+    // references serializable so generated runtime configs remain usable.
+    let safe_reference = if _reference.starts_with("literal:") {
+        "literal:<redacted>"
+    } else {
+        _reference
+    };
+    serializer.serialize_str(safe_reference)
+}
+
+impl std::fmt::Debug for SecretRef {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { reference: _ } = self;
+        formatter
+            .debug_struct("SecretRef")
+            .field("reference", &"<redacted>")
+            .finish()
+    }
 }
 
 impl SecretRef {

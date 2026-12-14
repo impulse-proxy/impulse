@@ -432,6 +432,28 @@ fn serde_defaults_for_secret_types_match_type_defaults() {
 }
 
 #[test]
+fn secret_reference_debug_redacts_literal_values() {
+    let secret_ref = SecretRef {
+        reference: "literal:config-secret-sentinel".to_string(),
+    };
+
+    let debug = format!("{secret_ref:?}");
+    let serialized = serde_yaml::to_string(&secret_ref).expect("serialize secret reference");
+
+    assert!(debug.contains("<redacted>"));
+    assert!(!debug.contains("config-secret-sentinel"));
+    assert!(serialized.contains("<redacted>"));
+    assert!(!serialized.contains("config-secret-sentinel"));
+
+    let file_ref = SecretRef {
+        reference: "file:///run/secrets/control-api-token".to_string(),
+    };
+    let serialized_file_ref =
+        serde_yaml::to_string(&file_ref).expect("serialize file-backed secret reference");
+    assert!(serialized_file_ref.contains("file:///run/secrets/control-api-token"));
+}
+
+#[test]
 fn partial_secret_reference_inputs_parse_into_compatibility_fields() {
     let jwt: JwtAuth = serde_yaml::from_str(
         r#"
