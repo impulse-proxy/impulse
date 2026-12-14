@@ -231,6 +231,8 @@ impl Http3Service {
             config
         });
         let settings = Self::listener_runtime_settings(&config);
+        let connection_capacity =
+            shared_state.connection_capacity(&listener_label, settings.max_active_connections);
         let require_client_cert = Self::runtime_listener_tls(&config)?
             .client_auth
             .require_client_cert;
@@ -264,6 +266,7 @@ impl Http3Service {
             backend_total_request_timeout: settings.backend_total_request_timeout,
             inflight_acquire_wait: settings.inflight_acquire_wait,
             max_active_connections: settings.max_active_connections,
+            connection_capacity,
             max_streams_per_connection: settings.max_streams_per_connection,
             max_request_body_bytes: settings.max_request_body_bytes,
             max_response_body_bytes: settings.max_response_body_bytes,

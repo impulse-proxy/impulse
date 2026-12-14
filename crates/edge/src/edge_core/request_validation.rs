@@ -56,6 +56,14 @@ pub(crate) fn validate_http_request_parts<'a>(
         ));
     }
 
+    if headers.get_all(http::header::HOST).iter().count() > 1 {
+        return Err((
+            http::StatusCode::BAD_REQUEST,
+            b"duplicate host header\n",
+            false,
+        ));
+    }
+
     let mut header_bytes = method.as_str().len() + uri.path().len();
     let authority = uri.authority().map(|value| value.as_str().to_owned());
     let host = headers
@@ -315,4 +323,38 @@ pub(crate) fn parse_content_length_values<'a>(
         }
     }
     Ok(content_length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_duplicate_host_fields_before_request_normalization() {
+        let mut headers = http::HeaderMap::new();
+        headers.append(
+            http::header::HOST,
+            http::HeaderValue::from_static("api.example.com"),
+        );
+        headers.append(
+            http::header::HOST,
+            http::HeaderValue::from_static("attacker.example.com"),
+        );
+        let resilience = crate::resilience::runtime::RuntimeResilience::from_config(
+            &impulse_config::config::Resilience::default(),
+            1024,
+        );
+
+        let error = validate_http_request_parts(
+            &http::Method::GET,
+            &"/resource".parse::<http::Uri>().expect("request URI"),
+            &headers,
+            &resilience,
+        )
+        .expect_err("duplicate Host fields are ambiguous and must be rejected");
+
+        assert_eq!(error.0, http::StatusCode::BAD_REQUEST);
+        assert_eq!(error.1, b"duplicate host header\n");
+        assert!(!error.2);
+    }
 }

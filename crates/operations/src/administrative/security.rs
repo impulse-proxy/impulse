@@ -178,12 +178,31 @@ pub struct ControlApiClientCaMaterial {
     pub ca_dir: Option<String>,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ControlApiBearerTokenEntry {
     pub token: String,
     pub role: AdminRole,
     pub actor_id: Option<String>,
     pub source: ControlApiBearerTokenSource,
+}
+
+impl std::fmt::Debug for ControlApiBearerTokenEntry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            token: _,
+            role,
+            actor_id,
+            source,
+        } = self;
+
+        formatter
+            .debug_struct("ControlApiBearerTokenEntry")
+            .field("token", &"<redacted>")
+            .field("role", role)
+            .field("actor_id", actor_id)
+            .field("source", source)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -479,6 +498,22 @@ impl ControlApiIpNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bearer_token_debug_output_redacts_secret() {
+        let entry = ControlApiBearerTokenEntry {
+            token: "control-api-secret-sentinel".to_owned(),
+            role: AdminRole::Viewer,
+            actor_id: Some("operator-1".to_owned()),
+            source: ControlApiBearerTokenSource::StaticTokenList,
+        };
+
+        let debug = format!("{entry:?}");
+
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains(&entry.token));
+        assert!(debug.contains("operator-1"));
+    }
 
     #[test]
     fn source_ip_uses_peer_without_trusted_proxy_headers() {

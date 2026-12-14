@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, fs, path::Path, time::Duration};
+use std::{ffi::OsStr, fmt, fs, path::Path, time::Duration};
 
 use rustls_pki_types::{CertificateDer, pem::PemObject};
 use sha2::{Digest, Sha256};
@@ -139,7 +139,7 @@ impl RuntimeBackendHealthCheck {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RuntimeBackendTlsPolicy {
     pub verify_certificates: bool,
     pub strict_sni: bool,
@@ -153,6 +153,43 @@ pub struct RuntimeBackendTlsPolicy {
     ca_pem_blobs: Vec<Vec<u8>>,
     client_certificate_pem: Option<Vec<u8>>,
     client_key_pem: Option<Vec<u8>>,
+}
+
+impl fmt::Debug for RuntimeBackendTlsPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            verify_certificates,
+            strict_sni,
+            ca_file,
+            ca_file_fingerprint_sha256,
+            ca_dir,
+            ca_dir_fingerprint_sha256,
+            client_certificate,
+            client_certificate_not_after_unix_seconds,
+            client_key,
+            ca_pem_blobs: _,
+            client_certificate_pem: _,
+            client_key_pem: _,
+        } = self;
+        formatter
+            .debug_struct("RuntimeBackendTlsPolicy")
+            .field("verify_certificates", verify_certificates)
+            .field("strict_sni", strict_sni)
+            .field("ca_file", ca_file)
+            .field("ca_file_fingerprint_sha256", ca_file_fingerprint_sha256)
+            .field("ca_dir", ca_dir)
+            .field("ca_dir_fingerprint_sha256", ca_dir_fingerprint_sha256)
+            .field("client_certificate", client_certificate)
+            .field(
+                "client_certificate_not_after_unix_seconds",
+                client_certificate_not_after_unix_seconds,
+            )
+            .field("client_key", &client_key.as_ref().map(|_| "<redacted>"))
+            .field("ca_pem_blobs", &"<redacted>")
+            .field("client_certificate_pem", &"<redacted>")
+            .field("client_key_pem", &"<redacted>")
+            .finish()
+    }
 }
 
 impl RuntimeBackendTlsPolicy {
@@ -450,6 +487,30 @@ mod tests {
 
     use super::*;
     use crate::{backend_endpoint::BackendScheme, runtime::RuntimeBackendTransportKind};
+
+    #[test]
+    fn backend_tls_policy_debug_redacts_loaded_pem_material() {
+        let secret = b"private-key-sentinel".to_vec();
+        let policy = RuntimeBackendTlsPolicy {
+            verify_certificates: true,
+            strict_sni: true,
+            ca_file: None,
+            ca_file_fingerprint_sha256: None,
+            ca_dir: None,
+            ca_dir_fingerprint_sha256: None,
+            client_certificate: None,
+            client_certificate_not_after_unix_seconds: None,
+            client_key: None,
+            ca_pem_blobs: Vec::new(),
+            client_certificate_pem: None,
+            client_key_pem: Some(secret),
+        };
+
+        let debug = format!("{policy:?}");
+
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("private-key-sentinel"));
+    }
 
     fn assert_config_invalid(err: RuntimeConfigError, expected: impl AsRef<str>) {
         let expected = expected.as_ref();

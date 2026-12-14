@@ -104,6 +104,10 @@ impl ControlApiEndpointService {
             }
         };
 
+        // Keep connection accounting alive across listener rebinds. Existing
+        // connections retain their slots after the listener that accepted
+        // them is replaced, so every listener generation must share this cap.
+        let active_connections = Arc::new(AtomicUsize::new(0));
         let initial_binding = if startup_state.endpoint.enabled {
             let bind = format!(
                 "{}:{}",
@@ -113,7 +117,7 @@ impl ControlApiEndpointService {
                 Ok(listener) => Some(ControlApiListenerBinding {
                     bind,
                     listener,
-                    active_connections: Arc::new(AtomicUsize::new(0)),
+                    active_connections: Arc::clone(&active_connections),
                 }),
                 Err(msg) => {
                     if required {
@@ -191,7 +195,7 @@ impl ControlApiEndpointService {
                                 listener_binding = Some(ControlApiListenerBinding {
                                     bind: desired_bind.clone(),
                                     listener,
-                                    active_connections: Arc::new(AtomicUsize::new(0)),
+                                    active_connections: Arc::clone(&active_connections),
                                 });
                             }
                             Err(err) => {
@@ -367,6 +371,30 @@ mod tests {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
     use super::*;
+
+    #[test]
+    fn listener_rebind_keeps_existing_connections_in_shared_limit() {
+        let active_connections = Arc::new(AtomicUsize::new(0));
+        assert!(try_claim_control_api_connection_slot(
+            &active_connections,
+            1
+        ));
+        let old_listener_connection = ConnectionSlotGuard::new(Arc::clone(&active_connections));
+
+        // A replacement listener uses the endpoint service's shared counter;
+        // an established connection from the old listener still occupies it.
+        let replacement_listener_connections = Arc::clone(&active_connections);
+        assert!(!try_claim_control_api_connection_slot(
+            &replacement_listener_connections,
+            1
+        ));
+
+        drop(old_listener_connection);
+        assert!(try_claim_control_api_connection_slot(
+            &replacement_listener_connections,
+            1
+        ));
+    }
 
     #[tokio::test]
     async fn stalled_control_api_tls_handshake_times_out() {

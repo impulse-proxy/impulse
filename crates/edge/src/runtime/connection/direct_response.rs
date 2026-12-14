@@ -10,11 +10,12 @@
 //! Backpressure stays native and bounded. The worker reads one upstream frame per
 //! poll and only while it can still write downstream. When it stops reading, the
 //! transport's bounded body channel fills and the transport stops reading from
-//! the backend socket. Nothing else buffers: at most one frame's worth of split
-//! chunks is carried between polls.
+//! the backend socket. At most one upstream frame and one returned slice are
+//! held; chunk boundaries are generated as the worker asks for each next slice.
 
-use std::{collections::VecDeque, time::Instant};
+use std::time::Instant;
 
+use bytes::Bytes;
 use impulse_errors::{PoolError, ProxyError};
 use impulse_transport::http3::{UpstreamBody, UpstreamBodyFrame};
 use tokio::sync::mpsc::{self, error::TryRecvError};
@@ -22,7 +23,7 @@ use tokio::sync::mpsc::{self, error::TryRecvError};
 use crate::{
     edge_core::body_guardrails::{
         BodyLimitKind, BodyTimeoutKind, ProgressiveEmissionPolicy, ResponseBodyGuardrailConfig,
-        ResponseBodyGuardrailDecision, ResponseBodyGuardrailInput,
+        ResponseBodyGuardrailDecision, ResponseBodyGuardrailInput, ResponseChunkRanges,
         checked_response_body_guardrails, response_body_limit_reason, response_chunk_ranges,
     },
     quic_listener::collect_h3_trailers,
@@ -114,8 +115,8 @@ pub(crate) struct DirectResponseBody {
     started_at: Instant,
     last_progress_at: Instant,
     bytes_received: usize,
-    /// Chunks split from one upstream frame that were not returned yet.
-    carry: VecDeque<ResponseChunk>,
+    /// The current upstream frame and its remaining lazy chunk ranges.
+    pending_data: Option<(Bytes, ResponseChunkRanges)>,
     finished: bool,
 }
 
@@ -128,7 +129,7 @@ impl DirectResponseBody {
             started_at: now,
             last_progress_at: now,
             bytes_received: 0,
-            carry: VecDeque::new(),
+            pending_data: None,
             finished: false,
         }
     }
@@ -150,15 +151,28 @@ impl DirectResponseBody {
 
     fn finish_with(&mut self, chunk: ResponseChunk) -> ChunkPoll {
         self.finished = true;
-        self.carry.clear();
+        self.pending_data = None;
         ChunkPoll::Chunk(chunk)
+    }
+
+    fn next_pending_data_chunk(&mut self) -> Option<Bytes> {
+        let next = self.pending_data.as_mut().and_then(|(data, ranges)| {
+            ranges
+                .next()
+                .filter(|(start, end)| start < end)
+                .map(|(start, end)| data.slice(start..end))
+        });
+        if next.is_none() {
+            self.pending_data = None;
+        }
+        next
     }
 
     /// Return the next chunk, reading at most as many upstream frames as needed to
     /// produce one. Never waits: an empty upstream channel is [`ChunkPoll::Empty`].
     pub(crate) fn poll_chunk(&mut self) -> ChunkPoll {
-        if let Some(chunk) = self.carry.pop_front() {
-            return ChunkPoll::Chunk(chunk);
+        if let Some(chunk) = self.next_pending_data_chunk() {
+            return ChunkPoll::Chunk(ResponseChunk::Data(chunk));
         }
         if self.finished {
             return ChunkPoll::Disconnected;
@@ -198,15 +212,12 @@ impl DirectResponseBody {
                     if matches!(streaming.emission, ProgressiveEmissionPolicy::SuppressBody) {
                         continue;
                     }
-                    for (start, end) in response_chunk_ranges(data.len(), streaming.chunk_emission)
-                    {
-                        if start < end {
-                            self.carry
-                                .push_back(ResponseChunk::Data(data.slice(start..end)));
-                        }
-                    }
-                    if let Some(chunk) = self.carry.pop_front() {
-                        return ChunkPoll::Chunk(chunk);
+                    self.pending_data = Some((
+                        data.clone(),
+                        response_chunk_ranges(data.len(), streaming.chunk_emission),
+                    ));
+                    if let Some(chunk) = self.next_pending_data_chunk() {
+                        return ChunkPoll::Chunk(ResponseChunk::Data(chunk));
                     }
                 }
                 Ok(Ok(UpstreamBodyFrame::Trailers(trailers))) => {

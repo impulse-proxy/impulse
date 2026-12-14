@@ -607,6 +607,14 @@ impl RuntimeBuilder {
             .as_ref()
             .map(|carried| Arc::clone(&carried.process_tasks))
             .unwrap_or_else(|| Arc::new(RuntimeTaskRegistry::new()));
+        let connection_capacities = carried
+            .as_ref()
+            .map(|carried| Arc::clone(&carried.connection_capacities))
+            .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(HashMap::new())));
+        connection_capacities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|listener, _| listener_runtime_configs.contains_key(listener));
         Ok(SharedRuntimeState::from_parts(
             RuntimeSharedServices {
                 listener_tls_store,
@@ -617,6 +625,7 @@ impl RuntimeBuilder {
                 metrics,
                 watchdog,
                 process_tasks,
+                connection_capacities,
             },
             RuntimeGenerationState {
                 identities,

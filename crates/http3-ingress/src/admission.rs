@@ -15,8 +15,7 @@ pub trait ConnectionAdmissionAdapter {
         &mut self,
         peer: SocketAddr,
     ) -> Result<(), ConnectionAdmissionRejection>;
-    fn active_connections(&self) -> usize;
-    fn max_active_connections(&self) -> usize;
+    fn reserve_connection(&self) -> Option<super::connection::ConnectionCapacityPermit>;
     fn record_rejection(&self, reason: ConnectionAdmissionRejection);
 }
 
@@ -24,23 +23,22 @@ pub fn admit_initial_connection(
     admission: &mut impl ConnectionAdmissionAdapter,
     peer: SocketAddr,
     packet_type: quiche::Type,
-) -> Result<(), ConnectionAdmissionRejection> {
+) -> Result<super::connection::ConnectionCapacityPermit, ConnectionAdmissionRejection> {
     let rejection = if admission.draining() {
         Some(ConnectionAdmissionRejection::Draining)
     } else if packet_type != quiche::Type::Initial {
         Some(ConnectionAdmissionRejection::Unroutable)
-    } else if let Err(reason) = admission.admit_connection_plugins(peer) {
-        Some(reason)
-    } else if admission.active_connections() >= admission.max_active_connections() {
-        Some(ConnectionAdmissionRejection::ConnectionCapacity)
     } else {
-        None
+        admission.admit_connection_plugins(peer).err()
     };
 
     if let Some(reason) = rejection {
         admission.record_rejection(reason);
         Err(reason)
     } else {
-        Ok(())
+        admission.reserve_connection().ok_or_else(|| {
+            admission.record_rejection(ConnectionAdmissionRejection::ConnectionCapacity);
+            ConnectionAdmissionRejection::ConnectionCapacity
+        })
     }
 }

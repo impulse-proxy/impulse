@@ -7,11 +7,12 @@ use impulse_operations::administrative::{AdministrativeSecurity, AuthenticationO
 use super::{
     admin_identity::{AdminIdentity, AdminRole, ControlApiRequestContext},
     audit::AdminAuditResult,
+    context::ControlApiServiceState,
     security::{
         ControlApiSecurityPolicy, ControlApiSourcePolicyDecision, SourceIpExtractionError,
         source_ip_from_request,
     },
-    state::{ControlApiPaths, ControlApiState},
+    state::{ControlApiAuthorizationGeneration, ControlApiPaths, ControlApiState},
     *,
 };
 
@@ -94,13 +95,14 @@ impl Http3Service {
     fn authorize_control_api_request_for<B>(
         req: &mut ::http::Request<B>,
         state: &ControlApiState,
+        service_state: &ControlApiServiceState,
         route: ControlApiRoute,
     ) -> Result<(), ControlApiGateError> {
-        let service_state = state.current_service_state();
         let request_context = req.extensions().get::<ControlApiRequestContext>().cloned();
         let active_generation = service_state
             .generation()
             .map(|current| current.generation());
+        let authorization_generation = service_state.auth_policy_generation();
         Self::enforce_control_api_source_policy(
             req,
             &service_state.security,
@@ -108,6 +110,14 @@ impl Http3Service {
             active_generation,
         )?;
         let Some(required_role) = route.minimum_role(&service_state.security) else {
+            let generation = ControlApiAuthorizationGeneration {
+                runtime: authorization_generation.0,
+                listener_tls: authorization_generation.1,
+            };
+            if !generation.is_current(state.current_service_state().auth_policy_generation()) {
+                return Err(Box::new(stale_control_api_connection_response()));
+            }
+            req.extensions_mut().insert(generation);
             return Ok(());
         };
 
@@ -205,11 +215,22 @@ impl Http3Service {
             }
         };
 
+        let authorization_generation = ControlApiAuthorizationGeneration {
+            runtime: authorization_generation.0,
+            listener_tls: authorization_generation.1,
+        };
+        if !authorization_generation
+            .is_current(state.current_service_state().auth_policy_generation())
+        {
+            return Err(Box::new(stale_control_api_connection_response()));
+        }
+
         match decision {
             AuthorizationDecision::Allow { identity, .. } => {
                 if let Some(identity) = identity {
                     req.extensions_mut().insert(identity);
                 }
+                req.extensions_mut().insert(authorization_generation);
                 Ok(())
             }
             AuthorizationDecision::Deny {
@@ -394,7 +415,7 @@ impl Http3Service {
         let Some(route) = Self::control_api_request_route_for(req, &service_state.paths) else {
             return Err(Box::new(Self::control_api_not_found_response()));
         };
-        Self::authorize_control_api_request_for(req, state, route)?;
+        Self::authorize_control_api_request_for(req, state, &service_state, route)?;
         Ok(route)
     }
 

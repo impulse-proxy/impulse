@@ -334,16 +334,47 @@ pub(crate) fn checked_response_body_guardrails(
 pub(crate) fn response_chunk_ranges(
     data_len: usize,
     policy: ResponseChunkEmissionPolicy,
-) -> Vec<(usize, usize)> {
-    match policy {
-        ResponseChunkEmissionPolicy::Passthrough => vec![(0, data_len)],
-        ResponseChunkEmissionPolicy::FixedSize { max_chunk_bytes } => {
-            let chunk_bytes = max_chunk_bytes.max(1);
-            (0..data_len)
-                .step_by(chunk_bytes)
-                .map(|start| (start, (start + chunk_bytes).min(data_len)))
-                .collect()
+) -> ResponseChunkRanges {
+    ResponseChunkRanges {
+        data_len,
+        next_start: 0,
+        chunk_bytes: match policy {
+            ResponseChunkEmissionPolicy::Passthrough => data_len.max(1),
+            ResponseChunkEmissionPolicy::FixedSize { max_chunk_bytes } => max_chunk_bytes.max(1),
+        },
+        passthrough: matches!(policy, ResponseChunkEmissionPolicy::Passthrough),
+        emitted_passthrough: false,
+    }
+}
+
+pub(crate) struct ResponseChunkRanges {
+    data_len: usize,
+    next_start: usize,
+    chunk_bytes: usize,
+    passthrough: bool,
+    emitted_passthrough: bool,
+}
+
+impl Iterator for ResponseChunkRanges {
+    type Item = (usize, usize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.passthrough {
+            if self.emitted_passthrough {
+                return None;
+            }
+            self.emitted_passthrough = true;
+            return Some((0, self.data_len));
         }
+
+        if self.next_start >= self.data_len {
+            return None;
+        }
+
+        let start = self.next_start;
+        let end = start.saturating_add(self.chunk_bytes).min(self.data_len);
+        self.next_start = end;
+        Some((start, end))
     }
 }
 
@@ -1072,7 +1103,8 @@ mod tests {
                 response_chunk_ranges(
                     10,
                     ResponseChunkEmissionPolicy::FixedSize { max_chunk_bytes: 4 }
-                ),
+                )
+                .collect::<Vec<_>>(),
                 vec![(0, 4), (4, 8), (8, 10)]
             );
         }
@@ -1080,7 +1112,8 @@ mod tests {
         #[test]
         fn response_chunk_ranges_passthrough_policy_keeps_single_chunk() {
             assert_eq!(
-                response_chunk_ranges(10, ResponseChunkEmissionPolicy::Passthrough),
+                response_chunk_ranges(10, ResponseChunkEmissionPolicy::Passthrough)
+                    .collect::<Vec<_>>(),
                 vec![(0, 10)]
             );
         }
@@ -1091,8 +1124,26 @@ mod tests {
                 response_chunk_ranges(
                     3,
                     ResponseChunkEmissionPolicy::FixedSize { max_chunk_bytes: 0 }
-                ),
+                )
+                .collect::<Vec<_>>(),
                 vec![(0, 1), (1, 2), (2, 3)]
+            );
+        }
+
+        #[test]
+        fn response_chunk_ranges_preserve_empty_input_semantics() {
+            assert!(
+                response_chunk_ranges(
+                    0,
+                    ResponseChunkEmissionPolicy::FixedSize { max_chunk_bytes: 4 }
+                )
+                .next()
+                .is_none()
+            );
+            assert_eq!(
+                response_chunk_ranges(0, ResponseChunkEmissionPolicy::Passthrough)
+                    .collect::<Vec<_>>(),
+                vec![(0, 0)]
             );
         }
     }

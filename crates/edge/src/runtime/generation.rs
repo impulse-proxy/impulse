@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use impulse_config::{
@@ -288,6 +288,9 @@ pub struct RuntimeSharedServices {
     pub watchdog: Arc<WatchdogCoordinator>,
     /// Process-scoped background tasks that survive generation replacement.
     pub process_tasks: Arc<RuntimeTaskRegistry>,
+    /// Listener-group connection budgets shared across workers and reloads.
+    pub connection_capacities:
+        Arc<Mutex<HashMap<String, Arc<impulse_http3_ingress::ConnectionCapacity>>>>,
 }
 
 /// The genuinely process-scoped services carried forward from the active
@@ -307,6 +310,10 @@ pub struct CarriedProcessSharedServices {
     pub backend_dns_resolver: SharedDnsResolver,
     /// Process-scoped background task owner.
     pub process_tasks: Arc<RuntimeTaskRegistry>,
+    /// Listener-group connection counters survive generation swaps so old
+    /// connections continue consuming capacity until they close.
+    pub connection_capacities:
+        Arc<Mutex<HashMap<String, Arc<impulse_http3_ingress::ConnectionCapacity>>>>,
 }
 
 impl CarriedProcessSharedServices {
@@ -317,6 +324,7 @@ impl CarriedProcessSharedServices {
             watchdog: Arc::clone(&shared.watchdog),
             backend_dns_resolver: shared.backend_dns_resolver.clone(),
             process_tasks: Arc::clone(&shared.process_tasks),
+            connection_capacities: Arc::clone(&shared.connection_capacities),
         }
     }
 }

@@ -28,10 +28,24 @@ fn normalize_nonempty_string_vec(
     Ok(normalized)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct RuntimeApiKeyAuth {
     pub header_name: String,
     pub keys: Vec<String>,
+}
+
+impl std::fmt::Debug for RuntimeApiKeyAuth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            header_name,
+            keys: _,
+        } = self;
+        formatter
+            .debug_struct("RuntimeApiKeyAuth")
+            .field("header_name", header_name)
+            .field("keys", &"<redacted>")
+            .finish()
+    }
 }
 
 impl RuntimeApiKeyAuth {
@@ -64,7 +78,7 @@ impl RuntimeApiKeyAuth {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RuntimeJwtAuth {
     pub secret: String,
     pub issuer: Option<String>,
@@ -81,6 +95,46 @@ pub struct RuntimeJwtAuth {
     pub jwks_stale_if_error: Duration,
     pub jwks_startup_behavior: crate::config::JwksStartupBehavior,
     pub clock_skew: Duration,
+}
+
+impl std::fmt::Debug for RuntimeJwtAuth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            secret: _,
+            issuer,
+            audience,
+            issuers,
+            audiences,
+            allowed_algorithms,
+            require_kid,
+            static_keys: _,
+            jwks_url,
+            jwks_refresh_interval,
+            jwks_request_timeout,
+            jwks_cache_ttl,
+            jwks_stale_if_error,
+            jwks_startup_behavior,
+            clock_skew,
+        } = self;
+        formatter
+            .debug_struct("RuntimeJwtAuth")
+            .field("secret", &"<redacted>")
+            .field("issuer", issuer)
+            .field("audience", audience)
+            .field("issuers", issuers)
+            .field("audiences", audiences)
+            .field("allowed_algorithms", allowed_algorithms)
+            .field("require_kid", require_kid)
+            .field("static_keys", &"<redacted>")
+            .field("jwks_url", jwks_url)
+            .field("jwks_refresh_interval", jwks_refresh_interval)
+            .field("jwks_request_timeout", jwks_request_timeout)
+            .field("jwks_cache_ttl", jwks_cache_ttl)
+            .field("jwks_stale_if_error", jwks_stale_if_error)
+            .field("jwks_startup_behavior", jwks_startup_behavior)
+            .field("clock_skew", clock_skew)
+            .finish()
+    }
 }
 
 impl Default for RuntimeJwtAuth {
@@ -259,7 +313,7 @@ fn normalize_algorithms(
     Ok(normalized)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum RuntimeJwtVerificationKey {
     Pem {
         kid: Option<String>,
@@ -271,6 +325,29 @@ pub enum RuntimeJwtVerificationKey {
         alg: Option<crate::config::JwtAlgorithm>,
         jwk: String,
     },
+}
+
+impl std::fmt::Debug for RuntimeJwtVerificationKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pem {
+                kid,
+                alg,
+                public_key_pem: _,
+            } => formatter
+                .debug_struct("RuntimeJwtVerificationKey::Pem")
+                .field("kid", kid)
+                .field("alg", alg)
+                .field("public_key_pem", &"<redacted>")
+                .finish(),
+            Self::Jwk { kid, alg, jwk: _ } => formatter
+                .debug_struct("RuntimeJwtVerificationKey::Jwk")
+                .field("kid", kid)
+                .field("alg", alg)
+                .field("jwk", &"<redacted>")
+                .finish(),
+        }
+    }
 }
 
 impl RuntimeJwtVerificationKey {
@@ -414,10 +491,21 @@ impl RuntimeExternalAuthFailureMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct RuntimeExternalAuthRequestHeader {
     pub name: String,
     pub value: String,
+}
+
+impl std::fmt::Debug for RuntimeExternalAuthRequestHeader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { name, value: _ } = self;
+        formatter
+            .debug_struct("RuntimeExternalAuthRequestHeader")
+            .field("name", name)
+            .field("value", &"<redacted>")
+            .finish()
+    }
 }
 
 impl RuntimeExternalAuthRequestHeader {
@@ -463,7 +551,7 @@ impl RuntimeExternalAuthRequestHeader {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum RuntimeExternalAuth {
     Http {
         endpoint: String,
@@ -484,6 +572,51 @@ pub enum RuntimeExternalAuth {
         timeout: Duration,
         failure_mode: RuntimeExternalAuthFailureMode,
     },
+}
+
+impl std::fmt::Debug for RuntimeExternalAuth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http {
+                endpoint,
+                request_headers,
+                response_header_allowlist,
+                timeout,
+                failure_mode,
+            } => formatter
+                .debug_struct("RuntimeExternalAuth::Http")
+                .field("endpoint", endpoint)
+                .field("request_headers", request_headers)
+                .field("response_header_allowlist", response_header_allowlist)
+                .field("timeout", timeout)
+                .field("failure_mode", failure_mode)
+                .finish(),
+            Self::Oidc {
+                discovery_url,
+                issuer_url,
+                client_id,
+                client_secret: _,
+                audience,
+                scopes,
+                request_headers,
+                response_header_allowlist,
+                timeout,
+                failure_mode,
+            } => formatter
+                .debug_struct("RuntimeExternalAuth::Oidc")
+                .field("discovery_url", discovery_url)
+                .field("issuer_url", issuer_url)
+                .field("client_id", client_id)
+                .field("client_secret", &"<redacted>")
+                .field("audience", audience)
+                .field("scopes", scopes)
+                .field("request_headers", request_headers)
+                .field("response_header_allowlist", response_header_allowlist)
+                .field("timeout", timeout)
+                .field("failure_mode", failure_mode)
+                .finish(),
+        }
+    }
 }
 
 impl RuntimeExternalAuth {
@@ -715,6 +848,48 @@ mod tests {
         let expected = expected.as_ref();
         assert_eq!(err.category(), "config_invalid");
         assert_eq!(err.to_string(), format!("config_invalid: {expected}"));
+    }
+
+    #[test]
+    fn runtime_auth_debug_redacts_credentials_and_key_material() {
+        let secret = "runtime-secret-sentinel";
+        let api_key = RuntimeApiKeyAuth {
+            header_name: "x-api-key".to_string(),
+            keys: vec![secret.to_string()],
+        };
+        let jwt = RuntimeJwtAuth {
+            secret: secret.to_string(),
+            static_keys: vec![RuntimeJwtVerificationKey::Jwk {
+                kid: Some("test-key".to_string()),
+                alg: Some(crate::config::JwtAlgorithm::Rs256),
+                jwk: secret.to_string(),
+            }],
+            ..RuntimeJwtAuth::default()
+        };
+        let external_auth = RuntimeExternalAuth::Oidc {
+            discovery_url: None,
+            issuer_url: None,
+            client_id: "client-1".to_string(),
+            client_secret: Some(secret.to_string()),
+            audience: None,
+            scopes: Vec::new(),
+            request_headers: vec![RuntimeExternalAuthRequestHeader {
+                name: "authorization".to_string(),
+                value: secret.to_string(),
+            }],
+            response_header_allowlist: Vec::new(),
+            timeout: Duration::from_secs(1),
+            failure_mode: RuntimeExternalAuthFailureMode::FailClosed,
+        };
+
+        for debug in [
+            format!("{api_key:?}"),
+            format!("{jwt:?}"),
+            format!("{external_auth:?}"),
+        ] {
+            assert!(debug.contains("<redacted>"));
+            assert!(!debug.contains(secret));
+        }
     }
 
     #[test]

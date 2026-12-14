@@ -1522,13 +1522,21 @@ fn control_api_authorization_generation_detects_drift_during_delayed_body_collec
     let startup_bundle = runtime_bundle_from_config("startup.yaml", &startup);
     let (state, runtime_handle) = runtime_bundle_control_api_state(startup_bundle);
 
-    // Captured immediately after the gate authenticates the request headers,
-    // before the JSON body (which may take arbitrarily long to arrive) is awaited.
-    let (runtime, listener_tls) = state.current_service_state().auth_policy_generation();
-    let authorization_generation = super::state::ControlApiAuthorizationGeneration {
-        runtime,
-        listener_tls,
-    };
+    // The gate must retain the exact policy generation used to authenticate
+    // this request, before the JSON body (which may take arbitrarily long to
+    // arrive) is awaited.
+    let mut req = control_api_request(
+        Method::POST,
+        &state.current_paths().runtime_activate_path(),
+        Some("Bearer operator-token"),
+    );
+    Http3Service::gate_control_api_request_for(&mut req, &state)
+        .expect("request should authenticate under the active generation");
+    let authorization_generation = req
+        .extensions()
+        .get::<super::state::ControlApiAuthorizationGeneration>()
+        .copied()
+        .expect("authorization gate should attach its policy generation");
     assert!(
         authorization_generation.is_current(state.current_service_state().auth_policy_generation())
     );

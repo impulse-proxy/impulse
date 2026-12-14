@@ -517,6 +517,8 @@ impl Http3Service {
         self.inflight_acquire_wait = settings.inflight_acquire_wait;
         self.drain_timeout = settings.drain_timeout;
         self.max_active_connections = settings.max_active_connections;
+        self.connection_capacity
+            .set_limit(settings.max_active_connections);
         self.max_streams_per_connection = settings.max_streams_per_connection;
         self.max_request_body_bytes = settings.max_request_body_bytes;
         self.max_response_body_bytes = settings.max_response_body_bytes;

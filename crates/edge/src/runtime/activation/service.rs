@@ -121,6 +121,25 @@ impl RuntimeActivationService {
             return result;
         }
 
+        // Reject work immediately once draining has started. Staging can read
+        // configuration and rebuild generation-owned services; doing that for
+        // an activation that cannot commit can outlive the control API request
+        // deadline. Keep the final gate below to cover a drain racing staging.
+        if let Some(rejection) = handle.lifecycle().check_reload_allowed().rejection() {
+            let result = rejected_activation_result(RejectedActivationResultInput {
+                request,
+                active_generation,
+                candidate_generation: active_generation.saturating_add(1),
+                config_source,
+                config_version: None,
+                diff: ReloadDiff::default(),
+                rejected_changes: vec![RejectedChange::from(rejection)],
+                summary: rejection.to_string(),
+            });
+            record_activation_result(handle, &result);
+            return result;
+        }
+
         let plan = Self::stage_reload(handle, request.clone(), input);
         if !plan.can_activate() {
             if plan.plan.rejected_changes.iter().any(|rejection| {
