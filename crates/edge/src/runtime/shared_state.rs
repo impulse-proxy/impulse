@@ -34,6 +34,23 @@ impl SharedRuntimeState {
         self.shared_services.as_ref()
     }
 
+    pub(crate) fn connection_capacity(
+        &self,
+        listener: &str,
+        limit: usize,
+    ) -> Arc<impulse_http3_ingress::ConnectionCapacity> {
+        let mut capacities = self
+            .shared_services
+            .connection_capacities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let capacity = capacities
+            .entry(listener.to_owned())
+            .or_insert_with(|| Arc::new(impulse_http3_ingress::ConnectionCapacity::new(limit)));
+        capacity.set_limit(limit);
+        Arc::clone(capacity)
+    }
+
     pub fn generation_state(&self) -> &RuntimeGenerationState {
         self.generation_state.as_ref()
     }

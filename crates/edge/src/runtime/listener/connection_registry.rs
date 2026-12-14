@@ -355,6 +355,7 @@ pub fn benchmark_round_trip() -> impl FnMut() -> usize {
     .expect("QUIC connection");
     let primary: Arc<[u8]> = Arc::from(scid.as_slice());
     let connection = QuicConnection {
+        connection_capacity_permit: None,
         quic,
         h3: None,
         h3_config: Arc::new(quiche::h3::Config::new().expect("HTTP/3 config")),
@@ -430,6 +431,7 @@ mod tests {
         .expect("QUIC connection");
         let primary: Arc<[u8]> = Arc::from(scid.as_slice());
         let connection = QuicConnection {
+            connection_capacity_permit: None,
             quic,
             h3: None,
             h3_config: Arc::new(quiche::h3::Config::new().expect("HTTP/3 config")),

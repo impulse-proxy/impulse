@@ -46,12 +46,8 @@ impl impulse_http3_ingress::ConnectionAdmissionAdapter for Http3Service {
         }
     }
 
-    fn active_connections(&self) -> usize {
-        self.connection_registry.len()
-    }
-
-    fn max_active_connections(&self) -> usize {
-        self.max_active_connections
+    fn reserve_connection(&self) -> Option<impulse_http3_ingress::ConnectionCapacityPermit> {
+        self.connection_capacity.try_acquire()
     }
 
     fn record_rejection(&self, reason: impulse_http3_ingress::ConnectionAdmissionRejection) {
@@ -183,12 +179,14 @@ impl Http3Service {
             return None;
         }
 
-        if let Err(reason) =
-            impulse_http3_ingress::admit_initial_connection(self, peer, packet_type)
-        {
-            debug!("Rejecting new QUIC connection from {}: {:?}", peer, reason);
-            return None;
-        }
+        let connection_capacity_permit =
+            match impulse_http3_ingress::admit_initial_connection(self, peer, packet_type) {
+                Ok(permit) => permit,
+                Err(reason) => {
+                    debug!("Rejecting new QUIC connection from {}: {:?}", peer, reason);
+                    return None;
+                }
+            };
 
         if has_token {
             debug!("Received QUIC Initial with token; accepting fresh connection");
@@ -212,6 +210,7 @@ impl Http3Service {
             };
 
         let connection = crate::runtime::connection::quic::QuicConnection {
+            connection_capacity_permit: Some(connection_capacity_permit),
             quic: quic_connection,
             h3: None,
             h3_config: self.h3_config.clone(),
