@@ -200,6 +200,7 @@ impl Http3Service {
     /// 5. Remove streams in terminal phase (Completed / Failed).
     pub(in crate::quic_listener) fn advance_streams_non_blocking(
         streams: &mut impulse_http3_ingress::ActiveStreams<RequestEnvelope>,
+        stream_id_scratch: &mut Vec<u64>,
         quic: &mut quiche::Connection,
         h3: &mut quiche::h3::Connection,
         exec_ctx: &ForwardingExecutionCtx<'_>,
@@ -208,9 +209,9 @@ impl Http3Service {
     ) -> Result<(), quiche::h3::Error> {
         let metrics = shared_ctx.metrics.as_ref();
         let resilience = shared_ctx.resilience;
-        let stream_ids: Vec<u64> = streams.keys().copied().collect();
+        streams.copy_stream_ids_into(stream_id_scratch);
 
-        for stream_id in stream_ids {
+        for stream_id in stream_id_scratch.iter().copied() {
             let now = Instant::now();
             if let Some(req) = streams.get(&stream_id)
                 && req.can_accept_request_body()
@@ -547,5 +548,64 @@ impl Http3Service {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use impulse_http3_ingress::ActiveStreams;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum StreamOutcome {
+        Complete,
+        Fail,
+        Keep,
+    }
+
+    #[test]
+    fn snapshot_pass_removes_completed_and_failed_streams_together() {
+        let mut streams = ActiveStreams::new();
+        streams.insert(1, StreamOutcome::Complete);
+        streams.insert(2, StreamOutcome::Fail);
+        streams.insert(3, StreamOutcome::Keep);
+        let mut stream_id_scratch = Vec::with_capacity(3);
+
+        streams.copy_stream_ids_into(&mut stream_id_scratch);
+        let snapshot_capacity = stream_id_scratch.capacity();
+        for index in 0..stream_id_scratch.len() {
+            let stream_id = stream_id_scratch[index];
+            if matches!(
+                streams.get(&stream_id),
+                Some(StreamOutcome::Complete | StreamOutcome::Fail)
+            ) {
+                streams.remove(&stream_id);
+            }
+        }
+
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams.get(&3), Some(&StreamOutcome::Keep));
+        assert_eq!(stream_id_scratch.capacity(), snapshot_capacity);
+    }
+
+    #[test]
+    fn stream_added_during_snapshot_waits_until_the_next_pass() {
+        let mut streams = ActiveStreams::new();
+        streams.insert(1, ());
+        let mut stream_id_scratch = Vec::with_capacity(1);
+
+        streams.copy_stream_ids_into(&mut stream_id_scratch);
+        let mut visited = Vec::new();
+        for index in 0..stream_id_scratch.len() {
+            let stream_id = stream_id_scratch[index];
+            visited.push(stream_id);
+            if stream_id == 1 {
+                streams.insert(2, ());
+            }
+        }
+
+        assert_eq!(visited, [1]);
+        streams.copy_stream_ids_into(&mut stream_id_scratch);
+        assert_eq!(stream_id_scratch.len(), 2);
+        assert!(stream_id_scratch.contains(&2));
     }
 }

@@ -113,6 +113,33 @@ impl ActiveStreamPollCase {
     }
 }
 
+pub struct StreamIdSnapshotCase {
+    streams: ActiveStreams<()>,
+    scratch: Vec<u64>,
+}
+
+impl StreamIdSnapshotCase {
+    pub fn new(stream_count: usize) -> Self {
+        let mut streams = ActiveStreams::new();
+        for stream_id in 0..stream_count {
+            streams.insert(stream_id as u64, ());
+        }
+        Self {
+            streams,
+            scratch: Vec::with_capacity(stream_count),
+        }
+    }
+
+    pub fn allocating_snapshot(&self) -> Vec<u64> {
+        self.streams.keys().copied().collect()
+    }
+
+    pub fn reused_snapshot(&mut self) -> &[u64] {
+        self.streams.copy_stream_ids_into(&mut self.scratch);
+        &self.scratch
+    }
+}
+
 pub struct RequestEnvelopeCase {
     state: DispatchReadyState,
     upstream_pool: Arc<RwLock<UpstreamPool>>,

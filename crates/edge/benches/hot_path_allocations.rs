@@ -4,8 +4,9 @@ use std::{
 };
 
 use impulse_edge::bench_support::{
-    BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase, canonical_accept_encoding,
-    connection_registry_round_trip, path_is_ambiguous, response_cache_key_bytes,
+    BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase, StreamIdSnapshotCase,
+    canonical_accept_encoding, connection_registry_round_trip, path_is_ambiguous,
+    response_cache_key_bytes,
 };
 
 struct CountingAllocator;
@@ -73,6 +74,18 @@ fn main() {
     report("ConnectionRegistry/unchanged_round_trip", || {
         std::hint::black_box(registry());
     });
+    for stream_count in [1, 10, 100] {
+        let mut case = StreamIdSnapshotCase::new(stream_count);
+        report(
+            &format!("stream_id_snapshot/allocate/{stream_count}"),
+            || {
+                std::hint::black_box(case.allocating_snapshot());
+            },
+        );
+        report(&format!("stream_id_snapshot/reuse/{stream_count}"), || {
+            std::hint::black_box(case.reused_snapshot());
+        });
+    }
     #[cfg(feature = "response-compression")]
     {
         let compression = impulse_edge::bench_support::ResponseCompressionCase::new();
