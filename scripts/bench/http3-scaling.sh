@@ -98,7 +98,7 @@ done
 
 ready=0
 for _ in $(seq 1 300); do
-  ready=$( (rg -l '^idle-ready$' "$temporary_dir"/idle-*.err 2>/dev/null || true) | wc -l )
+  ready=$( (grep -l '^idle-ready$' "$temporary_dir"/idle-*.err 2>/dev/null || true) | wc -l )
   [[ "$ready" == "$idle_connections" ]] && break
   sleep 0.1
 done
