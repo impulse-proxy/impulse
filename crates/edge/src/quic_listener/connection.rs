@@ -78,7 +78,8 @@ impl impulse_http3_ingress::ConnectionAdmissionAdapter for Http3Service {
     }
 }
 fn is_benign_quic_close(err: &quiche::ConnectionError) -> bool {
-    !err.is_app && err.error_code == 0 && err.reason.is_empty()
+    (!err.is_app && err.error_code == 0 && err.reason.is_empty())
+        || (err.is_app && err.error_code == quiche::h3::WireErrorCode::NoError as u64)
 }
 
 fn log_quic_connection_error(
@@ -137,6 +138,42 @@ pub(super) fn maybe_log_quic_connection_error(
 
     *last_logged = Some(snapshot);
     log_quic_connection_error(source, peer, trace_id, err);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_benign_quic_close;
+
+    fn connection_error(is_app: bool, error_code: u64, reason: &str) -> quiche::ConnectionError {
+        quiche::ConnectionError {
+            is_app,
+            error_code,
+            reason: reason.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn recognizes_http3_no_error_application_close_as_benign() {
+        assert!(is_benign_quic_close(&connection_error(
+            true,
+            quiche::h3::WireErrorCode::NoError as u64,
+            "Connection closed by client",
+        )));
+    }
+
+    #[test]
+    fn other_application_close_codes_remain_errors() {
+        assert!(!is_benign_quic_close(&connection_error(
+            true,
+            quiche::h3::WireErrorCode::GeneralProtocolError as u64,
+            "protocol error",
+        )));
+    }
+
+    #[test]
+    fn recognizes_empty_transport_close_as_benign() {
+        assert!(is_benign_quic_close(&connection_error(false, 0, "")));
+    }
 }
 
 impl Http3Service {
