@@ -263,6 +263,39 @@ fn quic_request_path_h1_round_trip_returns_backend_response() {
 
 #[test]
 #[serial]
+fn quic_request_path_exposes_configured_route_decision_header() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let backend_addr = harness.start_h1_static_backend(b"route header ok");
+    let upstreams = single_route_upstreams(
+        "/routing",
+        "h1-routing",
+        format!("http://{backend_addr}"),
+        None,
+    );
+    let mut config = harness.make_config(upstreams);
+    config.observability.routing.enabled = true;
+    config.observability.routing.expose_header = true;
+    config.observability.routing.header_name = "x-proxy-route".to_string();
+    harness.start_listener(config).expect("listener");
+
+    let response = harness
+        .run_request(H3RequestSpec::get("localhost", "/routing"))
+        .expect("h3 request");
+    response.assert_status(200);
+    assert_eq!(
+        response.header("x-proxy-route"),
+        Some(
+            "upstream=api;path_len=8;host_specific=false;reason=default-path-longer;lb=round-robin"
+        )
+    );
+}
+
+#[test]
+#[serial]
 fn quic_request_path_h2_round_trip_returns_backend_response() {
     if !local_listener_bind_available() {
         return;

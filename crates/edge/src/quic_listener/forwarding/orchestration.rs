@@ -746,7 +746,7 @@ impl Http3Service {
         shared_ctx: &ForwardingSharedCtx<'_>,
         exec_ctx: &ForwardingExecutionCtx<'_>,
         progress_config: &StreamProgressConfig,
-        request_config: &H3RequestHandlingConfig,
+        request_config: &H3RequestHandlingConfig<'_>,
     ) -> Result<(), quiche::h3::Error> {
         let metrics = shared_ctx.metrics.as_ref();
         let resilience = shared_ctx.resilience;
@@ -756,9 +756,8 @@ impl Http3Service {
             request_finalization.routing_transparency_include_reason;
         let routing_transparency_expose_header =
             request_finalization.routing_transparency_expose_header;
-        let routing_transparency_header_name = request_finalization
-            .routing_transparency_header_name
-            .clone();
+        let routing_transparency_header_name =
+            request_finalization.routing_transparency_header_name;
         let access_log = request_finalization.access_log;
         let backend_total_request_timeout = request_finalization.backend_total_request_timeout;
         let tracing_enabled = request_config.tracing_enabled;
@@ -910,8 +909,7 @@ impl Http3Service {
                             routing_transparency_enabled,
                             routing_transparency_include_reason,
                             routing_transparency_expose_header,
-                            routing_transparency_header_name: routing_transparency_header_name
-                                .clone(),
+                            routing_transparency_header_name,
                             access_log,
                             backend_total_request_timeout,
                         },

@@ -70,8 +70,8 @@ pub(in crate::quic_listener) struct StreamProgressConfig {
     pub(in crate::quic_listener) listen_port: u16,
 }
 
-pub(in crate::quic_listener) struct H3RequestHandlingConfig {
-    request_finalization: RequestFinalizationConfig,
+pub(in crate::quic_listener) struct H3RequestHandlingConfig<'a> {
+    request_finalization: RequestFinalizationConfig<'a>,
     pub(in crate::quic_listener) max_request_body_bytes: usize,
     pub(in crate::quic_listener) request_buffer_global_cap_bytes: usize,
     pub(in crate::quic_listener) tracing_enabled: bool,
@@ -80,9 +80,9 @@ pub(in crate::quic_listener) struct H3RequestHandlingConfig {
         Arc<crate::runtime::body_buffer_pool::BodyBufferPool>,
 }
 
-impl H3RequestHandlingConfig {
+impl<'a> H3RequestHandlingConfig<'a> {
     pub(in crate::quic_listener) fn new(
-        request_finalization: RequestFinalizationConfig,
+        request_finalization: RequestFinalizationConfig<'a>,
         max_request_body_bytes: usize,
         request_buffer_global_cap_bytes: usize,
         tracing_enabled: bool,

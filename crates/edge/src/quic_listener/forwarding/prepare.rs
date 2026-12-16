@@ -214,11 +214,11 @@ pub(super) struct RequestRoutingInput<'a> {
 }
 
 /// Request-scoped configuration applied when finalizing the request envelope.
-pub(in crate::quic_listener) struct RequestFinalizationConfig {
+pub(in crate::quic_listener) struct RequestFinalizationConfig<'a> {
     pub(in crate::quic_listener) routing_transparency_enabled: bool,
     pub(in crate::quic_listener) routing_transparency_include_reason: bool,
     pub(in crate::quic_listener) routing_transparency_expose_header: bool,
-    pub(in crate::quic_listener) routing_transparency_header_name: String,
+    pub(in crate::quic_listener) routing_transparency_header_name: &'a str,
     pub(in crate::quic_listener) access_log: impulse_config::config::AccessLog,
     pub(in crate::quic_listener) backend_total_request_timeout: Duration,
 }
@@ -955,7 +955,7 @@ impl Http3Service {
         request_start: Instant,
         shared_ctx: &ForwardingSharedCtx<'_>,
         pre_auth: PreAdmissionNextState,
-        finalization: RequestFinalizationConfig,
+        finalization: RequestFinalizationConfig<'_>,
     ) -> Result<Option<StartedRequestEnvelope>, quiche::h3::Error> {
         let metrics = shared_ctx.metrics.as_ref();
         let RequestFinalizationConfig {
@@ -987,7 +987,7 @@ impl Http3Service {
                         routing_transparency_enabled,
                         routing_transparency_include_reason,
                         routing_transparency_expose_header,
-                        routing_transparency_header_name.clone(),
+                        routing_transparency_header_name.to_owned(),
                         access_log,
                     ),
                     should_materialize_forward: true,
@@ -1090,7 +1090,7 @@ impl Http3Service {
                         routing_transparency_enabled,
                         routing_transparency_include_reason,
                         routing_transparency_expose_header,
-                        routing_transparency_header_name,
+                        routing_transparency_header_name.to_owned(),
                         access_log,
                         start,
                         auth_disposition,
@@ -1100,7 +1100,7 @@ impl Http3Service {
                         routing_transparency_enabled,
                         routing_transparency_include_reason,
                         routing_transparency_expose_header,
-                        routing_transparency_header_name,
+                        routing_transparency_header_name.to_owned(),
                         access_log,
                     )
                 };

@@ -478,7 +478,7 @@ impl Http3Service {
                     .observability
                     .routing
                     .header_name
-                    .clone(),
+                    .as_str(),
                 access_log,
                 backend_total_request_timeout: self.backend_total_request_timeout,
             },
