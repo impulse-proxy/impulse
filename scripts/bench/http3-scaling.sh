@@ -38,7 +38,7 @@ trap cleanup EXIT INT TERM
 [[ -x "$client_bin" ]] || {
   cargo build --release --manifest-path "$repo_root/Cargo.toml" -p impulse-h3-client
 }
-ulimit -n "${NOFILE_LIMIT:-4096}"
+ulimit -n "${NOFILE_LIMIT:-$((idle_connections + active_connections + 4096))}"
 read -r proxy_port backend_port < <(python3 - <<'PY'
 import socket
 sockets = []
@@ -75,6 +75,8 @@ upstream:
         weight: 100
 performance:
   quic_max_idle_timeout_ms: 60000
+  max_active_connections: $((idle_connections + active_connections + 1024))
+  connection_rate_limit_enabled: false
 log:
   level: warn
 EOF
@@ -89,16 +91,14 @@ sleep 0.2
 kill -0 "$proxy_pid" 2>/dev/null || { cat "$temporary_dir/proxy.log" >&2; exit 1; }
 
 echo "opening idle HTTP/3 connections: $idle_connections"
-for index in $(seq 1 "$idle_connections"); do
-  "$client_bin" --connect "127.0.0.1:$proxy_port" --host localhost --insecure \
-    --requests 0 --idle-for-ms "$idle_duration_ms" --quiet \
-    >"$temporary_dir/idle-$index.out" 2>"$temporary_dir/idle-$index.err" &
-  idle_pids+=("$!")
-done
+"$client_bin" --connect "127.0.0.1:$proxy_port" --host localhost --insecure \
+  --requests 0 --idle-for-ms "$idle_duration_ms" --idle-connections "$idle_connections" --quiet \
+  >"$temporary_dir/idle.out" 2>"$temporary_dir/idle.err" &
+idle_pids+=("$!")
 
 ready=0
 for _ in $(seq 1 300); do
-  ready=$( (grep -l '^idle-ready$' "$temporary_dir"/idle-*.err 2>/dev/null || true) | wc -l )
+  ready=$(grep -c '^idle-ready$' "$temporary_dir/idle.err" 2>/dev/null || true)
   [[ "$ready" == "$idle_connections" ]] && break
   sleep 0.1
 done

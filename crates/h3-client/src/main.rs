@@ -50,6 +50,10 @@ struct Cli {
     #[arg(long)]
     idle_for_ms: Option<u64>,
 
+    /// Number of idle connections to hold in this process. Requires --requests 0.
+    #[arg(long, default_value_t = 1)]
+    idle_connections: usize,
+
     /// Maximum number of in-flight HTTP/3 request streams on a single QUIC connection.
     #[arg(long, default_value_t = 1)]
     parallel_streams: usize,
@@ -81,6 +85,13 @@ struct InflightRequest {
     first_start: Instant,
     attempt_start: Instant,
     body: Vec<u8>,
+}
+
+struct IdleConnection {
+    socket: mio::net::UdpSocket,
+    local_addr: SocketAddr,
+    conn: quiche::Connection,
+    _h3: Option<quiche::h3::Connection>,
 }
 
 fn emit_request_result(ok: bool, latency_ns: u128, report_latency: bool) {
@@ -127,6 +138,152 @@ fn open_connection(
         peer_addr,
         config,
     )?)
+}
+
+fn client_config(cli: &Cli) -> Result<quiche::Config, quiche::Error> {
+    let mut config = quiche::Config::new(quiche::PROTOCOL_VERSION)?;
+    config.set_application_protos(quiche::h3::APPLICATION_PROTOCOL)?;
+    config.set_max_idle_timeout(
+        cli.idle_for_ms
+            .map(|duration| duration.saturating_add(60_000))
+            .unwrap_or(QUIC_IDLE_TIMEOUT_MS),
+    );
+    config.set_max_recv_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
+    config.set_max_send_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
+    config.set_initial_max_data(QUIC_INITIAL_MAX_DATA);
+    config.set_initial_max_stream_data_bidi_local(QUIC_INITIAL_STREAM_DATA);
+    config.set_initial_max_stream_data_bidi_remote(QUIC_INITIAL_STREAM_DATA);
+    config.set_initial_max_stream_data_uni(QUIC_INITIAL_STREAM_DATA);
+    config.set_initial_max_streams_bidi(QUIC_INITIAL_MAX_STREAMS_BIDI);
+    config.set_initial_max_streams_uni(QUIC_INITIAL_MAX_STREAMS_UNI);
+    config.enable_early_data();
+    config.verify_peer(!cli.insecure);
+    Ok(config)
+}
+
+fn flush_idle_egress(
+    conn: &mut quiche::Connection,
+    socket: &mio::net::UdpSocket,
+    out: &mut [u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    loop {
+        match conn.send(out) {
+            Ok((written, send_info)) => match socket.send_to(&out[..written], send_info.to) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(error.into()),
+            },
+            Err(quiche::Error::Done) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn run_idle_connections(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let peer_addr: SocketAddr = cli.connect.parse()?;
+    let idle_for = Duration::from_millis(cli.idle_for_ms.expect("idle mode requires a duration"));
+    let mut config = client_config(cli)?;
+    let mut poll = mio::Poll::new()?;
+    let mut events = mio::Events::with_capacity(1024);
+    let mut connections = Vec::with_capacity(cli.idle_connections);
+    let mut out = [0u8; MAX_DATAGRAM_SIZE_BYTES];
+
+    for index in 0..cli.idle_connections {
+        let standard_socket = UdpSocket::bind("0.0.0.0:0")?;
+        standard_socket.set_nonblocking(true)?;
+        let local_addr = standard_socket.local_addr()?;
+        let mut socket = mio::net::UdpSocket::from_std(standard_socket);
+        poll.registry()
+            .register(&mut socket, mio::Token(index), mio::Interest::READABLE)?;
+        let mut conn = open_connection(&mut config, &cli.host, local_addr, peer_addr)?;
+        flush_idle_egress(&mut conn, &socket, &mut out)?;
+        connections.push(IdleConnection {
+            socket,
+            local_addr,
+            conn,
+            _h3: None,
+        });
+        if index % 128 == 127 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let mut ready = 0usize;
+    let mut buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
+    let mut next_timeout_check = Instant::now();
+    let mut idle_deadline = None;
+    while ready < cli.idle_connections
+        || idle_deadline.is_some_and(|deadline| Instant::now() < deadline)
+    {
+        let timeout = idle_deadline
+            .map(|deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50))
+            })
+            .unwrap_or(Duration::from_millis(50));
+        poll.poll(&mut events, Some(timeout))?;
+
+        for event in &events {
+            let Some(state) = connections.get_mut(event.token().0) else {
+                continue;
+            };
+            loop {
+                match state.socket.recv_from(&mut buf) {
+                    Ok((len, from)) => {
+                        let recv_info = quiche::RecvInfo {
+                            from,
+                            to: state.local_addr,
+                        };
+                        if let Err(error) = state.conn.recv(&mut buf[..len], recv_info)
+                            && error != quiche::Error::Done
+                        {
+                            return Err(format!("idle connection receive failed: {error}").into());
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            flush_idle_egress(&mut state.conn, &state.socket, &mut out)?;
+            if state._h3.is_none() && (state.conn.is_established() || state.conn.is_in_early_data())
+            {
+                state._h3 = Some(quiche::h3::Connection::with_transport(
+                    &mut state.conn,
+                    &quiche::h3::Config::new()?,
+                )?);
+                ready += 1;
+                eprintln!("idle-ready");
+            }
+        }
+
+        if Instant::now() >= next_timeout_check {
+            for state in &mut connections {
+                if state.conn.is_timed_out() {
+                    state.conn.on_timeout();
+                    flush_idle_egress(&mut state.conn, &state.socket, &mut out)?;
+                }
+            }
+            next_timeout_check = Instant::now() + Duration::from_millis(50);
+        }
+
+        if ready == cli.idle_connections && idle_deadline.is_none() {
+            idle_deadline = Some(Instant::now() + idle_for);
+        }
+
+        if connections.iter().any(|state| state.conn.is_closed()) {
+            return Err("an HTTP/3 connection closed during the idle interval".into());
+        }
+    }
+
+    if ready != cli.idle_connections {
+        return Err(format!(
+            "only {ready} of {} idle HTTP/3 connections became ready",
+            cli.idle_connections
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn flush_egress(
@@ -512,6 +669,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if cli.method.trim().is_empty() {
         return Err("--method must not be empty".into());
+    }
+
+    if cli.idle_connections == 0 {
+        return Err("--idle-connections must be >= 1".into());
+    }
+
+    if cli.idle_connections > 1 {
+        if cli.requests != 0 || cli.idle_for_ms.is_none() {
+            return Err("--idle-connections > 1 requires --requests 0 and --idle-for-ms".into());
+        }
+        return run_idle_connections(&cli);
     }
 
     run_client(&cli)

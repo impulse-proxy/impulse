@@ -10,5 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+mio = { version = "1.2.3", features = ["net", "os-poll"] }
 quiche.workspace = true
 rand.workspace = true

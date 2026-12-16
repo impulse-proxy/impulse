@@ -1592,6 +1592,7 @@ name = "impulse-h3-client"
 version = "0.8.0"
 dependencies = [
  "clap",
+ "mio",
  "quiche",
  "rand",
 ]
