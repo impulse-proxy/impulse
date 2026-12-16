@@ -873,14 +873,15 @@ mod tests {
         let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
         let backend = BackendId::new(0);
 
-        for _ in 0..3 {
+        let local_pool_errors = [
+            PoolError::BackendOverloaded("api".to_string()),
+            PoolError::UnknownBackend("missing".to_string()),
+            PoolError::CircuitOpen("api".to_string()),
+            PoolError::InflightLimiterClosed,
+        ];
+        for error in local_pool_errors {
             let permit = breakers.allow_request(backend).expect("breaker is closed");
-            record_upstream_exchange_result::<()>(
-                permit,
-                &Err(ProxyError::Pool(PoolError::BackendOverloaded(
-                    "api".to_string(),
-                ))),
-            );
+            record_upstream_exchange_result::<()>(permit, &Err(ProxyError::Pool(error)));
         }
 
         assert!(breakers.allow_request(backend).is_some());
