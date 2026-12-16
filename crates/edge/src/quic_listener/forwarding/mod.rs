@@ -67,7 +67,7 @@ pub(in crate::quic_listener) struct StreamProgressConfig {
     pub(in crate::quic_listener) max_response_body_bytes: usize,
     pub(in crate::quic_listener) unknown_length_response_prebuffer_bytes: usize,
     pub(in crate::quic_listener) client_body_idle_timeout: Duration,
-    pub(in crate::quic_listener) listen_port: u16,
+    pub(in crate::quic_listener) alt_svc_value: bytes::Bytes,
 }
 
 pub(in crate::quic_listener) struct H3RequestHandlingConfig<'a> {

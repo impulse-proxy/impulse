@@ -9,7 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use http::{HeaderMap, HeaderValue, Method, Uri, header};
+use bytes::Bytes;
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri, header};
 use impulse_config::{
     backend_endpoint::BackendEndpoint,
     config::{AccessLog, ForwardedHeaderPolicy, Resilience, UpstreamHostPolicy},
@@ -116,6 +117,50 @@ impl ActiveStreamPollCase {
 pub struct StreamIdSnapshotCase {
     streams: ActiveStreams<()>,
     scratch: Vec<u64>,
+}
+
+pub struct ResponseHeadersCase {
+    headers: HeaderMap,
+    alt_svc_value: Bytes,
+}
+
+impl ResponseHeadersCase {
+    pub fn new(header_count: usize, listen_port: u16) -> Self {
+        let mut headers = HeaderMap::with_capacity(header_count);
+        for index in 0..header_count {
+            let name = HeaderName::from_bytes(format!("x-bench-{index:02}").as_bytes())
+                .expect("benchmark header name");
+            let value = HeaderValue::from_str(&format!("value-{index:02}"))
+                .expect("benchmark header value");
+            headers.insert(name, value);
+        }
+
+        Self {
+            headers,
+            alt_svc_value: crate::runtime::connection::response::precompute_alt_svc_value(
+                listen_port,
+            ),
+        }
+    }
+
+    pub fn allocating_headers(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut headers: Vec<(Vec<u8>, Vec<u8>)> = self
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str().as_bytes().to_vec(), value.as_bytes().to_vec()))
+            .collect();
+        headers.push((b"alt-svc".to_vec(), self.alt_svc_value.to_vec()));
+        headers
+    }
+
+    pub fn precomputed_alt_svc_headers(&self) -> (Vec<(Vec<u8>, Vec<u8>)>, Bytes) {
+        let headers = self
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str().as_bytes().to_vec(), value.as_bytes().to_vec()))
+            .collect();
+        (headers, self.alt_svc_value.clone())
+    }
 }
 
 impl StreamIdSnapshotCase {

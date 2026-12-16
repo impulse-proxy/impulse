@@ -457,7 +457,7 @@ impl Http3Service {
             max_response_body_bytes: self.max_response_body_bytes,
             unknown_length_response_prebuffer_bytes: self.unknown_length_response_prebuffer_bytes,
             client_body_idle_timeout: self.client_body_idle_timeout,
-            listen_port: self.config.listen.listen.port,
+            alt_svc_value: self.alt_svc_value.clone(),
         };
         let access_log = self
             .runtime_state
@@ -596,7 +596,7 @@ impl Http3Service {
             max_response_body_bytes: self.max_response_body_bytes,
             unknown_length_response_prebuffer_bytes: self.unknown_length_response_prebuffer_bytes,
             client_body_idle_timeout: self.client_body_idle_timeout,
-            listen_port: self.config.listen.listen.port,
+            alt_svc_value: self.alt_svc_value.clone(),
         };
 
         let socket = &self.socket;
