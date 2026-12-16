@@ -888,6 +888,26 @@ mod tests {
     }
 
     #[test]
+    fn local_pool_rejection_releases_half_open_probe() {
+        let breakers = CircuitBreakers::new(true, 1, Duration::ZERO, 1, 1);
+        let backend = BackendId::new(0);
+        breakers
+            .allow_request(backend)
+            .expect("initial request")
+            .record_failure();
+
+        let permit = breakers.allow_request(backend).expect("half-open probe");
+        record_upstream_exchange_result::<()>(
+            permit,
+            &Err(ProxyError::Pool(PoolError::BackendOverloaded(
+                "api".to_string(),
+            ))),
+        );
+
+        assert!(breakers.allow_request(backend).is_some());
+    }
+
+    #[test]
     fn backend_exchange_failures_still_open_backend_circuit_breaker() {
         let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
         let backend = BackendId::new(0);
