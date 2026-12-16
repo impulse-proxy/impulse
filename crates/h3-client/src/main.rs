@@ -203,7 +203,7 @@ fn idle_local_addr(index: usize, peer_addr: SocketAddr) -> Result<SocketAddr, &'
 
 fn run_idle_connections(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let peer_addr: SocketAddr = cli.connect.parse()?;
-    let idle_for = Duration::from_millis(cli.idle_for_ms.expect("idle mode requires a duration"));
+    let idle_for = Duration::from_millis(cli.idle_for_ms.ok_or("idle mode requires a duration")?);
     let mut config = client_config(cli)?;
     let mut poll = mio::Poll::new()?;
     let mut events = mio::Events::with_capacity(1024);
