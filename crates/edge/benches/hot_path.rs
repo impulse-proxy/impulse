@@ -1,7 +1,8 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use impulse_edge::bench_support::{
-    BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase, canonical_accept_encoding,
-    connection_registry_round_trip, path_is_ambiguous, response_cache_key_bytes,
+    ActiveStreamPollCase, BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase,
+    canonical_accept_encoding, connection_registry_round_trip, path_is_ambiguous,
+    response_cache_key_bytes,
 };
 
 fn request_validation(criterion: &mut Criterion) {
@@ -48,6 +49,23 @@ fn connection_registry(criterion: &mut Criterion) {
             bencher.iter(|| black_box(round_trip()));
         },
     );
+}
+
+fn active_stream_poll(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("hot_path/poll_timeout_active_streams");
+    for connection_count in [1, 10, 1_000, 10_000, 50_000] {
+        for active_stream_count in [0, 4] {
+            let case = ActiveStreamPollCase::new(connection_count, active_stream_count);
+            let scenario = format!("connections={connection_count}/active={active_stream_count}");
+            group.bench_function(BenchmarkId::new("scan", &scenario), |bencher| {
+                bencher.iter(|| black_box(case.has_active_streams_by_scan()));
+            });
+            group.bench_function(BenchmarkId::new("count", &scenario), |bencher| {
+                bencher.iter(|| black_box(case.has_active_streams_by_count()));
+            });
+        }
+    }
+    group.finish();
 }
 
 #[cfg(feature = "response-compression")]
@@ -107,6 +125,7 @@ criterion_group!(
     hot_path_benches,
     request_validation,
     connection_registry,
+    active_stream_poll,
     response_processing,
     response_cache_key,
     request_envelope,

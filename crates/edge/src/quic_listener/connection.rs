@@ -214,7 +214,7 @@ impl Http3Service {
             quic: quic_connection,
             h3: None,
             h3_config: self.h3_config.clone(),
-            streams: HashMap::new(),
+            streams: self.connection_registry.new_streams(),
             requests_seen: 0,
             peer_address: peer,
             last_activity: Instant::now(),

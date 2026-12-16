@@ -1,7 +1,10 @@
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use log::debug;
@@ -15,6 +18,7 @@ pub(crate) struct ConnectionRegistry {
     cid_routes: HashMap<Arc<[u8]>, Arc<[u8]>>,
     peer_routes: HashMap<SocketAddr, Arc<[u8]>>,
     cid_radix: CidRadix,
+    active_stream_count: Arc<AtomicUsize>,
 }
 
 impl ConnectionRegistry {
@@ -24,6 +28,7 @@ impl ConnectionRegistry {
             cid_routes: HashMap::new(),
             peer_routes: HashMap::new(),
             cid_radix: CidRadix::new(),
+            active_stream_count: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -35,10 +40,12 @@ impl ConnectionRegistry {
         self.connections.is_empty()
     }
 
+    pub(crate) fn new_streams<S>(&self) -> impulse_http3_ingress::ActiveStreams<S> {
+        impulse_http3_ingress::ActiveStreams::with_counter(Arc::clone(&self.active_stream_count))
+    }
+
     pub(crate) fn has_active_streams(&self) -> bool {
-        self.connections
-            .values()
-            .any(|connection| !connection.streams.is_empty())
+        self.active_stream_count.load(Ordering::Relaxed) != 0
     }
 
     pub(crate) fn take_existing_connection(
@@ -128,6 +135,9 @@ impl ConnectionRegistry {
     }
 
     pub(crate) fn register_connection(&mut self, mut connection: QuicConnection) -> Arc<[u8]> {
+        connection
+            .streams
+            .set_counter(Arc::clone(&self.active_stream_count));
         let primary = self.sync_connection_routes(&mut connection);
         self.set_peer_route(connection.peer_address, Arc::clone(&primary));
         self.connections.insert(Arc::clone(&primary), connection);
@@ -336,7 +346,7 @@ fn routing_ids_unchanged(connection: &QuicConnection) -> bool {
 
 #[cfg(feature = "bench-support")]
 pub fn benchmark_round_trip() -> impl FnMut() -> usize {
-    use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Instant};
+    use std::{net::SocketAddr, sync::Arc, time::Instant};
 
     let local: SocketAddr = "127.0.0.1:443".parse().expect("local address");
     let peer: SocketAddr = "127.0.0.1:50000".parse().expect("peer address");
@@ -359,7 +369,7 @@ pub fn benchmark_round_trip() -> impl FnMut() -> usize {
         quic,
         h3: None,
         h3_config: Arc::new(quiche::h3::Config::new().expect("HTTP/3 config")),
-        streams: HashMap::new(),
+        streams: impulse_http3_ingress::ActiveStreams::new(),
         requests_seen: 0,
         peer_address: peer,
         last_activity: Instant::now(),
@@ -402,15 +412,31 @@ fn add_early_data_dcid_route(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::{HashMap, HashSet},
-        net::SocketAddr,
-        sync::Arc,
-        time::Instant,
-    };
+    use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Instant};
 
     use super::{ConnectionRegistry, add_early_data_dcid_route, uses_peer_route_fallback};
     use crate::runtime::connection::quic::QuicConnection;
+
+    #[test]
+    fn active_stream_count_tracks_all_registry_stream_maps() {
+        let registry = ConnectionRegistry::new();
+        let mut first = registry.new_streams::<()>();
+        let mut second = registry.new_streams::<()>();
+
+        assert!(!registry.has_active_streams());
+        first.insert(1, ());
+        second.insert(2, ());
+        assert!(registry.has_active_streams());
+
+        first.remove(&1);
+        assert!(registry.has_active_streams());
+        second.clear();
+        assert!(!registry.has_active_streams());
+
+        first.insert(3, ());
+        drop(first);
+        assert!(!registry.has_active_streams());
+    }
 
     fn test_connection(active_connection_id_limit: u64) -> (QuicConnection, SocketAddr, Arc<[u8]>) {
         let local: SocketAddr = "127.0.0.1:443".parse().expect("local address");
@@ -435,7 +461,7 @@ mod tests {
             quic,
             h3: None,
             h3_config: Arc::new(quiche::h3::Config::new().expect("HTTP/3 config")),
-            streams: HashMap::new(),
+            streams: impulse_http3_ingress::ActiveStreams::new(),
             requests_seen: 0,
             peer_address: peer,
             last_activity: Instant::now(),
