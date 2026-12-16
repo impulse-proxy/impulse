@@ -111,6 +111,10 @@ fn effective_read_timeout(timeout: Option<Duration>) -> Duration {
         .max(Duration::from_millis(1))
 }
 
+fn quic_timeout_due(timeout: Option<Duration>) -> bool {
+    timeout.is_some_and(|timeout| timeout.is_zero())
+}
+
 fn parse_header_arg(header: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
     let (name, value) = header
         .split_once('=')
@@ -277,7 +281,7 @@ fn run_idle_connections(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
 
         if Instant::now() >= next_timeout_check {
             for state in &mut connections {
-                if state.conn.is_timed_out() {
+                if quic_timeout_due(state.conn.timeout()) {
                     state.conn.on_timeout();
                     flush_idle_egress(&mut state.conn, &state.socket, &mut out)?;
                 }
@@ -709,7 +713,7 @@ mod tests {
 
     use super::{
         IDLE_CONNECTIONS_PER_LOOPBACK_IP, effective_read_timeout, idle_local_addr,
-        should_retry_request,
+        quic_timeout_due, should_retry_request,
     };
 
     #[test]
@@ -734,6 +738,13 @@ mod tests {
             effective_read_timeout(None),
             Duration::from_millis(super::UDP_READ_TIMEOUT_MS)
         );
+    }
+
+    #[test]
+    fn quic_timeout_is_due_only_after_its_timer_expires() {
+        assert!(quic_timeout_due(Some(Duration::ZERO)));
+        assert!(!quic_timeout_due(Some(Duration::from_millis(1))));
+        assert!(!quic_timeout_due(None));
     }
 
     #[test]
