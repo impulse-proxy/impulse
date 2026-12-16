@@ -54,7 +54,7 @@ fn connection_registry(criterion: &mut Criterion) {
 fn active_stream_poll(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("hot_path/poll_timeout_active_streams");
     for connection_count in [1, 10, 1_000, 10_000, 50_000] {
-        for active_stream_count in [0, 4] {
+        for active_stream_count in [0, 1] {
             let case = ActiveStreamPollCase::new(connection_count, active_stream_count);
             let scenario = format!("connections={connection_count}/active={active_stream_count}");
             group.bench_function(BenchmarkId::new("scan", &scenario), |bencher| {
@@ -69,15 +69,22 @@ fn active_stream_poll(criterion: &mut Criterion) {
 }
 
 fn stream_id_snapshot(criterion: &mut Criterion) {
-    let mut group = criterion.benchmark_group("hot_path/stream_progress/stream_id_snapshot");
+    let mut group =
+        criterion.benchmark_group("hot_path/stream_progress/advance_streams_non_blocking");
     for stream_count in [1, 10, 100] {
         let mut case = StreamIdSnapshotCase::new(stream_count);
-        group.bench_function(BenchmarkId::new("allocate", stream_count), |bencher| {
-            bencher.iter(|| black_box(case.allocating_snapshot()));
-        });
-        group.bench_function(BenchmarkId::new("reuse", stream_count), |bencher| {
-            bencher.iter(|| black_box(case.reused_snapshot().len()));
-        });
+        group.bench_function(
+            BenchmarkId::new("allocate_no_io_pass", stream_count),
+            |bencher| {
+                bencher.iter(|| black_box(case.allocating_progress_pass()));
+            },
+        );
+        group.bench_function(
+            BenchmarkId::new("reuse_no_io_pass", stream_count),
+            |bencher| {
+                bencher.iter(|| black_box(case.reused_progress_pass()));
+            },
+        );
     }
     group.finish();
 }

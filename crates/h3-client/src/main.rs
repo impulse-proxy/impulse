@@ -45,6 +45,11 @@ struct Cli {
     #[arg(long, default_value_t = 1)]
     requests: usize,
 
+    /// Keep an established HTTP/3 connection idle for this many milliseconds.
+    /// Use with `--requests 0` to create an idle connection for load tests.
+    #[arg(long)]
+    idle_for_ms: Option<u64>,
+
     /// Maximum number of in-flight HTTP/3 request streams on a single QUIC connection.
     #[arg(long, default_value_t = 1)]
     parallel_streams: usize,
@@ -173,7 +178,11 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut config = quiche::Config::new(quiche::PROTOCOL_VERSION)?;
     config.set_application_protos(quiche::h3::APPLICATION_PROTOCOL)?;
-    config.set_max_idle_timeout(QUIC_IDLE_TIMEOUT_MS);
+    config.set_max_idle_timeout(
+        cli.idle_for_ms
+            .map(|duration| duration.saturating_add(QUIC_IDLE_TIMEOUT_MS))
+            .unwrap_or(QUIC_IDLE_TIMEOUT_MS),
+    );
     config.set_max_recv_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
     config.set_max_send_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
     config.set_initial_max_data(QUIC_INITIAL_MAX_DATA);
@@ -209,7 +218,13 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     // Kick off handshake packet(s).
     let _ = flush_egress(&mut conn, &socket, &mut out);
 
-    while completed < cli.requests {
+    let mut idle_deadline = None;
+    let mut idle_ready_reported = false;
+    while completed < cli.requests
+        || cli
+            .idle_for_ms
+            .is_some_and(|_| idle_deadline.is_none_or(|deadline| Instant::now() < deadline))
+    {
         let mut reconnect_requested = false;
 
         if let Some(h3) = h3_conn.as_mut() {
@@ -305,6 +320,13 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             h3_conn = Some(quiche::h3::Connection::with_transport(
                 &mut conn, &h3_config,
             )?);
+            if let Some(idle_for_ms) = cli.idle_for_ms {
+                idle_deadline = Some(Instant::now() + Duration::from_millis(idle_for_ms));
+                if !idle_ready_reported {
+                    eprintln!("idle-ready");
+                    idle_ready_reported = true;
+                }
+            }
         }
 
         if let Some(h3) = h3_conn.as_mut() {
@@ -411,6 +433,9 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         if conn.is_closed() {
+            if cli.requests == 0 {
+                return Err("connection closed before idle interval completed".into());
+            }
             reconnect_requested = true;
         }
 
@@ -469,8 +494,12 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
-    if cli.requests == 0 {
+    if cli.requests == 0 && cli.idle_for_ms.is_none() {
         return Err("--requests must be >= 1".into());
+    }
+
+    if cli.idle_for_ms == Some(0) {
+        return Err("--idle-for-ms must be >= 1".into());
     }
 
     if cli.parallel_streams == 0 {

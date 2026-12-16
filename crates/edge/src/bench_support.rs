@@ -183,6 +183,25 @@ impl StreamIdSnapshotCase {
         self.streams.copy_stream_ids_into(&mut self.scratch);
         &self.scratch
     }
+
+    /// Measures the no-I/O stream traversal used by the progress pass: snapshot
+    /// IDs, then look each one up in the active stream map. Timeout, response,
+    /// and upstream branches require live QUIC/runtime state and are excluded.
+    pub fn allocating_progress_pass(&self) -> usize {
+        let stream_ids = self.streams.keys().copied().collect::<Vec<_>>();
+        stream_ids
+            .iter()
+            .filter(|stream_id| self.streams.get(*stream_id).is_some())
+            .count()
+    }
+
+    pub fn reused_progress_pass(&mut self) -> usize {
+        self.streams.copy_stream_ids_into(&mut self.scratch);
+        self.scratch
+            .iter()
+            .filter(|stream_id| self.streams.get(*stream_id).is_some())
+            .count()
+    }
 }
 
 pub struct RequestEnvelopeCase {
