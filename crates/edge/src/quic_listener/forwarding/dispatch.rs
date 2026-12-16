@@ -317,15 +317,18 @@ impl Http3Service {
             backend,
         )?;
 
-        let request = Self::into_upstream_exchange_request(request)?;
+        let request = match Self::into_upstream_exchange_request(request) {
+            Ok(request) => request,
+            Err(error) => {
+                // Request construction failed before the backend exchange began.
+                drop(breaker_permit);
+                return Err(error);
+            }
+        };
         let send_result = transport_pool
             .execute_http3_exchange(backend, request, body_wake)
             .await;
-        if send_result.is_ok() {
-            breaker_permit.record_success();
-        } else {
-            breaker_permit.record_failure();
-        }
+        record_upstream_exchange_result(breaker_permit, &send_result);
         send_result
     }
 
@@ -839,5 +842,63 @@ impl Http3Service {
             ));
         }
         Ok(result_rx)
+    }
+}
+
+fn record_upstream_exchange_result<T>(
+    breaker_permit: crate::resilience::circuit_breaker::CircuitBreakerPermit<'_>,
+    result: &Result<T, ProxyError>,
+) {
+    match result {
+        Ok(_) => breaker_permit.record_success(),
+        // Pool errors describe local admission/configuration state. They do not
+        // indicate that the backend exchange failed.
+        Err(ProxyError::Pool(_)) => drop(breaker_permit),
+        Err(_) => breaker_permit.record_failure(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use impulse_contracts::BackendId;
+    use impulse_errors::{PoolError, ProxyError};
+
+    use super::record_upstream_exchange_result;
+    use crate::resilience::circuit_breaker::CircuitBreakers;
+
+    #[test]
+    fn local_pool_rejections_do_not_open_backend_circuit_breaker() {
+        let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
+        let backend = BackendId::new(0);
+
+        for _ in 0..3 {
+            let permit = breakers.allow_request(backend).expect("breaker is closed");
+            record_upstream_exchange_result::<()>(
+                permit,
+                &Err(ProxyError::Pool(PoolError::BackendOverloaded(
+                    "api".to_string(),
+                ))),
+            );
+        }
+
+        assert!(breakers.allow_request(backend).is_some());
+    }
+
+    #[test]
+    fn backend_exchange_failures_still_open_backend_circuit_breaker() {
+        let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
+        let backend = BackendId::new(0);
+
+        for _ in 0..3 {
+            let permit = breakers.allow_request(backend).expect("breaker is closed");
+            record_upstream_exchange_result::<()>(
+                permit,
+                &Err(ProxyError::Transport("connection failed".to_string())),
+            );
+        }
+
+        assert!(breakers.allow_request(backend).is_none());
     }
 }
