@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-16
+
+### Fixed
+
+- HTTP/3 circuit-breaker accounting now counts only failures of the exchange with the backend (transport errors and timeouts). Local conditions no longer count: the per-backend in-flight rejection (`BackendOverloaded`), an unknown backend, an already open breaker, a closed in-flight limiter, request-construction failures, and protocol, bridge and TLS setup errors. A half-open probe that is rejected locally is released instead of staying claimed. Previously three local in-flight rejections opened the breaker for `open_ms` (30 s by default) and every HTTP/3 request to that backend was shed with `circuit_open` and then `brownout`. In a 400-connection test with the default limit of 64, 85% to 98% of requests failed; they now fail at 0.5% to 1.7%, which are the real in-flight rejections. HTTP/2 and HTTP/1.1 were not affected.
+- A QUIC application close with `H3_NO_ERROR` (what browsers and curl send when they finish) is treated as a normal close instead of being logged at `ERROR` once per connection.
+
+### Changed
+
+- The HTTP/3 request path does less work per packet. The routing header name is no longer cloned for every datagram, the worker keeps a counter of active streams instead of scanning every connection before each poll (a check that took about 90 µs with 50,000 idle connections now takes a constant 2 ns), the stream-progress pass reuses a per-connection buffer for its stream-id snapshot, and the `alt-svc` header value is built once per listener instead of once per response. Responses are unchanged.
+- The `h3_client` benchmarking tool holds many idle connections in one process (`--idle-for-ms` with `--idle-connections`), retransmits handshakes and reports how many connections became ready. It now depends on `mio`.
+
+### Added
+
+- Benchmarks and fixtures behind the `bench-support` feature for the stream-progress pass, the poll-timeout scan, response-header allocations and many idle connections, with recorded results under `crates/edge/benches/results/`. `scripts/bench/http3-scaling.sh` runs the idle-connection and multi-stream scenarios end to end (it needs only `grep`, and starts `scripts/bench/echo_backend.py`). None of this is compiled without the feature.
+
+### Compatibility
+
+- No configuration key, default or wire behavior changed.
+- Under HTTP/3 overload a request rejected by `per_backend_inflight_limit` still fails immediately and is counted in `impulse_overload_shed_by_reason_total{reason="backend_inflight"}`, but it no longer opens the breaker. Alerts that relied on `circuit_open` or `brownout` sheds to detect local HTTP/3 overload will stop firing; use `backend_inflight` for that.
+- Log alerts that matched the QUIC `Connection closed by client` error line will stop matching normal client closes.
+
 ## [0.8.0] - 2026-12-15
 
 ### Added
