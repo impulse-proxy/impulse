@@ -551,6 +551,269 @@ impl Http3Service {
     }
 }
 
+#[cfg(feature = "bench-support")]
+pub struct BenchmarkStreamProgressCase {
+    shared_ctx: ForwardingSharedCtx<'static>,
+    exec_ctx: ForwardingExecutionCtx<'static>,
+    quic: quiche::Connection,
+    h3: quiche::h3::Connection,
+    streams: impulse_http3_ingress::ActiveStreams<RequestEnvelope>,
+    stream_id_scratch: Vec<u64>,
+    progress_config: StreamProgressConfig,
+    certificate_directory: std::path::PathBuf,
+}
+
+#[cfg(feature = "bench-support")]
+impl BenchmarkStreamProgressCase {
+    pub fn new(stream_count: usize) -> Self {
+        use std::{
+            collections::HashMap,
+            net::SocketAddr,
+            sync::{OnceLock, atomic::AtomicUsize},
+        };
+
+        use impulse_config::{
+            config::{Backend, Config, Listen, RouteMatch, Upstream},
+            runtime::RuntimeConfig,
+        };
+
+        static NEXT_CERTIFICATE: AtomicUsize = AtomicUsize::new(0);
+        static RUNTIME: OnceLock<crate::runtime::shared_state::SharedRuntimeState> =
+            OnceLock::new();
+
+        let certificate_directory = std::env::temp_dir().join(format!(
+            "impulse-h3-bench-{}-{}",
+            std::process::id(),
+            NEXT_CERTIFICATE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&certificate_directory).expect("benchmark certificate directory");
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("benchmark certificate");
+        let certificate_path = certificate_directory.join("cert.pem");
+        let private_key_path = certificate_directory.join("key.pem");
+        std::fs::write(
+            &certificate_path,
+            certificate.serialize_pem().expect("certificate PEM"),
+        )
+        .expect("write benchmark certificate");
+        std::fs::write(&private_key_path, certificate.serialize_private_key_pem())
+            .expect("write benchmark private key");
+
+        let runtime = RUNTIME.get_or_init(|| {
+            let mut listen = Listen::default();
+            listen.tls.cert = certificate_path.to_string_lossy().into_owned();
+            listen.tls.key = private_key_path.to_string_lossy().into_owned();
+            let upstream = Upstream {
+                load_balancing: Default::default(),
+                auth: Default::default(),
+                host_policy: Default::default(),
+                forwarded_headers: Default::default(),
+                compression: Default::default(),
+                cache: Default::default(),
+                tls: None,
+                route: RouteMatch {
+                    host: None,
+                    path_prefix: Some("/".to_string()),
+                    method: None,
+                },
+                backends: vec![Backend {
+                    id: "bench".to_string(),
+                    address: "127.0.0.1:8080".to_string(),
+                    protocol: Default::default(),
+                    weight: 1,
+                    health_check: None,
+                }],
+            };
+            let runtime_config = RuntimeConfig::from_config(&Config {
+                version: 1,
+                listen,
+                listeners: Vec::new(),
+                upstream: HashMap::from([("bench".to_string(), upstream)]),
+                load_balancing: None,
+                upstream_tls: Default::default(),
+                secrets: Default::default(),
+                log: Default::default(),
+                performance: Default::default(),
+                observability: Default::default(),
+                resilience: Default::default(),
+                security: Default::default(),
+            })
+            .expect("benchmark runtime config");
+            crate::runtime::builder::RuntimeBuilder::build(
+                &runtime_config,
+                None,
+                1,
+                Arc::new(crate::runtime::tls::store::ListenerTlsReloadStore::new(
+                    HashMap::new(),
+                )),
+            )
+            .expect("benchmark runtime state")
+        });
+
+        let local: SocketAddr = "127.0.0.1:443".parse().expect("benchmark local addr");
+        let peer: SocketAddr = "127.0.0.1:45000".parse().expect("benchmark peer addr");
+        let client_scid = quiche::ConnectionId::from_ref(b"bench-client-0001");
+        let server_scid = quiche::ConnectionId::from_ref(b"bench-server-0001");
+        let mut client_config =
+            quiche::Config::new(quiche::PROTOCOL_VERSION).expect("benchmark client QUIC config");
+        client_config
+            .set_application_protos(quiche::h3::APPLICATION_PROTOCOL)
+            .expect("benchmark client ALPN");
+        client_config.set_max_idle_timeout(60_000);
+        client_config.set_initial_max_data(10_000_000);
+        client_config.set_initial_max_stream_data_bidi_local(1_000_000);
+        client_config.set_initial_max_stream_data_bidi_remote(1_000_000);
+        client_config.set_initial_max_stream_data_uni(1_000_000);
+        client_config.set_initial_max_streams_uni(16);
+        client_config.set_initial_max_streams_bidi(256);
+        client_config.verify_peer(false);
+
+        let mut server_config =
+            quiche::Config::new(quiche::PROTOCOL_VERSION).expect("benchmark server QUIC config");
+        server_config
+            .set_application_protos(quiche::h3::APPLICATION_PROTOCOL)
+            .expect("benchmark server ALPN");
+        server_config.set_max_idle_timeout(60_000);
+        server_config.set_initial_max_data(10_000_000);
+        server_config.set_initial_max_stream_data_bidi_local(1_000_000);
+        server_config.set_initial_max_stream_data_bidi_remote(1_000_000);
+        server_config.set_initial_max_stream_data_uni(1_000_000);
+        server_config.set_initial_max_streams_uni(16);
+        server_config.set_initial_max_streams_bidi(256);
+        server_config
+            .load_cert_chain_from_pem_file(certificate_path.to_str().expect("certificate path"))
+            .expect("load benchmark certificate");
+        server_config
+            .load_priv_key_from_pem_file(private_key_path.to_str().expect("private key path"))
+            .expect("load benchmark private key");
+
+        let mut client = quiche::connect(
+            Some("localhost"),
+            &client_scid,
+            peer,
+            local,
+            &mut client_config,
+        )
+        .expect("benchmark client connection");
+        let mut server = quiche::accept(&server_scid, None, local, peer, &mut server_config)
+            .expect("benchmark server connection");
+        let mut packet = [0u8; crate::constants::MAX_UDP_PAYLOAD_BYTES];
+        let (packet_len, _) = client.send(&mut packet).expect("client Initial packet");
+        server
+            .recv(
+                &mut packet[..packet_len],
+                quiche::RecvInfo {
+                    from: peer,
+                    to: local,
+                },
+            )
+            .expect("server receives client Initial");
+
+        for _ in 0..16 {
+            transfer_benchmark_packets(&mut server, &mut client, local, peer, &mut packet);
+            transfer_benchmark_packets(&mut client, &mut server, peer, local, &mut packet);
+            if client.is_established() && server.is_established() {
+                break;
+            }
+        }
+        assert!(client.is_established(), "benchmark QUIC client handshake");
+        assert!(server.is_established(), "benchmark QUIC server handshake");
+
+        let h3_config = quiche::h3::Config::new().expect("benchmark HTTP/3 config");
+        let _client_h3 = quiche::h3::Connection::with_transport(&mut client, &h3_config)
+            .expect("benchmark client HTTP/3 connection");
+        let h3 = quiche::h3::Connection::with_transport(&mut server, &h3_config)
+            .expect("benchmark server HTTP/3 connection");
+
+        let mut streams = impulse_http3_ingress::ActiveStreams::new();
+        for stream_id in 0..stream_count {
+            streams.insert(
+                stream_id as u64,
+                crate::bench_support::RequestEnvelopeCase::new().into_envelope(),
+            );
+        }
+
+        let generation = runtime.generation_state();
+        let shared_ctx = ForwardingSharedCtx {
+            metrics: Arc::clone(&runtime.shared_services().metrics),
+            pinned_generation: None,
+            runtime_generation: generation,
+            resilience: generation.resilience.as_ref(),
+            pingora_load_balancing: generation.pingora_load_balancing.as_ref(),
+            generation: 1,
+            worker_slot: 0,
+            shard_wake_signal: None,
+        };
+        let exec_ctx = ForwardingExecutionCtx {
+            upstream_transport_pool: Arc::clone(&runtime.shared_services().transport_pool),
+            backend_endpoints: Arc::clone(&generation.backend_endpoints_by_id),
+            upstream_inflight: generation.upstream_inflight.as_ref(),
+            global_inflight: Arc::clone(&generation.global_inflight),
+            inflight_acquire_wait: Duration::ZERO,
+            #[cfg(feature = "response-cache")]
+            response_cache: None,
+        };
+
+        Self {
+            shared_ctx,
+            exec_ctx,
+            quic: server,
+            h3,
+            streams,
+            stream_id_scratch: Vec::with_capacity(stream_count),
+            progress_config: StreamProgressConfig {
+                backend_body_idle_timeout: Duration::from_secs(60),
+                backend_body_total_timeout: Duration::from_secs(60),
+                max_response_body_bytes: usize::MAX,
+                unknown_length_response_prebuffer_bytes: 0,
+                client_body_idle_timeout: Duration::from_secs(60),
+                alt_svc_value: bytes::Bytes::new(),
+            },
+            certificate_directory,
+        }
+    }
+
+    pub fn advance(&mut self) -> Result<(), quiche::h3::Error> {
+        Http3Service::advance_streams_non_blocking(
+            &mut self.streams,
+            &mut self.stream_id_scratch,
+            &mut self.quic,
+            &mut self.h3,
+            &self.exec_ctx,
+            &self.shared_ctx,
+            &self.progress_config,
+        )
+    }
+}
+
+#[cfg(feature = "bench-support")]
+impl Drop for BenchmarkStreamProgressCase {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.certificate_directory);
+    }
+}
+
+#[cfg(feature = "bench-support")]
+fn transfer_benchmark_packets(
+    sender: &mut quiche::Connection,
+    receiver: &mut quiche::Connection,
+    from: std::net::SocketAddr,
+    to: std::net::SocketAddr,
+    packet: &mut [u8],
+) {
+    loop {
+        match sender.send(packet) {
+            Ok((packet_len, _)) => {
+                receiver
+                    .recv(&mut packet[..packet_len], quiche::RecvInfo { from, to })
+                    .expect("transfer benchmark QUIC packet");
+            }
+            Err(quiche::Error::Done) => break,
+            Err(error) => panic!("send benchmark QUIC packet: {error:?}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use impulse_http3_ingress::ActiveStreams;

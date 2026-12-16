@@ -4,8 +4,8 @@ use std::{
 };
 
 use impulse_edge::bench_support::{
-    ActiveStreamPollCase, BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase,
-    ResponseHeadersCase, StreamIdSnapshotCase, canonical_accept_encoding,
+    ActiveStreamPollCase, BenchmarkLbKeyCase, BenchmarkStreamProgressCase, RequestEnvelopeCase,
+    RequestValidationCase, ResponseHeadersCase, StreamIdSnapshotCase, canonical_accept_encoding,
     connection_registry_round_trip, path_is_ambiguous, response_cache_key_bytes,
 };
 
@@ -93,6 +93,7 @@ fn main() {
     }
     for stream_count in [1, 10, 100] {
         let mut case = StreamIdSnapshotCase::new(stream_count);
+        let mut production_case = BenchmarkStreamProgressCase::new(stream_count);
         report(
             &format!("advance_streams_non_blocking/allocate_no_io_pass/{stream_count}"),
             || {
@@ -103,6 +104,16 @@ fn main() {
             &format!("advance_streams_non_blocking/reuse_no_io_pass/{stream_count}"),
             || {
                 std::hint::black_box(case.reused_progress_pass());
+            },
+        );
+        report(
+            &format!("advance_streams_non_blocking/production_function/{stream_count}"),
+            || {
+                std::hint::black_box(
+                    production_case
+                        .advance()
+                        .expect("production stream-progress allocation benchmark"),
+                );
             },
         );
     }

@@ -9,6 +9,8 @@ mod resolve;
 mod response;
 mod selection;
 mod stream_progress;
+#[cfg(feature = "bench-support")]
+pub use stream_progress::BenchmarkStreamProgressCase;
 
 use impulse_config::runtime::RuntimeBackendTlsPolicy;
 use impulse_lb::pingora_backend::PingoraLoadBalancingRuntimeState;

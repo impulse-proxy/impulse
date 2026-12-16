@@ -31,3 +31,6 @@ progress_pass_allocate,0ad2d579,criterion-1,,10,,,,,,,153.520,1,80
 progress_pass_reuse,0ad2d579,criterion-1,,10,,,,,,,151.470,0,0
 progress_pass_allocate,0ad2d579,criterion-1,,100,,,,,,,1324.400,1,800
 progress_pass_reuse,0ad2d579,criterion-1,,100,,,,,,,1402.900,0,0
+advance_streams_non_blocking,0ad2d579,criterion-2,,1,,,,,,,124.390,0,0
+advance_streams_non_blocking,0ad2d579,criterion-2,,10,,,,,,,1294.100,0,0
+advance_streams_non_blocking,0ad2d579,criterion-2,,100,,,,,,,12328.000,0,0

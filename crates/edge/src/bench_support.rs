@@ -24,6 +24,7 @@ use impulse_plugins::{
 };
 
 pub use crate::BenchmarkLbKeyCase;
+pub use crate::quic_listener::BenchmarkStreamProgressCase;
 use crate::{
     edge_core::{
         request_completion::RequestCompletion, request_validation::validate_http_request_parts,
@@ -283,7 +284,13 @@ impl RequestEnvelopeCase {
     }
 
     pub fn build(self) -> usize {
-        let envelope = RequestEnvelope::from_dispatch_ready_state(
+        let envelope = self.into_envelope();
+        std::hint::black_box(envelope.method.len() + envelope.path.len())
+    }
+
+    pub(crate) fn into_envelope(mut self) -> RequestEnvelope {
+        self.state.context.total_request_deadline = Instant::now() + Duration::from_secs(3_600);
+        RequestEnvelope::from_dispatch_ready_state(
             self.state,
             self.upstream_pool,
             false,
@@ -293,8 +300,7 @@ impl RequestEnvelopeCase {
             AccessLog::default(),
             0,
             None,
-        );
-        std::hint::black_box(envelope.method.len() + envelope.path.len())
+        )
     }
 }
 

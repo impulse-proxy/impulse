@@ -1,8 +1,8 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use impulse_edge::bench_support::{
-    ActiveStreamPollCase, BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase,
-    StreamIdSnapshotCase, canonical_accept_encoding, connection_registry_round_trip,
-    path_is_ambiguous, response_cache_key_bytes,
+    ActiveStreamPollCase, BenchmarkLbKeyCase, BenchmarkStreamProgressCase, RequestEnvelopeCase,
+    RequestValidationCase, StreamIdSnapshotCase, canonical_accept_encoding,
+    connection_registry_round_trip, path_is_ambiguous, response_cache_key_bytes,
 };
 
 fn request_validation(criterion: &mut Criterion) {
@@ -73,6 +73,7 @@ fn stream_id_snapshot(criterion: &mut Criterion) {
         criterion.benchmark_group("hot_path/stream_progress/advance_streams_non_blocking");
     for stream_count in [1, 10, 100] {
         let mut case = StreamIdSnapshotCase::new(stream_count);
+        let mut production_case = BenchmarkStreamProgressCase::new(stream_count);
         group.bench_function(
             BenchmarkId::new("allocate_no_io_pass", stream_count),
             |bencher| {
@@ -83,6 +84,18 @@ fn stream_id_snapshot(criterion: &mut Criterion) {
             BenchmarkId::new("reuse_no_io_pass", stream_count),
             |bencher| {
                 bencher.iter(|| black_box(case.reused_progress_pass()));
+            },
+        );
+        group.bench_function(
+            BenchmarkId::new("production_function", stream_count),
+            |bencher| {
+                bencher.iter(|| {
+                    black_box(
+                        production_case
+                            .advance()
+                            .expect("production stream-progress benchmark"),
+                    );
+                });
             },
         );
     }

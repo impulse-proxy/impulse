@@ -114,6 +114,8 @@ pub(in crate::quic_listener) use async_runtime::{
 use connection::maybe_log_quic_connection_error;
 #[cfg(feature = "bench-support")]
 pub use forwarding::BenchmarkLbKeyCase;
+#[cfg(feature = "bench-support")]
+pub use forwarding::BenchmarkStreamProgressCase;
 #[cfg(feature = "external-auth")]
 pub(crate) use forwarding::execute_external_auth_request;
 pub(crate) use forwarding::{
