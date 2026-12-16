@@ -851,10 +851,10 @@ fn record_upstream_exchange_result<T>(
 ) {
     match result {
         Ok(_) => breaker_permit.record_success(),
-        // Pool errors describe local admission/configuration state. They do not
-        // indicate that the backend exchange failed.
-        Err(ProxyError::Pool(_)) => drop(breaker_permit),
-        Err(_) => breaker_permit.record_failure(),
+        // Only transient backend transport failures count toward the breaker.
+        // Admission, request construction, and protocol errors can occur locally.
+        Err(ProxyError::Transport(_) | ProxyError::Timeout) => breaker_permit.record_failure(),
+        Err(_) => drop(breaker_permit),
     }
 }
 
@@ -900,5 +900,23 @@ mod tests {
         }
 
         assert!(breakers.allow_request(backend).is_none());
+    }
+
+    #[test]
+    fn local_protocol_errors_do_not_open_backend_circuit_breaker() {
+        let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
+        let backend = BackendId::new(0);
+
+        for _ in 0..3 {
+            let permit = breakers.allow_request(backend).expect("breaker is closed");
+            record_upstream_exchange_result::<()>(
+                permit,
+                &Err(ProxyError::RequestProtocol(
+                    impulse_errors::RequestFailure::RequestTrailersRequireHttp2,
+                )),
+            );
+        }
+
+        assert!(breakers.allow_request(backend).is_some());
     }
 }
