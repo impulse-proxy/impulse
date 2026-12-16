@@ -9,6 +9,7 @@ active_connections=${ACTIVE_CONNECTIONS:-4}
 streams_per_connection=${STREAMS_PER_CONNECTION:-8}
 requests_per_connection=${REQUESTS_PER_CONNECTION:-1000}
 idle_duration_ms=${IDLE_DURATION_MS:-30000}
+idle_ready_timeout_ms=${IDLE_READY_TIMEOUT_MS:-600000}
 temporary_dir=$(mktemp -d)
 proxy_pid=
 backend_pid=
@@ -38,8 +39,8 @@ trap cleanup EXIT INT TERM
 [[ -x "$client_bin" ]] || {
   cargo build --release --manifest-path "$repo_root/Cargo.toml" -p impulse-h3-client
 }
-ulimit -n "${NOFILE_LIMIT:-$((idle_connections + active_connections + 4096))}"
-read -r proxy_port backend_port < <(python3 - <<'PY'
+ulimit -n "${NOFILE_LIMIT:-$(((idle_connections * 2 + active_connections + 1024) * 8 + 8192))}"
+read -r selected_proxy_port selected_backend_port < <(python3 - <<'PY'
 import socket
 sockets = []
 for _ in range(2):
@@ -51,6 +52,8 @@ for sock in sockets:
     sock.close()
 PY
 )
+proxy_port=${PROXY_PORT:-$selected_proxy_port}
+backend_port=${BACKEND_PORT:-$selected_backend_port}
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -keyout "$temporary_dir/key.pem" -out "$temporary_dir/cert.pem" \
   -subj "/CN=localhost" >/dev/null 2>&1
@@ -74,8 +77,8 @@ upstream:
         protocol: http1
         weight: 100
 performance:
-  quic_max_idle_timeout_ms: 60000
-  max_active_connections: $((idle_connections + active_connections + 1024))
+  quic_max_idle_timeout_ms: 600000
+  max_active_connections: $((idle_connections * 2 + active_connections + 1024))
   connection_rate_limit_enabled: false
 log:
   level: warn
@@ -97,13 +100,16 @@ echo "opening idle HTTP/3 connections: $idle_connections"
 idle_pids+=("$!")
 
 ready=0
-for _ in $(seq 1 300); do
+readiness_checks=$(((idle_ready_timeout_ms + 99) / 100))
+for _ in $(seq 1 "$readiness_checks"); do
   ready=$(grep -c '^idle-ready$' "$temporary_dir/idle.err" 2>/dev/null || true)
   [[ "$ready" == "$idle_connections" ]] && break
+  kill -0 "${idle_pids[0]}" 2>/dev/null || break
   sleep 0.1
 done
 [[ "$ready" == "$idle_connections" ]] || {
   echo "only $ready of $idle_connections idle HTTP/3 connections became ready" >&2
+  tail -n 10 "$temporary_dir/idle.err" >&2
   exit 1
 }
 

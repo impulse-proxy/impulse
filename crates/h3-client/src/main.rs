@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    net::{SocketAddr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     time::{Duration, Instant},
 };
 
@@ -17,6 +17,7 @@ const QUIC_INITIAL_MAX_DATA: u64 = 10_000_000;
 const QUIC_INITIAL_STREAM_DATA: u64 = 1_000_000;
 const QUIC_INITIAL_MAX_STREAMS_BIDI: u64 = 100;
 const QUIC_INITIAL_MAX_STREAMS_UNI: u64 = 100;
+const IDLE_CONNECTIONS_PER_LOOPBACK_IP: usize = 10_000;
 
 #[derive(Parser)]
 #[command(version, about = "Minimal HTTP/3 client using quiche")]
@@ -145,7 +146,7 @@ fn client_config(cli: &Cli) -> Result<quiche::Config, quiche::Error> {
     config.set_application_protos(quiche::h3::APPLICATION_PROTOCOL)?;
     config.set_max_idle_timeout(
         cli.idle_for_ms
-            .map(|duration| duration.saturating_add(60_000))
+            .map(|duration| duration.saturating_add(600_000))
             .unwrap_or(QUIC_IDLE_TIMEOUT_MS),
     );
     config.set_max_recv_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
@@ -179,6 +180,23 @@ fn flush_idle_egress(
     }
 }
 
+fn idle_local_addr(index: usize, peer_addr: SocketAddr) -> Result<SocketAddr, &'static str> {
+    let ip = match peer_addr.ip() {
+        IpAddr::V4(peer_ip) if peer_ip.is_loopback() => {
+            let source_index = u32::try_from(index / IDLE_CONNECTIONS_PER_LOOPBACK_IP)
+                .map_err(|_| "too many idle connections for loopback source addresses")?;
+            let source_ip = u32::from(Ipv4Addr::LOCALHOST)
+                .checked_add(source_index)
+                .filter(|address| *address <= u32::from(Ipv4Addr::new(127, 255, 255, 254)))
+                .ok_or("too many idle connections for loopback source addresses")?;
+            IpAddr::V4(Ipv4Addr::from(source_ip))
+        }
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+    };
+    Ok(SocketAddr::new(ip, 0))
+}
+
 fn run_idle_connections(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let peer_addr: SocketAddr = cli.connect.parse()?;
     let idle_for = Duration::from_millis(cli.idle_for_ms.expect("idle mode requires a duration"));
@@ -189,7 +207,7 @@ fn run_idle_connections(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let mut out = [0u8; MAX_DATAGRAM_SIZE_BYTES];
 
     for index in 0..cli.idle_connections {
-        let standard_socket = UdpSocket::bind("0.0.0.0:0")?;
+        let standard_socket = UdpSocket::bind(idle_local_addr(index, peer_addr)?)?;
         standard_socket.set_nonblocking(true)?;
         let local_addr = standard_socket.local_addr()?;
         let mut socket = mio::net::UdpSocket::from_std(standard_socket);
@@ -203,8 +221,8 @@ fn run_idle_connections(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             conn,
             _h3: None,
         });
-        if index % 128 == 127 {
-            std::thread::sleep(Duration::from_millis(10));
+        if index % 64 == 63 {
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -689,7 +707,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use std::time::Duration;
 
-    use super::{effective_read_timeout, should_retry_request};
+    use super::{
+        IDLE_CONNECTIONS_PER_LOOPBACK_IP, effective_read_timeout, idle_local_addr,
+        should_retry_request,
+    };
 
     #[test]
     fn retry_budget_interpretation_is_stable() {
@@ -712,6 +733,19 @@ mod tests {
         assert_eq!(
             effective_read_timeout(None),
             Duration::from_millis(super::UDP_READ_TIMEOUT_MS)
+        );
+    }
+
+    #[test]
+    fn idle_loopback_connections_rotate_source_ip_before_ephemeral_ports_exhaust() {
+        let peer = "127.0.0.1:443".parse().expect("loopback peer");
+        assert_eq!(
+            idle_local_addr(0, peer).expect("first local address"),
+            "127.0.0.1:0".parse().expect("first source IP")
+        );
+        assert_eq!(
+            idle_local_addr(IDLE_CONNECTIONS_PER_LOOPBACK_IP, peer).expect("second local address"),
+            "127.0.0.2:0".parse().expect("second source IP")
         );
     }
 }
