@@ -863,7 +863,7 @@ mod tests {
     use std::time::Duration;
 
     use impulse_contracts::BackendId;
-    use impulse_errors::{PoolError, ProxyError};
+    use impulse_errors::{BridgeError, PoolError, ProxyError, RequestFailure};
 
     use super::record_upstream_exchange_result;
     use crate::resilience::circuit_breaker::CircuitBreakers;
@@ -891,30 +891,34 @@ mod tests {
         let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
         let backend = BackendId::new(0);
 
-        for _ in 0..3 {
+        let backend_errors = [
+            ProxyError::Transport("connection failed".to_string()),
+            ProxyError::Timeout,
+            ProxyError::Transport("connection reset".to_string()),
+        ];
+        for error in backend_errors {
             let permit = breakers.allow_request(backend).expect("breaker is closed");
-            record_upstream_exchange_result::<()>(
-                permit,
-                &Err(ProxyError::Transport("connection failed".to_string())),
-            );
+            record_upstream_exchange_result::<()>(permit, &Err(error));
         }
 
         assert!(breakers.allow_request(backend).is_none());
     }
 
     #[test]
-    fn local_protocol_errors_do_not_open_backend_circuit_breaker() {
+    fn local_request_and_protocol_errors_do_not_open_backend_circuit_breaker() {
         let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
         let backend = BackendId::new(0);
+        let local_errors = [
+            ProxyError::RequestProtocol(RequestFailure::RequestTrailersRequireHttp2),
+            ProxyError::Protocol("invalid local request framing".to_string()),
+            ProxyError::RequestTransport(RequestFailure::RuntimeUnavailable),
+            ProxyError::Bridge(BridgeError::InvalidHeader),
+            ProxyError::Tls("invalid local TLS setup".to_string()),
+        ];
 
-        for _ in 0..3 {
+        for error in local_errors {
             let permit = breakers.allow_request(backend).expect("breaker is closed");
-            record_upstream_exchange_result::<()>(
-                permit,
-                &Err(ProxyError::RequestProtocol(
-                    impulse_errors::RequestFailure::RequestTrailersRequireHttp2,
-                )),
-            );
+            record_upstream_exchange_result::<()>(permit, &Err(error));
         }
 
         assert!(breakers.allow_request(backend).is_some());
