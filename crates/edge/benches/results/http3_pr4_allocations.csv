@@ -1,0 +1,3 @@
+benchmark,header_count,baseline_allocations,baseline_requested_bytes,candidate_allocations,candidate_requested_bytes
+response_headers_alt_svc,5,13,405,11,378
+response_headers_alt_svc,30,63,2055,61,2028
