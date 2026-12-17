@@ -59,6 +59,10 @@ pub(crate) struct UpstreamResult {
     pub(crate) policy: ForwardingPolicyTelemetry,
 }
 
+pub(crate) fn precompute_alt_svc_value(listen_port: u16) -> Bytes {
+    Bytes::from(format!("h3=\":{listen_port}\"; ma=86400"))
+}
+
 /// A chunk of the upstream response being streamed back to the client.
 #[derive(Debug)]
 pub(crate) enum ResponseChunk {
@@ -67,6 +71,7 @@ pub(crate) enum ResponseChunk {
     Start {
         status: http::StatusCode,
         headers: Vec<(Vec<u8>, Vec<u8>)>,
+        alt_svc_value: Option<Bytes>,
     },
     Data(Bytes),
     Trailers {
@@ -81,7 +86,22 @@ pub(crate) enum ResponseChunk {
 pub(crate) struct ResponseStartMetadata {
     pub(crate) status: StatusCode,
     pub(crate) headers: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(crate) alt_svc_value: Option<Bytes>,
     pub(crate) headers_deferred: bool,
+}
+
+pub(crate) fn response_headers_for_h3<'a>(
+    headers: &'a [(Vec<u8>, Vec<u8>)],
+    alt_svc_value: Option<&'a Bytes>,
+) -> impl Iterator<Item = (&'a [u8], &'a [u8])> + 'a {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_slice(), value.as_slice()))
+        .chain(
+            alt_svc_value
+                .into_iter()
+                .map(|value| (&b"alt-svc"[..], value.as_ref())),
+        )
 }
 
 impl ResponseStartMetadata {

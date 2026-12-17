@@ -4,9 +4,9 @@ use std::{
 };
 
 use impulse_edge::bench_support::{
-    BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase, StreamIdSnapshotCase,
-    canonical_accept_encoding, connection_registry_round_trip, path_is_ambiguous,
-    response_cache_key_bytes,
+    BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase, ResponseHeadersCase,
+    StreamIdSnapshotCase, canonical_accept_encoding, connection_registry_round_trip,
+    path_is_ambiguous, response_cache_key_bytes,
 };
 
 struct CountingAllocator;
@@ -85,6 +85,21 @@ fn main() {
         report(&format!("stream_id_snapshot/reuse/{stream_count}"), || {
             std::hint::black_box(case.reused_snapshot());
         });
+    }
+    for header_count in [5, 30] {
+        let case = ResponseHeadersCase::new(header_count, 8443);
+        report(
+            &format!("http3_response_headers/allocate/{header_count}"),
+            || {
+                std::hint::black_box(case.allocating_headers());
+            },
+        );
+        report(
+            &format!("http3_response_headers/precomputed_alt_svc/{header_count}"),
+            || {
+                std::hint::black_box(case.precomputed_alt_svc_headers());
+            },
+        );
     }
     #[cfg(feature = "response-compression")]
     {

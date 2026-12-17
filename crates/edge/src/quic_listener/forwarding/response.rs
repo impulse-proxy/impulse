@@ -40,7 +40,7 @@ use crate::{
         },
         response::{
             ImmediateResponseStart, ResponseBodyPumpPlan, ResponseChunk, ResponseStartDecision,
-            ResponseStartMetadata, ResponseStartObservation,
+            ResponseStartMetadata, ResponseStartObservation, response_headers_for_h3,
         },
         stream::{
             BackendFailureReason, CompletionReason, ResponseEmissionState, TerminalReason,
@@ -324,6 +324,7 @@ impl Http3Service {
         metadata.headers_deferred.then_some(ResponseChunk::Start {
             status: metadata.status,
             headers: metadata.headers,
+            alt_svc_value: metadata.alt_svc_value,
         })
     }
 
@@ -492,6 +493,7 @@ impl Http3Service {
                 metadata: ResponseStartMetadata {
                     status: http::StatusCode::SERVICE_UNAVAILABLE,
                     headers: Vec::new(),
+                    alt_svc_value: None,
                     headers_deferred: false,
                 },
                 terminal: ImmediateResponseStart::SyntheticBody(RESPONSE_BODY_TOO_LARGE_BODY),
@@ -536,14 +538,10 @@ impl Http3Service {
                 backend_lb: req.backend_lb,
             },
         );
-        let mut headers: Vec<(Vec<u8>, Vec<u8>)> = response_headers
+        let headers: Vec<(Vec<u8>, Vec<u8>)> = response_headers
             .iter()
             .map(|(name, value)| (name.as_str().as_bytes().to_vec(), value.as_bytes().to_vec()))
             .collect();
-        headers.push((
-            b"alt-svc".to_vec(),
-            format!("h3=\":{}\"; ma=86400", progress_config.listen_port).into_bytes(),
-        ));
 
         let defer_headers_until_body_validated = matches!(
             preflight_guardrail,
@@ -582,6 +580,7 @@ impl Http3Service {
                 metadata: ResponseStartMetadata {
                     status,
                     headers,
+                    alt_svc_value: Some(progress_config.alt_svc_value.clone()),
                     headers_deferred: false,
                 },
                 terminal: ImmediateResponseStart::NormalizedHeadersOnly,
@@ -597,6 +596,7 @@ impl Http3Service {
                 metadata: ResponseStartMetadata {
                     status,
                     headers,
+                    alt_svc_value: Some(progress_config.alt_svc_value.clone()),
                     headers_deferred: false,
                 },
                 response_chunk_rx,
@@ -617,6 +617,7 @@ impl Http3Service {
             metadata: ResponseStartMetadata {
                 status,
                 headers,
+                alt_svc_value: Some(progress_config.alt_svc_value.clone()),
                 headers_deferred: defer_headers_until_body_validated,
             },
             response_body,
@@ -1007,10 +1008,7 @@ impl Http3Service {
             quic,
             stream_id,
             metadata.status,
-            metadata
-                .headers
-                .iter()
-                .map(|(name, value)| (name.as_slice(), value.as_slice())),
+            response_headers_for_h3(&metadata.headers, metadata.alt_svc_value.as_ref()),
             end_stream,
         )
         .map_err(|err| {
@@ -1636,22 +1634,28 @@ impl Http3Service {
                 },
             };
             match chunk {
-                ResponseChunk::Start { status, headers } => {
+                ResponseChunk::Start {
+                    status,
+                    headers,
+                    alt_svc_value,
+                } => {
                     match impulse_http3_ingress::send_response_head(
                         h3,
                         quic,
                         stream_id,
                         status,
-                        headers
-                            .iter()
-                            .map(|(name, value)| (name.as_slice(), value.as_slice())),
+                        response_headers_for_h3(&headers, alt_svc_value.as_ref()),
                         false,
                     ) {
                         Ok(_) => {
                             req.set_response_emission_state(ResponseEmissionState::HeadersSent);
                         }
                         Err(quiche::h3::Error::StreamBlocked) => {
-                            req.set_pending_chunk(Some(ResponseChunk::Start { status, headers }));
+                            req.set_pending_chunk(Some(ResponseChunk::Start {
+                                status,
+                                headers,
+                                alt_svc_value,
+                            }));
                             break;
                         }
                         Err(err) => {
@@ -2075,6 +2079,47 @@ mod tests {
     }
 
     #[test]
+    fn precomputed_alt_svc_and_many_response_headers_keep_the_same_wire_values() {
+        let mut source = http::HeaderMap::with_capacity(30);
+        for index in 0..30 {
+            source.insert(
+                http::HeaderName::from_bytes(format!("x-bench-{index:02}").as_bytes())
+                    .expect("valid test header name"),
+                http::HeaderValue::from_str(&format!("value-{index:02}"))
+                    .expect("valid test header value"),
+            );
+        }
+        let alt_svc_value = crate::runtime::connection::response::precompute_alt_svc_value(8443);
+        let headers: Vec<_> = source
+            .iter()
+            .map(|(name, value)| (name.as_str().as_bytes().to_vec(), value.as_bytes().to_vec()))
+            .collect();
+        let wire_headers: Vec<_> = response_headers_for_h3(&headers, Some(&alt_svc_value))
+            .map(|(name, value)| quiche::h3::Header::new(name, value))
+            .collect();
+        let mut expected_wire_headers: Vec<_> = source
+            .iter()
+            .map(|(name, value)| {
+                quiche::h3::Header::new(name.as_str().as_bytes(), value.as_bytes())
+            })
+            .collect();
+        expected_wire_headers.push(quiche::h3::Header::new(
+            b"alt-svc",
+            b"h3=\":8443\"; ma=86400",
+        ));
+
+        assert_eq!(wire_headers, expected_wire_headers);
+        assert_eq!(
+            header_value(&wire_headers, b"alt-svc"),
+            Some(&b"h3=\":8443\"; ma=86400"[..])
+        );
+        assert_eq!(
+            crate::runtime::connection::response::precompute_alt_svc_value(9443),
+            b"h3=\":9443\"; ma=86400"[..]
+        );
+    }
+
+    #[test]
     fn simple_and_overload_local_responses_have_stable_wire_shape() {
         let simple = simple_response_headers(http::StatusCode::BAD_GATEWAY, b"upstream error\n");
         assert_eq!(header_value(&simple, b":status"), Some(&b"502"[..]));
@@ -2277,18 +2322,28 @@ mod tests {
         let deferred = Http3Service::into_deferred_response_start_chunk(ResponseStartMetadata {
             status: http::StatusCode::OK,
             headers: vec![(b"x-test".to_vec(), b"1".to_vec())],
+            alt_svc_value: Some(Bytes::from_static(b"h3=\":8443\"; ma=86400")),
             headers_deferred: true,
         });
         let immediate = Http3Service::into_deferred_response_start_chunk(ResponseStartMetadata {
             status: http::StatusCode::OK,
             headers: vec![(b"x-test".to_vec(), b"1".to_vec())],
+            alt_svc_value: None,
             headers_deferred: false,
         });
 
         match deferred {
-            Some(ResponseChunk::Start { status, headers }) => {
+            Some(ResponseChunk::Start {
+                status,
+                headers,
+                alt_svc_value,
+            }) => {
                 assert_eq!(status, http::StatusCode::OK);
                 assert_eq!(headers, vec![(b"x-test".to_vec(), b"1".to_vec())]);
+                assert_eq!(
+                    alt_svc_value.as_deref(),
+                    Some(&b"h3=\":8443\"; ma=86400"[..])
+                );
             }
             _ => panic!("deferred metadata must produce a start chunk"),
         }

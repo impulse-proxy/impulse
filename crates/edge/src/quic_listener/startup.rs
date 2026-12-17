@@ -231,6 +231,9 @@ impl Http3Service {
             config
         });
         let settings = Self::listener_runtime_settings(&config);
+        let alt_svc_value = crate::runtime::connection::response::precompute_alt_svc_value(
+            config.listen.listen.port,
+        );
         let connection_capacity =
             shared_state.connection_capacity(&listener_label, settings.max_active_connections);
         let require_client_cert = Self::runtime_listener_tls(&config)?
@@ -273,6 +276,7 @@ impl Http3Service {
             request_buffer_global_cap_bytes: settings.request_buffer_global_cap_bytes,
             unknown_length_response_prebuffer_bytes: settings
                 .unknown_length_response_prebuffer_bytes,
+            alt_svc_value,
             require_client_cert,
             runtime_bundle: None,
             connection_registry: ConnectionRegistry::new(),

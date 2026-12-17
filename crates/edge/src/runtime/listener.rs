@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bytes::Bytes;
 use impulse_config::runtime::{ListenerRuntimeConfig, RuntimeUpstreamPolicy};
 pub use impulse_http3_ingress::{ShardWakeSignal, ShutdownSignal};
 use impulse_operations::watchdog::WatchdogCoordinator;
@@ -96,6 +97,7 @@ pub struct Http3Service {
     pub max_response_body_bytes: usize,
     pub request_buffer_global_cap_bytes: usize,
     pub unknown_length_response_prebuffer_bytes: usize,
+    pub(crate) alt_svc_value: Bytes,
     pub require_client_cert: bool,
 
     pub(crate) connection_registry: ConnectionRegistry,
