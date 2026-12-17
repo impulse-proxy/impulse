@@ -24,6 +24,7 @@ use impulse_plugins::{
 };
 
 pub use crate::BenchmarkLbKeyCase;
+pub use crate::quic_listener::BenchmarkStreamProgressCase;
 use crate::{
     edge_core::{
         request_completion::RequestCompletion, request_validation::validate_http_request_parts,
@@ -183,6 +184,25 @@ impl StreamIdSnapshotCase {
         self.streams.copy_stream_ids_into(&mut self.scratch);
         &self.scratch
     }
+
+    /// Measures the no-I/O stream traversal used by the progress pass: snapshot
+    /// IDs, then look each one up in the active stream map. Timeout, response,
+    /// and upstream branches require live QUIC/runtime state and are excluded.
+    pub fn allocating_progress_pass(&self) -> usize {
+        let stream_ids = self.streams.keys().copied().collect::<Vec<_>>();
+        stream_ids
+            .iter()
+            .filter(|stream_id| self.streams.get(*stream_id).is_some())
+            .count()
+    }
+
+    pub fn reused_progress_pass(&mut self) -> usize {
+        self.streams.copy_stream_ids_into(&mut self.scratch);
+        self.scratch
+            .iter()
+            .filter(|stream_id| self.streams.get(*stream_id).is_some())
+            .count()
+    }
 }
 
 pub struct RequestEnvelopeCase {
@@ -264,7 +284,13 @@ impl RequestEnvelopeCase {
     }
 
     pub fn build(self) -> usize {
-        let envelope = RequestEnvelope::from_dispatch_ready_state(
+        let envelope = self.into_envelope();
+        std::hint::black_box(envelope.method.len() + envelope.path.len())
+    }
+
+    pub(crate) fn into_envelope(mut self) -> RequestEnvelope {
+        self.state.context.total_request_deadline = Instant::now() + Duration::from_secs(3_600);
+        RequestEnvelope::from_dispatch_ready_state(
             self.state,
             self.upstream_pool,
             false,
@@ -274,8 +300,7 @@ impl RequestEnvelopeCase {
             AccessLog::default(),
             0,
             None,
-        );
-        std::hint::black_box(envelope.method.len() + envelope.path.len())
+        )
     }
 }
 

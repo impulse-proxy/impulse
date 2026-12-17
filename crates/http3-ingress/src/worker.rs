@@ -589,6 +589,7 @@ mod tests {
         // Completion, reset, timeout, and rejection all remove their stream entry.
         for stream_id in 1..=4 {
             streams.insert(stream_id, ());
+            streams.insert(stream_id + 10_000, ());
             assert_eq!(
                 poll_timeout(active_count.load(Ordering::Relaxed) != 0),
                 Duration::from_millis(1)
@@ -596,11 +597,28 @@ mod tests {
             streams.remove(&stream_id);
             assert_eq!(
                 poll_timeout(active_count.load(Ordering::Relaxed) != 0),
+                Duration::from_millis(1)
+            );
+            streams.remove(&(stream_id + 10_000));
+            assert_eq!(
+                poll_timeout(active_count.load(Ordering::Relaxed) != 0),
                 Duration::from_millis(50)
             );
         }
 
         streams.insert(5, ());
+        streams.insert(6, ());
+        assert_eq!(
+            poll_timeout(active_count.load(Ordering::Relaxed) != 0),
+            Duration::from_millis(1)
+        );
+        streams.clear();
+        assert_eq!(
+            poll_timeout(active_count.load(Ordering::Relaxed) != 0),
+            Duration::from_millis(50)
+        );
+
+        streams.insert(7, ());
         assert_eq!(
             poll_timeout(active_count.load(Ordering::Relaxed) != 0),
             Duration::from_millis(1)

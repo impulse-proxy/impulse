@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    net::{SocketAddr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     time::{Duration, Instant},
 };
 
@@ -17,6 +17,7 @@ const QUIC_INITIAL_MAX_DATA: u64 = 10_000_000;
 const QUIC_INITIAL_STREAM_DATA: u64 = 1_000_000;
 const QUIC_INITIAL_MAX_STREAMS_BIDI: u64 = 100;
 const QUIC_INITIAL_MAX_STREAMS_UNI: u64 = 100;
+const IDLE_CONNECTIONS_PER_LOOPBACK_IP: usize = 10_000;
 
 #[derive(Parser)]
 #[command(version, about = "Minimal HTTP/3 client using quiche")]
@@ -44,6 +45,15 @@ struct Cli {
     /// Number of requests to execute in this process.
     #[arg(long, default_value_t = 1)]
     requests: usize,
+
+    /// Keep an established HTTP/3 connection idle for this many milliseconds.
+    /// Use with `--requests 0` to create an idle connection for load tests.
+    #[arg(long)]
+    idle_for_ms: Option<u64>,
+
+    /// Number of idle connections to hold in this process. Requires --requests 0.
+    #[arg(long, default_value_t = 1)]
+    idle_connections: usize,
 
     /// Maximum number of in-flight HTTP/3 request streams on a single QUIC connection.
     #[arg(long, default_value_t = 1)]
@@ -78,6 +88,13 @@ struct InflightRequest {
     body: Vec<u8>,
 }
 
+struct IdleConnection {
+    socket: mio::net::UdpSocket,
+    local_addr: SocketAddr,
+    conn: quiche::Connection,
+    _h3: Option<quiche::h3::Connection>,
+}
+
 fn emit_request_result(ok: bool, latency_ns: u128, report_latency: bool) {
     if report_latency {
         println!("{} {}", if ok { 1 } else { 0 }, latency_ns);
@@ -92,6 +109,10 @@ fn effective_read_timeout(timeout: Option<Duration>) -> Duration {
     timeout
         .unwrap_or(Duration::from_millis(UDP_READ_TIMEOUT_MS))
         .max(Duration::from_millis(1))
+}
+
+fn quic_timeout_due(timeout: Option<Duration>) -> bool {
+    timeout.is_some_and(|timeout| timeout.is_zero())
 }
 
 fn parse_header_arg(header: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
@@ -122,6 +143,169 @@ fn open_connection(
         peer_addr,
         config,
     )?)
+}
+
+fn client_config(cli: &Cli) -> Result<quiche::Config, quiche::Error> {
+    let mut config = quiche::Config::new(quiche::PROTOCOL_VERSION)?;
+    config.set_application_protos(quiche::h3::APPLICATION_PROTOCOL)?;
+    config.set_max_idle_timeout(
+        cli.idle_for_ms
+            .map(|duration| duration.saturating_add(600_000))
+            .unwrap_or(QUIC_IDLE_TIMEOUT_MS),
+    );
+    config.set_max_recv_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
+    config.set_max_send_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
+    config.set_initial_max_data(QUIC_INITIAL_MAX_DATA);
+    config.set_initial_max_stream_data_bidi_local(QUIC_INITIAL_STREAM_DATA);
+    config.set_initial_max_stream_data_bidi_remote(QUIC_INITIAL_STREAM_DATA);
+    config.set_initial_max_stream_data_uni(QUIC_INITIAL_STREAM_DATA);
+    config.set_initial_max_streams_bidi(QUIC_INITIAL_MAX_STREAMS_BIDI);
+    config.set_initial_max_streams_uni(QUIC_INITIAL_MAX_STREAMS_UNI);
+    config.enable_early_data();
+    config.verify_peer(!cli.insecure);
+    Ok(config)
+}
+
+fn flush_idle_egress(
+    conn: &mut quiche::Connection,
+    socket: &mio::net::UdpSocket,
+    out: &mut [u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    loop {
+        match conn.send(out) {
+            Ok((written, send_info)) => match socket.send_to(&out[..written], send_info.to) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(error.into()),
+            },
+            Err(quiche::Error::Done) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn idle_local_addr(index: usize, peer_addr: SocketAddr) -> Result<SocketAddr, &'static str> {
+    let ip = match peer_addr.ip() {
+        IpAddr::V4(peer_ip) if peer_ip.is_loopback() => {
+            let source_index = u32::try_from(index / IDLE_CONNECTIONS_PER_LOOPBACK_IP)
+                .map_err(|_| "too many idle connections for loopback source addresses")?;
+            let source_ip = u32::from(Ipv4Addr::LOCALHOST)
+                .checked_add(source_index)
+                .filter(|address| *address <= u32::from(Ipv4Addr::new(127, 255, 255, 254)))
+                .ok_or("too many idle connections for loopback source addresses")?;
+            IpAddr::V4(Ipv4Addr::from(source_ip))
+        }
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+    };
+    Ok(SocketAddr::new(ip, 0))
+}
+
+fn run_idle_connections(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let peer_addr: SocketAddr = cli.connect.parse()?;
+    let idle_for = Duration::from_millis(cli.idle_for_ms.ok_or("idle mode requires a duration")?);
+    let mut config = client_config(cli)?;
+    let mut poll = mio::Poll::new()?;
+    let mut events = mio::Events::with_capacity(1024);
+    let mut connections = Vec::with_capacity(cli.idle_connections);
+    let mut out = [0u8; MAX_DATAGRAM_SIZE_BYTES];
+
+    for index in 0..cli.idle_connections {
+        let standard_socket = UdpSocket::bind(idle_local_addr(index, peer_addr)?)?;
+        standard_socket.set_nonblocking(true)?;
+        let local_addr = standard_socket.local_addr()?;
+        let mut socket = mio::net::UdpSocket::from_std(standard_socket);
+        poll.registry()
+            .register(&mut socket, mio::Token(index), mio::Interest::READABLE)?;
+        let mut conn = open_connection(&mut config, &cli.host, local_addr, peer_addr)?;
+        flush_idle_egress(&mut conn, &socket, &mut out)?;
+        connections.push(IdleConnection {
+            socket,
+            local_addr,
+            conn,
+            _h3: None,
+        });
+        if index % 64 == 63 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    let mut ready = 0usize;
+    let mut buf = [0u8; MAX_DATAGRAM_SIZE_BYTES];
+    let mut next_timeout_check = Instant::now();
+    let mut idle_deadline = None;
+    while ready < cli.idle_connections
+        || idle_deadline.is_some_and(|deadline| Instant::now() < deadline)
+    {
+        let timeout = idle_deadline
+            .map(|deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50))
+            })
+            .unwrap_or(Duration::from_millis(50));
+        poll.poll(&mut events, Some(timeout))?;
+
+        for event in &events {
+            let Some(state) = connections.get_mut(event.token().0) else {
+                continue;
+            };
+            loop {
+                match state.socket.recv_from(&mut buf) {
+                    Ok((len, from)) => {
+                        let recv_info = quiche::RecvInfo {
+                            from,
+                            to: state.local_addr,
+                        };
+                        if let Err(error) = state.conn.recv(&mut buf[..len], recv_info)
+                            && error != quiche::Error::Done
+                        {
+                            return Err(format!("idle connection receive failed: {error}").into());
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            flush_idle_egress(&mut state.conn, &state.socket, &mut out)?;
+            if state._h3.is_none() && (state.conn.is_established() || state.conn.is_in_early_data())
+            {
+                state._h3 = Some(quiche::h3::Connection::with_transport(
+                    &mut state.conn,
+                    &quiche::h3::Config::new()?,
+                )?);
+                ready += 1;
+                eprintln!("idle-ready");
+            }
+        }
+
+        if Instant::now() >= next_timeout_check {
+            for state in &mut connections {
+                if quic_timeout_due(state.conn.timeout()) {
+                    state.conn.on_timeout();
+                    flush_idle_egress(&mut state.conn, &state.socket, &mut out)?;
+                }
+            }
+            next_timeout_check = Instant::now() + Duration::from_millis(50);
+        }
+
+        if ready == cli.idle_connections && idle_deadline.is_none() {
+            idle_deadline = Some(Instant::now() + idle_for);
+        }
+
+        if connections.iter().any(|state| state.conn.is_closed()) {
+            return Err("an HTTP/3 connection closed during the idle interval".into());
+        }
+    }
+
+    if ready != cli.idle_connections {
+        return Err(format!(
+            "only {ready} of {} idle HTTP/3 connections became ready",
+            cli.idle_connections
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn flush_egress(
@@ -173,7 +357,11 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut config = quiche::Config::new(quiche::PROTOCOL_VERSION)?;
     config.set_application_protos(quiche::h3::APPLICATION_PROTOCOL)?;
-    config.set_max_idle_timeout(QUIC_IDLE_TIMEOUT_MS);
+    config.set_max_idle_timeout(
+        cli.idle_for_ms
+            .map(|duration| duration.saturating_add(QUIC_IDLE_TIMEOUT_MS))
+            .unwrap_or(QUIC_IDLE_TIMEOUT_MS),
+    );
     config.set_max_recv_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
     config.set_max_send_udp_payload_size(MAX_UDP_PAYLOAD_BYTES);
     config.set_initial_max_data(QUIC_INITIAL_MAX_DATA);
@@ -209,7 +397,13 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     // Kick off handshake packet(s).
     let _ = flush_egress(&mut conn, &socket, &mut out);
 
-    while completed < cli.requests {
+    let mut idle_deadline = None;
+    let mut idle_ready_reported = false;
+    while completed < cli.requests
+        || cli
+            .idle_for_ms
+            .is_some_and(|_| idle_deadline.is_none_or(|deadline| Instant::now() < deadline))
+    {
         let mut reconnect_requested = false;
 
         if let Some(h3) = h3_conn.as_mut() {
@@ -305,6 +499,13 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             h3_conn = Some(quiche::h3::Connection::with_transport(
                 &mut conn, &h3_config,
             )?);
+            if let Some(idle_for_ms) = cli.idle_for_ms {
+                idle_deadline = Some(Instant::now() + Duration::from_millis(idle_for_ms));
+                if !idle_ready_reported {
+                    eprintln!("idle-ready");
+                    idle_ready_reported = true;
+                }
+            }
         }
 
         if let Some(h3) = h3_conn.as_mut() {
@@ -411,6 +612,9 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         if conn.is_closed() {
+            if cli.requests == 0 {
+                return Err("connection closed before idle interval completed".into());
+            }
             reconnect_requested = true;
         }
 
@@ -469,8 +673,12 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
-    if cli.requests == 0 {
+    if cli.requests == 0 && cli.idle_for_ms.is_none() {
         return Err("--requests must be >= 1".into());
+    }
+
+    if cli.idle_for_ms == Some(0) {
+        return Err("--idle-for-ms must be >= 1".into());
     }
 
     if cli.parallel_streams == 0 {
@@ -485,6 +693,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--method must not be empty".into());
     }
 
+    if cli.idle_connections == 0 {
+        return Err("--idle-connections must be >= 1".into());
+    }
+
+    if cli.idle_connections > 1 {
+        if cli.requests != 0 || cli.idle_for_ms.is_none() {
+            return Err("--idle-connections > 1 requires --requests 0 and --idle-for-ms".into());
+        }
+        return run_idle_connections(&cli);
+    }
+
     run_client(&cli)
 }
 
@@ -492,7 +711,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use std::time::Duration;
 
-    use super::{effective_read_timeout, should_retry_request};
+    use super::{
+        IDLE_CONNECTIONS_PER_LOOPBACK_IP, effective_read_timeout, idle_local_addr,
+        quic_timeout_due, should_retry_request,
+    };
 
     #[test]
     fn retry_budget_interpretation_is_stable() {
@@ -515,6 +737,26 @@ mod tests {
         assert_eq!(
             effective_read_timeout(None),
             Duration::from_millis(super::UDP_READ_TIMEOUT_MS)
+        );
+    }
+
+    #[test]
+    fn quic_timeout_is_due_only_after_its_timer_expires() {
+        assert!(quic_timeout_due(Some(Duration::ZERO)));
+        assert!(!quic_timeout_due(Some(Duration::from_millis(1))));
+        assert!(!quic_timeout_due(None));
+    }
+
+    #[test]
+    fn idle_loopback_connections_rotate_source_ip_before_ephemeral_ports_exhaust() {
+        let peer = "127.0.0.1:443".parse().expect("loopback peer");
+        assert_eq!(
+            idle_local_addr(0, peer).expect("first local address"),
+            "127.0.0.1:0".parse().expect("first source IP")
+        );
+        assert_eq!(
+            idle_local_addr(IDLE_CONNECTIONS_PER_LOOPBACK_IP, peer).expect("second local address"),
+            "127.0.0.2:0".parse().expect("second source IP")
         );
     }
 }

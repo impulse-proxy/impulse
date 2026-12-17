@@ -317,15 +317,18 @@ impl Http3Service {
             backend,
         )?;
 
-        let request = Self::into_upstream_exchange_request(request)?;
+        let request = match Self::into_upstream_exchange_request(request) {
+            Ok(request) => request,
+            Err(error) => {
+                // Request construction failed before the backend exchange began.
+                drop(breaker_permit);
+                return Err(error);
+            }
+        };
         let send_result = transport_pool
             .execute_http3_exchange(backend, request, body_wake)
             .await;
-        if send_result.is_ok() {
-            breaker_permit.record_success();
-        } else {
-            breaker_permit.record_failure();
-        }
+        record_upstream_exchange_result(breaker_permit, &send_result);
         send_result
     }
 
@@ -839,5 +842,106 @@ impl Http3Service {
             ));
         }
         Ok(result_rx)
+    }
+}
+
+fn record_upstream_exchange_result<T>(
+    breaker_permit: crate::resilience::circuit_breaker::CircuitBreakerPermit<'_>,
+    result: &Result<T, ProxyError>,
+) {
+    match result {
+        Ok(_) => breaker_permit.record_success(),
+        // Only transient backend transport failures count toward the breaker.
+        // Admission, request construction, and protocol errors can occur locally.
+        Err(ProxyError::Transport(_) | ProxyError::Timeout) => breaker_permit.record_failure(),
+        Err(_) => drop(breaker_permit),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use impulse_contracts::BackendId;
+    use impulse_errors::{BridgeError, PoolError, ProxyError, RequestFailure};
+
+    use super::record_upstream_exchange_result;
+    use crate::resilience::circuit_breaker::CircuitBreakers;
+
+    #[test]
+    fn local_pool_rejections_do_not_open_backend_circuit_breaker() {
+        let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
+        let backend = BackendId::new(0);
+
+        let local_pool_errors = [
+            PoolError::BackendOverloaded("api".to_string()),
+            PoolError::UnknownBackend("missing".to_string()),
+            PoolError::CircuitOpen("api".to_string()),
+            PoolError::InflightLimiterClosed,
+        ];
+        for error in local_pool_errors {
+            let permit = breakers.allow_request(backend).expect("breaker is closed");
+            record_upstream_exchange_result::<()>(permit, &Err(ProxyError::Pool(error)));
+        }
+
+        assert!(breakers.allow_request(backend).is_some());
+    }
+
+    #[test]
+    fn local_pool_rejection_releases_half_open_probe() {
+        let breakers = CircuitBreakers::new(true, 1, Duration::ZERO, 1, 1);
+        let backend = BackendId::new(0);
+        breakers
+            .allow_request(backend)
+            .expect("initial request")
+            .record_failure();
+
+        let permit = breakers.allow_request(backend).expect("half-open probe");
+        record_upstream_exchange_result::<()>(
+            permit,
+            &Err(ProxyError::Pool(PoolError::BackendOverloaded(
+                "api".to_string(),
+            ))),
+        );
+
+        assert!(breakers.allow_request(backend).is_some());
+    }
+
+    #[test]
+    fn backend_exchange_failures_still_open_backend_circuit_breaker() {
+        let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
+        let backend = BackendId::new(0);
+
+        let backend_errors = [
+            ProxyError::Transport("connection failed".to_string()),
+            ProxyError::Timeout,
+            ProxyError::Transport("connection reset".to_string()),
+        ];
+        for error in backend_errors {
+            let permit = breakers.allow_request(backend).expect("breaker is closed");
+            record_upstream_exchange_result::<()>(permit, &Err(error));
+        }
+
+        assert!(breakers.allow_request(backend).is_none());
+    }
+
+    #[test]
+    fn local_request_and_protocol_errors_do_not_open_backend_circuit_breaker() {
+        let breakers = CircuitBreakers::new(true, 3, Duration::from_secs(30), 1, 1);
+        let backend = BackendId::new(0);
+        let local_errors = [
+            ProxyError::RequestProtocol(RequestFailure::RequestTrailersRequireHttp2),
+            ProxyError::Protocol("invalid local request framing".to_string()),
+            ProxyError::RequestTransport(RequestFailure::RuntimeUnavailable),
+            ProxyError::Bridge(BridgeError::InvalidHeader),
+            ProxyError::Tls("invalid local TLS setup".to_string()),
+        ];
+
+        for error in local_errors {
+            let permit = breakers.allow_request(backend).expect("breaker is closed");
+            record_upstream_exchange_result::<()>(permit, &Err(error));
+        }
+
+        assert!(breakers.allow_request(backend).is_some());
     }
 }

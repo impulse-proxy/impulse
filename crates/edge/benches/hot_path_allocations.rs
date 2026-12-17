@@ -4,9 +4,9 @@ use std::{
 };
 
 use impulse_edge::bench_support::{
-    BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase, ResponseHeadersCase,
-    StreamIdSnapshotCase, canonical_accept_encoding, connection_registry_round_trip,
-    path_is_ambiguous, response_cache_key_bytes,
+    ActiveStreamPollCase, BenchmarkLbKeyCase, BenchmarkStreamProgressCase, RequestEnvelopeCase,
+    RequestValidationCase, ResponseHeadersCase, StreamIdSnapshotCase, canonical_accept_encoding,
+    connection_registry_round_trip, path_is_ambiguous, response_cache_key_bytes,
 };
 
 struct CountingAllocator;
@@ -74,17 +74,48 @@ fn main() {
     report("ConnectionRegistry/unchanged_round_trip", || {
         std::hint::black_box(registry());
     });
+    for connection_count in [1_000, 10_000, 50_000] {
+        for active_stream_count in [0, 1] {
+            let case = ActiveStreamPollCase::new(connection_count, active_stream_count);
+            report(
+                &format!("has_active_streams/scan/{connection_count}/{active_stream_count}"),
+                || {
+                    std::hint::black_box(case.has_active_streams_by_scan());
+                },
+            );
+            report(
+                &format!("has_active_streams/count/{connection_count}/{active_stream_count}"),
+                || {
+                    std::hint::black_box(case.has_active_streams_by_count());
+                },
+            );
+        }
+    }
     for stream_count in [1, 10, 100] {
         let mut case = StreamIdSnapshotCase::new(stream_count);
+        let mut production_case = BenchmarkStreamProgressCase::new(stream_count);
         report(
-            &format!("stream_id_snapshot/allocate/{stream_count}"),
+            &format!("advance_streams_non_blocking/allocate_no_io_pass/{stream_count}"),
             || {
-                std::hint::black_box(case.allocating_snapshot());
+                std::hint::black_box(case.allocating_progress_pass());
             },
         );
-        report(&format!("stream_id_snapshot/reuse/{stream_count}"), || {
-            std::hint::black_box(case.reused_snapshot());
-        });
+        report(
+            &format!("advance_streams_non_blocking/reuse_no_io_pass/{stream_count}"),
+            || {
+                std::hint::black_box(case.reused_progress_pass());
+            },
+        );
+        report(
+            &format!("advance_streams_non_blocking/production_function/{stream_count}"),
+            || {
+                std::hint::black_box(
+                    production_case
+                        .advance()
+                        .expect("production stream-progress allocation benchmark"),
+                );
+            },
+        );
     }
     for header_count in [5, 30] {
         let case = ResponseHeadersCase::new(header_count, 8443);
