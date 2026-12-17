@@ -24,6 +24,14 @@ const SOCKET_TOKEN: Token = Token(0);
 #[cfg(unix)]
 const WAKE_TOKEN: Token = Token(1);
 
+fn poll_timeout(has_in_flight_requests: bool) -> Duration {
+    if has_in_flight_requests {
+        Duration::from_millis(1)
+    } else {
+        Duration::from_millis(50)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ShutdownSignal(Arc<AtomicBool>);
 
@@ -439,11 +447,7 @@ where
         let mut worker = (runtime.factory)(runtime.socket)?;
         worker.set_shard_wake_signal(wake_signal);
         while !runtime.shutdown.load(Ordering::Relaxed) {
-            let timeout = if worker.has_in_flight_requests() {
-                Duration::from_millis(1)
-            } else {
-                Duration::from_millis(50)
-            };
+            let timeout = poll_timeout(worker.has_in_flight_requests());
             if let Err(error) = poll.poll(&mut events, Some(timeout)) {
                 if error.kind() == std::io::ErrorKind::Interrupted {
                     continue;
@@ -570,6 +574,43 @@ mod tests {
     use impulse_config::runtime::RuntimeDataPlaneTopology;
 
     use super::*;
+
+    #[test]
+    fn poll_timeout_tracks_whether_requests_are_in_flight() {
+        assert_eq!(poll_timeout(true), Duration::from_millis(1));
+        assert_eq!(poll_timeout(false), Duration::from_millis(50));
+    }
+
+    #[test]
+    fn poll_timeout_returns_to_idle_after_stream_removal_or_connection_drop() {
+        let active_count = Arc::new(AtomicUsize::new(0));
+        let mut streams = crate::ActiveStreams::with_counter(Arc::clone(&active_count));
+
+        // Completion, reset, timeout, and rejection all remove their stream entry.
+        for stream_id in 1..=4 {
+            streams.insert(stream_id, ());
+            assert_eq!(
+                poll_timeout(active_count.load(Ordering::Relaxed) != 0),
+                Duration::from_millis(1)
+            );
+            streams.remove(&stream_id);
+            assert_eq!(
+                poll_timeout(active_count.load(Ordering::Relaxed) != 0),
+                Duration::from_millis(50)
+            );
+        }
+
+        streams.insert(5, ());
+        assert_eq!(
+            poll_timeout(active_count.load(Ordering::Relaxed) != 0),
+            Duration::from_millis(1)
+        );
+        drop(streams);
+        assert_eq!(
+            poll_timeout(active_count.load(Ordering::Relaxed) != 0),
+            Duration::from_millis(50)
+        );
+    }
 
     struct NoopObserver;
 

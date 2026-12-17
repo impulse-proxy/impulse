@@ -2,7 +2,10 @@
 //! They keep private request-path types out of the crate's normal public API.
 
 use std::{
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -12,6 +15,7 @@ use impulse_config::{
     config::{AccessLog, ForwardedHeaderPolicy, Resilience, UpstreamHostPolicy},
 };
 use impulse_contracts::IngressProtocol;
+use impulse_http3_ingress::ActiveStreams;
 use impulse_lb::{BackendInput, upstream_pool::UpstreamPool};
 use impulse_plugins::{
     PluginConstructionInputs, UpstreamPluginInputs, compile_generation_plugin_plans,
@@ -77,6 +81,38 @@ pub fn connection_registry_round_trip() -> impl FnMut() -> usize {
     connection_registry_benchmark_round_trip()
 }
 
+pub struct ActiveStreamPollCase {
+    streams: Vec<ActiveStreams<()>>,
+    active_stream_count: Arc<AtomicUsize>,
+}
+
+impl ActiveStreamPollCase {
+    pub fn new(connection_count: usize, active_stream_count: usize) -> Self {
+        assert!(connection_count > 0);
+        let active_count = Arc::new(AtomicUsize::new(0));
+        let mut streams = (0..connection_count)
+            .map(|_| ActiveStreams::with_counter(Arc::clone(&active_count)))
+            .collect::<Vec<_>>();
+        for stream_id in 0..active_stream_count {
+            let connection_index = connection_count - 1 - stream_id % connection_count;
+            streams[connection_index].insert(stream_id as u64, ());
+        }
+
+        Self {
+            streams,
+            active_stream_count: active_count,
+        }
+    }
+
+    pub fn has_active_streams_by_scan(&self) -> bool {
+        self.streams.iter().any(|streams| !streams.is_empty())
+    }
+
+    pub fn has_active_streams_by_count(&self) -> bool {
+        self.active_stream_count.load(Ordering::Relaxed) != 0
+    }
+}
+
 pub struct RequestEnvelopeCase {
     state: DispatchReadyState,
     upstream_pool: Arc<RwLock<UpstreamPool>>,
@@ -121,7 +157,7 @@ impl RequestEnvelopeCase {
             route_id,
             upstream_id,
             backend_id,
-            backend_addr: backend_addr.to_string(),
+            backend_addr: Arc::clone(&backend_addr),
             backend_index: 0,
             upstream_name,
             route_reason:

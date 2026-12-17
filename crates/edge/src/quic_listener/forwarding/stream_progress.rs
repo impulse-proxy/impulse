@@ -199,7 +199,7 @@ impl Http3Service {
     ///    - `Error`    -> send 502, mark Failed
     /// 5. Remove streams in terminal phase (Completed / Failed).
     pub(in crate::quic_listener) fn advance_streams_non_blocking(
-        streams: &mut HashMap<u64, RequestEnvelope>,
+        streams: &mut impulse_http3_ingress::ActiveStreams<RequestEnvelope>,
         quic: &mut quiche::Connection,
         h3: &mut quiche::h3::Connection,
         exec_ctx: &ForwardingExecutionCtx<'_>,
