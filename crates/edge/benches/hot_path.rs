@@ -1,8 +1,8 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use impulse_edge::bench_support::{
     ActiveStreamPollCase, BenchmarkLbKeyCase, RequestEnvelopeCase, RequestValidationCase,
-    canonical_accept_encoding, connection_registry_round_trip, path_is_ambiguous,
-    response_cache_key_bytes,
+    StreamIdSnapshotCase, canonical_accept_encoding, connection_registry_round_trip,
+    path_is_ambiguous, response_cache_key_bytes,
 };
 
 fn request_validation(criterion: &mut Criterion) {
@@ -68,6 +68,20 @@ fn active_stream_poll(criterion: &mut Criterion) {
     group.finish();
 }
 
+fn stream_id_snapshot(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("hot_path/stream_progress/stream_id_snapshot");
+    for stream_count in [1, 10, 100] {
+        let mut case = StreamIdSnapshotCase::new(stream_count);
+        group.bench_function(BenchmarkId::new("allocate", stream_count), |bencher| {
+            bencher.iter(|| black_box(case.allocating_snapshot()));
+        });
+        group.bench_function(BenchmarkId::new("reuse", stream_count), |bencher| {
+            bencher.iter(|| black_box(case.reused_snapshot().len()));
+        });
+    }
+    group.finish();
+}
+
 #[cfg(feature = "response-compression")]
 fn response_processing(criterion: &mut Criterion) {
     let case = impulse_edge::bench_support::ResponseCompressionCase::new();
@@ -126,6 +140,7 @@ criterion_group!(
     request_validation,
     connection_registry,
     active_stream_poll,
+    stream_id_snapshot,
     response_processing,
     response_cache_key,
     request_envelope,

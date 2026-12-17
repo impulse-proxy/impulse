@@ -110,6 +110,11 @@ impl<S> ActiveStreams<S> {
         self.streams.iter_mut()
     }
 
+    pub fn copy_stream_ids_into(&self, stream_ids: &mut Vec<u64>) {
+        stream_ids.clear();
+        stream_ids.extend(self.streams.keys().copied());
+    }
+
     pub fn retain(&mut self, mut keep: impl FnMut(&u64, &mut S) -> bool) {
         let before = self.streams.len();
         self.streams.retain(|id, stream| keep(id, stream));
@@ -251,6 +256,7 @@ pub struct QuicConnection<S> {
     pub h3: Option<quiche::h3::Connection>,
     pub h3_config: Arc<quiche::h3::Config>,
     pub streams: ActiveStreams<S>,
+    pub stream_id_scratch: Vec<u64>,
     pub requests_seen: u64,
     pub peer_address: SocketAddr,
     pub last_activity: Instant,

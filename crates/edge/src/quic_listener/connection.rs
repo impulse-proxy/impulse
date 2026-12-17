@@ -215,6 +215,7 @@ impl Http3Service {
             h3: None,
             h3_config: self.h3_config.clone(),
             streams: self.connection_registry.new_streams(),
+            stream_id_scratch: Vec::new(),
             requests_seen: 0,
             peer_address: peer,
             last_activity: Instant::now(),

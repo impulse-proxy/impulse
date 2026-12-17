@@ -674,6 +674,7 @@ impl Http3Service {
 
         if let Err(e) = Self::advance_streams_non_blocking(
             &mut connection.streams,
+            &mut connection.stream_id_scratch,
             &mut connection.quic,
             &mut h3,
             exec_ctx,
