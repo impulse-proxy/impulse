@@ -10,8 +10,11 @@ impl MetricsSource for EdgeMetricsSource {
         let mut rendered = self.metrics.render_prometheus();
         let stats = impulse_utils::logger::file_log_stats();
         rendered.push_str(&format!(
-            "# HELP impulse_application_log_dropped_messages_total Application file log messages dropped by the queue or writer.\n# TYPE impulse_application_log_dropped_messages_total counter\nimpulse_application_log_dropped_messages_total {}\n# HELP impulse_application_log_write_failures_total Application file log write or flush failures.\n# TYPE impulse_application_log_write_failures_total counter\nimpulse_application_log_write_failures_total {}\n",
-            stats.dropped_messages, stats.write_failures
+            "# HELP impulse_application_log_dropped_messages_total Application file log messages dropped by the queue or writer.\n# TYPE impulse_application_log_dropped_messages_total counter\nimpulse_application_log_dropped_messages_total {}\n# HELP impulse_application_log_write_failures_total Application file log write or flush failures.\n# TYPE impulse_application_log_write_failures_total counter\nimpulse_application_log_write_failures_total {}\n# HELP impulse_control_api_audit_log_dropped_messages_total Control API audit log messages dropped by the queue or writer.\n# TYPE impulse_control_api_audit_log_dropped_messages_total counter\nimpulse_control_api_audit_log_dropped_messages_total {}\n# HELP impulse_control_api_audit_log_write_failures_total Control API audit log write or flush failures.\n# TYPE impulse_control_api_audit_log_write_failures_total counter\nimpulse_control_api_audit_log_write_failures_total {}\n",
+            stats.dropped_messages,
+            stats.write_failures,
+            stats.audit_dropped_messages,
+            stats.audit_write_failures
         ));
         rendered
     }
