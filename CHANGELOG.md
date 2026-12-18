@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-19
+
+### Fixed
+
+- Control API audit records are written by a dedicated bounded writer thread, so request handling no longer waits for filesystem I/O when it records an audit event. If that queue is full or a write fails, the record is dropped and counted in the new `impulse_control_api_audit_log_dropped_messages_total` and `impulse_control_api_audit_log_write_failures_total` counters. If the audit writer cannot start, audit records use the application log queue and a warning is logged. Shutdown flushes both queues within the existing two-second limit.
+- Response cache evictions caused by a compatible cache reload are recorded in the metrics of the active runtime generation, so `impulse_response_cache_outcomes_total{outcome="eviction"}` counts them.
+- The reload diff compares the normalized runtime configuration. Changes to listener, route and upstream, backend-policy, authentication admission and observability fields, and to backend TLS, authentication secret and Control API secret material are now detected, so a reload that changes them is no longer treated as unchanged.
+
+### Changed
+
+- The request path validates and canonicalizes a path once and reuses it for route lookup on HTTP/1.1, HTTP/2 and HTTP/3, instead of canonicalizing it again.
+- The routing trie skips nodes that hold no route when it looks for matches.
+- HTTP/3 request bodies read from the pool are split into production-sized chunks per read. A read of at least three chunks uses one pooled 64 KiB owner for all its slices; smaller reads use `Bytes` directly. Request bodies are unchanged.
+
+### Added
+
+- Benchmarks behind the `bench-support` feature for validated-path reuse, empty-node trie lookups and the body buffer pool (time and allocation counts). None of this is compiled without the feature.
+
+### Compatibility
+
+- No configuration key, default or wire behavior changed.
+- Control API audit records can now be dropped when the audit queue stays full or the file cannot be written, as application log messages already could. Alert on the two new `impulse_control_api_audit_log_*` counters if you rely on the audit file.
+
 ## [0.8.1] - 2026-12-16
 
 ### Fixed
