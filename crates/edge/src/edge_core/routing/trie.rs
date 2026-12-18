@@ -103,17 +103,48 @@ impl RouteTrie {
         method: Option<&str>,
         upstream_methods: &[Option<String>],
     ) -> Option<(IndexedRoute, Option<RouteDecisionReason>)> {
+        self.longest_prefix_with_reason_canonical_path_impl::<true>(path, method, upstream_methods)
+    }
+
+    /// Reference lookup that evaluates the matcher at every reached node,
+    /// including nodes without route candidates. Used by benchmarks.
+    #[cfg(any(test, feature = "bench-support"))]
+    pub fn longest_prefix_with_reason_canonical_path_matching_empty_nodes(
+        &self,
+        path: &str,
+        method: Option<&str>,
+        upstream_methods: &[Option<String>],
+    ) -> Option<(IndexedRoute, Option<RouteDecisionReason>)> {
+        self.longest_prefix_with_reason_canonical_path_impl::<false>(path, method, upstream_methods)
+    }
+
+    fn longest_prefix_with_reason_canonical_path_impl<const SKIP_EMPTY_NODES: bool>(
+        &self,
+        path: &str,
+        method: Option<&str>,
+        upstream_methods: &[Option<String>],
+    ) -> Option<(IndexedRoute, Option<RouteDecisionReason>)> {
         let mut node = &self.root;
-        let mut best =
-            best_matching_route_with_reason(&node.routes, path, method, upstream_methods, None);
+        let mut best = None;
+        if !SKIP_EMPTY_NODES || !node.routes.is_empty() {
+            best =
+                best_matching_route_with_reason(&node.routes, path, method, upstream_methods, best);
+        }
 
         for byte in path.as_bytes() {
             let Some(next) = node.child(*byte) else {
                 break;
             };
             node = next;
-            best =
-                best_matching_route_with_reason(&node.routes, path, method, upstream_methods, best);
+            if !SKIP_EMPTY_NODES || !node.routes.is_empty() {
+                best = best_matching_route_with_reason(
+                    &node.routes,
+                    path,
+                    method,
+                    upstream_methods,
+                    best,
+                );
+            }
         }
 
         best
@@ -201,5 +232,31 @@ mod tests {
                 Some(RouteDecisionReason::HostPathLongerOrEqual)
             ))
         );
+    }
+
+    #[test]
+    fn skipping_empty_nodes_preserves_route_and_reason() {
+        let mut trie = RouteTrie::default();
+        let upstream_methods = vec![None, Some("POST".to_string()), None];
+        trie.insert(None, route(0, 0));
+        let prefix = "/shared/long/prefix/admin";
+        trie.insert(Some(prefix), route(1, prefix.len()));
+        trie.insert(Some(prefix), route(2, prefix.len()));
+
+        for (path, method) in [
+            ("/shared/long/prefix/admin/child", Some("POST")),
+            ("/shared/long/prefix/missing", Some("GET")),
+            ("/unmatched/deep/path", None),
+        ] {
+            assert_eq!(
+                trie.longest_prefix_with_reason_canonical_path(path, method, &upstream_methods),
+                trie.longest_prefix_with_reason_canonical_path_matching_empty_nodes(
+                    path,
+                    method,
+                    &upstream_methods,
+                ),
+                "path: {path}, method: {method:?}"
+            );
+        }
     }
 }
