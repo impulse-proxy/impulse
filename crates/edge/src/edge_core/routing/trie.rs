@@ -105,20 +105,15 @@ impl RouteTrie {
     ) -> Option<(IndexedRoute, Option<RouteDecisionReason>)> {
         let mut node = &self.root;
         let mut best =
-            best_matching_route_with_reason(&node.routes, &path, method, upstream_methods, None);
+            best_matching_route_with_reason(&node.routes, path, method, upstream_methods, None);
 
         for byte in path.as_bytes() {
             let Some(next) = node.child(*byte) else {
                 break;
             };
             node = next;
-            best = best_matching_route_with_reason(
-                &node.routes,
-                &path,
-                method,
-                upstream_methods,
-                best,
-            );
+            best =
+                best_matching_route_with_reason(&node.routes, path, method, upstream_methods, best);
         }
 
         best
