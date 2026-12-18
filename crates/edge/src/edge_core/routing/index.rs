@@ -187,10 +187,21 @@ impl RouteIndex {
         host: Option<&str>,
         method: Option<&str>,
     ) -> Option<RouteDecision> {
+        let path = crate::routing::util::canonical_uri_path(path);
+        self.lookup_with_decision_for_canonical_path(&path, host, method)
+    }
+
+    /// Looks up a query-free path already canonicalized by request validation.
+    pub fn lookup_with_decision_for_canonical_path(
+        &self,
+        path: &str,
+        host: Option<&str>,
+        method: Option<&str>,
+    ) -> Option<RouteDecision> {
         let host_best = host
             .and_then(normalize_host_for_routing)
             .and_then(|normalized_host| {
-                self.lookup_host_candidate(path, normalized_host.as_ref(), method)
+                self.lookup_host_candidate_canonical_path(path, normalized_host.as_ref(), method)
             });
 
         let host_match_determines_route_and_reason = host_best.is_some_and(|best| {
@@ -201,7 +212,7 @@ impl RouteIndex {
             None
         } else {
             self.default_trie
-                .longest_prefix_with_reason(path, method, &self.upstream_methods)
+                .longest_prefix_with_reason_canonical_path(path, method, &self.upstream_methods)
                 .map(|(route, decision_reason)| HostLookupResult {
                     candidate: RouteCandidate {
                         route,
@@ -312,6 +323,7 @@ impl RouteIndex {
         }
     }
 
+    #[cfg(test)]
     fn lookup_host_candidate(
         &self,
         path: &str,
@@ -357,6 +369,51 @@ impl RouteIndex {
             remaining = suffix;
         }
 
+        prefer_host_lookup_result(wildcard_best, exact_best)
+    }
+
+    fn lookup_host_candidate_canonical_path(
+        &self,
+        path: &str,
+        normalized_host: &str,
+        method: Option<&str>,
+    ) -> Option<HostLookupResult> {
+        let exact_best = self
+            .host_tries
+            .get(normalized_host)
+            .and_then(|trie| {
+                trie.longest_prefix_with_reason_canonical_path(path, method, &self.upstream_methods)
+            })
+            .map(|(route, decision_reason)| HostLookupResult {
+                candidate: RouteCandidate {
+                    route,
+                    host_match_kind: HostMatchKind::Exact,
+                    wildcard_suffix_len: 0,
+                },
+                decision_reason,
+            });
+        let mut wildcard_best = None;
+        let mut remaining = normalized_host;
+        while let Some(dot_idx) = remaining.find('.') {
+            let suffix = &remaining[dot_idx + 1..];
+            if suffix.is_empty() {
+                break;
+            }
+            if let Some(trie) = self.wildcard_host_tries.get(suffix) {
+                let candidate = trie
+                    .longest_prefix_with_reason_canonical_path(path, method, &self.upstream_methods)
+                    .map(|(route, decision_reason)| HostLookupResult {
+                        candidate: RouteCandidate {
+                            route,
+                            host_match_kind: HostMatchKind::Wildcard,
+                            wildcard_suffix_len: suffix.len(),
+                        },
+                        decision_reason,
+                    });
+                wildcard_best = prefer_host_lookup_result(wildcard_best, candidate);
+            }
+            remaining = suffix;
+        }
         prefer_host_lookup_result(wildcard_best, exact_best)
     }
 }
@@ -551,6 +608,24 @@ mod tests {
             "connect_only"
         );
         assert_eq!(decision.reason, RouteDecisionReason::DefaultPathLonger);
+    }
+
+    #[test]
+    fn canonical_path_lookup_matches_raw_lookup_semantics() {
+        let upstreams = HashMap::from([("admin".to_string(), upstream("/admin", None, None))]);
+        let index = RouteIndex::from_upstreams(&upstreams);
+
+        for (target, canonical_path) in [
+            ("/admin", "/admin"),
+            ("/admin?next=/", "/admin"),
+            ("/%61dmin?next=/", "/admin"),
+        ] {
+            assert_eq!(
+                index.lookup_with_decision_for_method(target, None, Some("GET")),
+                index.lookup_with_decision_for_canonical_path(canonical_path, None, Some("GET")),
+                "target: {target}"
+            );
+        }
     }
 
     #[test]
