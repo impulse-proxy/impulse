@@ -32,6 +32,7 @@ use crate::{
     resilience::runtime::RuntimeResilience,
     routing::index::RouteIndex,
     runtime::{
+        body_buffer_pool::BodyBufferPool,
         connection::{
             request::{PendingForward, RequestEnvelope},
             stream::{
@@ -41,6 +42,70 @@ use crate::{
         listener::connection_registry_benchmark_round_trip,
     },
 };
+
+/// Models one request body's production-sized chunk copies into queued Bytes.
+pub struct RequestBodyChunkCase {
+    source: Vec<u8>,
+    pool: BodyBufferPool,
+    chunks: Vec<Bytes>,
+}
+
+impl RequestBodyChunkCase {
+    pub fn new(body_bytes: usize) -> Self {
+        let read_count = body_bytes.div_ceil(crate::constants::MAX_DATAGRAM_SIZE_BYTES);
+        let chunks_per_read = crate::constants::MAX_DATAGRAM_SIZE_BYTES
+            .div_ceil(crate::constants::REQUEST_CHUNK_BYTES_LIMIT);
+        let chunk_count = read_count.saturating_mul(chunks_per_read);
+        let pool = BodyBufferPool::default();
+        pool.prime_benchmark_lock();
+        Self {
+            source: vec![b'x'; body_bytes],
+            pool,
+            chunks: Vec::with_capacity(chunk_count),
+        }
+    }
+
+    pub fn copy_with_pool(&mut self) -> usize {
+        self.chunks.clear();
+        for read in self
+            .source
+            .chunks(crate::constants::MAX_DATAGRAM_SIZE_BYTES)
+        {
+            self.chunks.extend(self.pool.copy_chunks(read));
+        }
+        self.chunks.len()
+    }
+
+    pub fn copy_with_pool_per_chunk(&mut self) -> usize {
+        self.chunks.clear();
+        for read in self
+            .source
+            .chunks(crate::constants::MAX_DATAGRAM_SIZE_BYTES)
+        {
+            for chunk in read.chunks(crate::constants::REQUEST_CHUNK_BYTES_LIMIT) {
+                self.chunks.push(self.pool.copy_bytes(chunk));
+            }
+        }
+        self.chunks.len()
+    }
+
+    pub fn copy_directly(&mut self) -> usize {
+        self.chunks.clear();
+        for read in self
+            .source
+            .chunks(crate::constants::MAX_DATAGRAM_SIZE_BYTES)
+        {
+            for chunk in read.chunks(crate::constants::REQUEST_CHUNK_BYTES_LIMIT) {
+                self.chunks.push(Bytes::copy_from_slice(chunk));
+            }
+        }
+        self.chunks.len()
+    }
+
+    pub fn release_chunks(&mut self) {
+        self.chunks.clear();
+    }
+}
 
 pub fn path_is_ambiguous(path: &str) -> bool {
     request_path_is_ambiguous(path)

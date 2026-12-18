@@ -96,6 +96,16 @@ harness = false
 required-features = ["bench-support"]
 
 [[bench]]
+name = "body_buffer_pool"
+harness = false
+required-features = ["bench-support"]
+
+[[bench]]
+name = "body_buffer_pool_allocations"
+harness = false
+required-features = ["bench-support"]
+
+[[bench]]
 name = "hot_path_allocations"
 harness = false
 required-features = ["bench-support"]
