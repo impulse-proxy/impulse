@@ -620,9 +620,10 @@ mod tests {
 
     use impulse_config::{
         config::{
-            Backend, ClientAuth, Config as ImpulseConfigConfig, Listen, LoadBalancing, Log,
-            LogFile, LogFormat, Observability, Performance, Resilience, RouteMatch, Security, Tls,
-            Upstream, UpstreamTls,
+            ApiKeyAuth, Backend, ClientAuth, Config as ImpulseConfigConfig, ExternalAuth,
+            ExternalAuthRequestHeader, Listen, LoadBalancing, Log, LogFile, LogFormat,
+            Observability, Performance, Resilience, RouteMatch, Security, Tls, Upstream,
+            UpstreamTls,
         },
         runtime::RuntimeConfig,
     };
@@ -1276,6 +1277,127 @@ mod tests {
                     .render_prometheus()
                     .contains("impulse_response_cache_outcomes_total{outcome=\"eviction\"} 1\n")
             );
+        }
+
+        #[test]
+        fn reload_diff_detects_backend_listener_and_auth_field_changes_safely() {
+            let dir = tempdir().expect("tempdir");
+            let (cert, key) = write_test_cert_for_name(dir.path(), "server", "api.example.com");
+            let (next_cert, next_key) =
+                write_test_cert_for_name(dir.path(), "server-next", "api.example.com");
+            let mut current_config = test_config(cert, key, "127.0.0.1:7001");
+            {
+                let api = current_config
+                    .upstream
+                    .get_mut("api")
+                    .expect("api upstream");
+                api.auth.api_key = Some(ApiKeyAuth {
+                    header_name: "x-api-key".to_string(),
+                    keys: vec!["old-api-key-sentinel".to_string()],
+                });
+            }
+
+            let mut next_config = current_config.clone();
+            next_config.listen.tls.cert = next_cert;
+            next_config.listen.tls.key = next_key;
+            let api = next_config.upstream.get_mut("api").expect("api upstream");
+            api.backends[0].address = "127.0.0.1:7002".to_string();
+            api.backends[0].weight = 9;
+            api.auth.api_key = Some(ApiKeyAuth {
+                header_name: "x-api-key".to_string(),
+                keys: vec!["new-api-key-sentinel".to_string()],
+            });
+
+            let current = runtime_bundle_from_config(1, "current.yaml", &current_config);
+            let next = runtime_bundle_from_config(2, "next.yaml", &next_config);
+            let diff = crate::runtime::activation::build_reload_diff_for_test(&current, &next);
+            let entry = |domain: &str| {
+                diff.entries
+                    .iter()
+                    .find(|entry| entry.domain == domain)
+                    .expect("diff domain")
+            };
+
+            let listeners = entry("listeners");
+            assert_eq!(
+                listeners.change,
+                crate::runtime::activation::ReloadChangeKind::Modified
+            );
+            assert!(listeners.summary.contains("server-next.pem"));
+
+            let backends = entry("backend_policies");
+            assert_eq!(
+                backends.change,
+                crate::runtime::activation::ReloadChangeKind::Modified
+            );
+            assert!(backends.summary.contains("127.0.0.1:7001"));
+            assert!(backends.summary.contains("127.0.0.1:7002"));
+            assert!(backends.summary.contains(":9:"));
+
+            let auth = entry("auth_admission_resilience");
+            assert_eq!(
+                auth.change,
+                crate::runtime::activation::ReloadChangeKind::Modified
+            );
+            assert!(auth.summary.contains("sensitive_values=changed"));
+            for secret in ["old-api-key-sentinel", "new-api-key-sentinel"] {
+                assert!(!auth.summary.contains(secret), "summary leaked {secret}");
+            }
+
+            let mut external_before = current_config.clone();
+            let api = external_before
+                .upstream
+                .get_mut("api")
+                .expect("api upstream");
+            api.auth.api_key = None;
+            api.auth.external_auth = Some(ExternalAuth::Http {
+                endpoint: "https://auth-before.example.com/check".to_string(),
+                request_headers: vec![ExternalAuthRequestHeader {
+                    name: "x-service-token".to_string(),
+                    value: "old-header-secret-sentinel".to_string(),
+                }],
+                response_header_allowlist: Vec::new(),
+                timeout_ms: 1_000,
+                failure_mode: Default::default(),
+            });
+            let mut external_after = external_before.clone();
+            external_after
+                .upstream
+                .get_mut("api")
+                .expect("api upstream")
+                .auth
+                .external_auth = Some(ExternalAuth::Http {
+                endpoint: "https://auth-after.example.com/check".to_string(),
+                request_headers: vec![ExternalAuthRequestHeader {
+                    name: "x-service-token".to_string(),
+                    value: "new-header-secret-sentinel".to_string(),
+                }],
+                response_header_allowlist: Vec::new(),
+                timeout_ms: 1_000,
+                failure_mode: Default::default(),
+            });
+            let external_before =
+                runtime_bundle_from_config(3, "external-before.yaml", &external_before);
+            let external_after =
+                runtime_bundle_from_config(4, "external-after.yaml", &external_after);
+            let external_diff = crate::runtime::activation::build_reload_diff_for_test(
+                &external_before,
+                &external_after,
+            );
+            let external_auth = external_diff
+                .entries
+                .iter()
+                .find(|entry| entry.domain == "auth_admission_resilience")
+                .expect("auth diff domain");
+            assert_eq!(
+                external_auth.change,
+                crate::runtime::activation::ReloadChangeKind::Modified
+            );
+            assert!(external_auth.summary.contains("auth-before.example.com"));
+            assert!(external_auth.summary.contains("auth-after.example.com"));
+            assert!(external_auth.summary.contains("sensitive_values=changed"));
+            assert!(!external_auth.summary.contains("old-header-secret-sentinel"));
+            assert!(!external_auth.summary.contains("new-header-secret-sentinel"));
         }
 
         #[test]

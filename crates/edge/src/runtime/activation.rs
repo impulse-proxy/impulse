@@ -24,6 +24,14 @@ mod swap;
 
 pub(crate) use self::service::RuntimeActivationService;
 
+#[cfg(test)]
+pub(crate) fn build_reload_diff_for_test(
+    current: &crate::runtime::bundle::RuntimeBundle,
+    next: &crate::runtime::bundle::RuntimeBundle,
+) -> ReloadDiff {
+    diff::build_reload_diff(current, next, std::collections::HashSet::new())
+}
+
 /// Milliseconds since the Unix epoch.
 ///
 /// Stored as an integer so the activation contract stays transport-agnostic and
