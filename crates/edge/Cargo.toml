@@ -86,6 +86,11 @@ harness = false
 required-features = ["bench-support"]
 
 [[bench]]
+name = "validated_path_lookup"
+harness = false
+required-features = ["bench-support"]
+
+[[bench]]
 name = "hot_path_allocations"
 harness = false
 required-features = ["bench-support"]

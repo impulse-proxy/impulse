@@ -338,6 +338,10 @@ pub(crate) fn parse_content_length_values<'a>(
 mod tests {
     use super::*;
 
+    fn resilience() -> RuntimeResilience {
+        RuntimeResilience::from_config(&impulse_config::config::Resilience::default(), 1024)
+    }
+
     #[test]
     fn rejects_duplicate_host_fields_before_request_normalization() {
         let mut headers = http::HeaderMap::new();
@@ -365,5 +369,34 @@ mod tests {
         assert_eq!(error.0, http::StatusCode::BAD_REQUEST);
         assert_eq!(error.1, b"duplicate host header\n");
         assert!(!error.2);
+    }
+
+    #[test]
+    fn validated_route_path_is_canonical_and_excludes_query() {
+        let method = http::Method::GET;
+        let uri = "/%61dmin?next=%2F"
+            .parse::<http::Uri>()
+            .expect("request URI");
+        let validated =
+            validate_http_request_parts(&method, &uri, &http::HeaderMap::new(), &resilience())
+                .expect("unreserved escape should be accepted");
+
+        assert_eq!(validated.path, "/admin?next=%2F");
+        assert_eq!(validated.route_path(), "/admin");
+    }
+
+    #[test]
+    fn validation_still_rejects_ambiguous_paths() {
+        let method = http::Method::GET;
+        for path in ["/a/../admin", "//admin", "/admin%2Fsettings"] {
+            let uri = path.parse::<http::Uri>().expect("request URI");
+            assert_eq!(
+                validate_http_request_parts(&method, &uri, &http::HeaderMap::new(), &resilience(),)
+                    .expect_err("ambiguous paths must remain rejected")
+                    .0,
+                http::StatusCode::BAD_REQUEST,
+                "path: {path}"
+            );
+        }
     }
 }

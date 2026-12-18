@@ -30,6 +30,7 @@ use crate::{
         routing::util::request_path_is_ambiguous,
     },
     resilience::runtime::RuntimeResilience,
+    routing::index::RouteIndex,
     runtime::{
         connection::{
             request::{PendingForward, RequestEnvelope},
@@ -53,9 +54,9 @@ pub struct RequestValidationCase {
 }
 
 impl RequestValidationCase {
-    pub fn common() -> Self {
+    pub fn for_target(target: &str) -> Self {
         let method = Method::GET;
-        let uri = "/api/items?limit=20".parse().expect("benchmark URI");
+        let uri = target.parse().expect("benchmark URI");
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("api.example.com"));
         Self {
@@ -64,6 +65,10 @@ impl RequestValidationCase {
             headers,
             resilience: RuntimeResilience::from_config(&Resilience::default(), 1024),
         }
+    }
+
+    pub fn common() -> Self {
+        Self::for_target("/api/items?limit=20")
     }
 
     pub fn canonical_escape() -> Self {
@@ -75,6 +80,32 @@ impl RequestValidationCase {
     pub fn validate(&self) -> bool {
         validate_http_request_parts(&self.method, &self.uri, &self.headers, &self.resilience)
             .is_ok()
+    }
+
+    pub fn validate_then_lookup_recanonicalizing(
+        &self,
+        index: &RouteIndex,
+        host: Option<&str>,
+    ) -> Option<crate::routing::decision::RouteDecision> {
+        let validated =
+            validate_http_request_parts(&self.method, &self.uri, &self.headers, &self.resilience)
+                .ok()?;
+        index.lookup_with_decision_for_method(&validated.path, host, Some(&validated.method))
+    }
+
+    pub fn validate_then_lookup_reusing_canonical_path(
+        &self,
+        index: &RouteIndex,
+        host: Option<&str>,
+    ) -> Option<crate::routing::decision::RouteDecision> {
+        let validated =
+            validate_http_request_parts(&self.method, &self.uri, &self.headers, &self.resilience)
+                .ok()?;
+        index.lookup_with_decision_for_canonical_path(
+            validated.route_path(),
+            host,
+            Some(&validated.method),
+        )
     }
 }
 

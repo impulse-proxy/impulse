@@ -611,6 +611,24 @@ mod tests {
     }
 
     #[test]
+    fn canonical_path_lookup_matches_raw_lookup_semantics() {
+        let upstreams = HashMap::from([("admin".to_string(), upstream("/admin", None, None))]);
+        let index = RouteIndex::from_upstreams(&upstreams);
+
+        for (target, canonical_path) in [
+            ("/admin", "/admin"),
+            ("/admin?next=/", "/admin"),
+            ("/%61dmin?next=/", "/admin"),
+        ] {
+            assert_eq!(
+                index.lookup_with_decision_for_method(target, None, Some("GET")),
+                index.lookup_with_decision_for_canonical_path(canonical_path, None, Some("GET")),
+                "target: {target}"
+            );
+        }
+    }
+
+    #[test]
     fn lookup_with_decision_prefers_longer_default_path_when_host_route_is_shorter() {
         let upstreams = HashMap::from([
             (
