@@ -8,14 +8,14 @@ use crate::{
 pub(crate) fn resolve_route(
     generation: &RuntimeGenerationState,
     method: &str,
-    path: &str,
+    route_path: &str,
     authority: Option<&str>,
 ) -> Result<ResolvedRouteTarget, RouteResolutionError> {
-    let matched = resolve_route_match(
+    let matched = resolve_canonical_route_match(
         &generation.routing_index,
         &generation.identities,
         method,
-        path,
+        route_path,
         authority,
     )?;
     let runtime = generation
@@ -33,7 +33,35 @@ pub(crate) fn resolve_route(
     })
 }
 
+fn resolve_canonical_route_match(
+    routing_index: &RouteIndex,
+    identities: &RuntimeIdentities,
+    method: &str,
+    route_path: &str,
+    authority: Option<&str>,
+) -> Result<ResolvedRouteMatch, RouteResolutionError> {
+    if method.is_empty() || route_path.is_empty() {
+        return Err(RouteResolutionError::EmptyMethodOrPath);
+    }
+    let route = routing_index
+        .lookup_with_decision_for_canonical_path(route_path, authority, Some(method))
+        .ok_or(RouteResolutionError::NoRoute)?;
+    Ok(ResolvedRouteMatch {
+        route_id: route.route_id,
+        upstream_id: route.upstream_id,
+        upstream_name: identities
+            .upstream_display_name(route.upstream_id)
+            .ok_or(RouteResolutionError::MissingUpstreamDisplayName)?,
+        matched_path_len: route.matched_path_len,
+        host_specific: route.host_specific,
+        #[cfg(test)]
+        method_specific: route.method_specific,
+        reason: route.reason,
+    })
+}
+
 /// Resolves route-match metadata without generation-owned execution state.
+#[cfg(test)]
 pub(crate) fn resolve_route_match(
     routing_index: &RouteIndex,
     identities: &RuntimeIdentities,

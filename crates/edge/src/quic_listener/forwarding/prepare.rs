@@ -211,6 +211,7 @@ pub(super) struct RequestRoutingInput<'a> {
     pub(super) peer_address: SocketAddr,
     pub(super) sticky_cid_key: &'a str,
     pub(super) intake: IntakeRequestDescriptor<'a>,
+    pub(super) route_path: &'a str,
 }
 
 /// Request-scoped configuration applied when finalizing the request envelope.
@@ -518,6 +519,7 @@ impl Http3Service {
             peer_address,
             sticky_cid_key,
             intake,
+            route_path,
         } = request;
         let IntakeRequestDescriptor {
             request_id,
@@ -571,6 +573,7 @@ impl Http3Service {
                 request: RequestExecutionInput {
                     method,
                     path,
+                    route_path,
                     authority,
                     peer_address,
                 },

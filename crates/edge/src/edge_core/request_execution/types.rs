@@ -18,6 +18,8 @@ pub(crate) type RequestHeaderLookup<'a> = dyn Fn(&str) -> Option<&'a str> + Sync
 pub(crate) struct RequestExecutionInput<'a> {
     pub(crate) method: &'a str,
     pub(crate) path: &'a str,
+    /// Query-free canonical path produced by request validation.
+    pub(crate) route_path: &'a str,
     pub(crate) authority: Option<&'a str>,
     pub(crate) peer_address: SocketAddr,
 }

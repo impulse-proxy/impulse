@@ -1064,6 +1064,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
             .await?;
             return Ok(true);
         };
+        let route_path = validated.route_path();
         let request_head = validated.head();
         let request_headers = &request.headers;
         let plugin_header_lookup =
@@ -1075,6 +1076,7 @@ impl ProxyHttp for PingoraEdgeRequestService {
                     request: RequestExecutionInput {
                         method: request_head.method,
                         path: request_head.path,
+                        route_path,
                         authority: request_head.authority,
                         peer_address,
                     },

@@ -23,8 +23,7 @@ use impulse_plugins::{
     compiled_plugin_catalog,
 };
 
-pub use crate::BenchmarkLbKeyCase;
-pub use crate::quic_listener::BenchmarkStreamProgressCase;
+pub use crate::{BenchmarkLbKeyCase, quic_listener::BenchmarkStreamProgressCase};
 use crate::{
     edge_core::{
         request_completion::RequestCompletion, request_validation::validate_http_request_parts,

@@ -86,7 +86,7 @@ impl<'a> EdgeRequestService<'a> {
         let route = resolve_route(
             self.generation,
             request.method,
-            request.path,
+            request.route_path,
             request.authority,
         )?;
         let upstream_policy = route.runtime.upstream_policy.as_ref();

@@ -819,6 +819,7 @@ impl Http3Service {
                             continue;
                         }
                     };
+                    let route_path = request.route_path();
                     let request_head = request.head();
                     let content_length = request.content_length;
                     let websocket_tunnel = request.websocket_tunnel;
@@ -892,6 +893,7 @@ impl Http3Service {
                                 tunnel_mode,
                                 tracing_enabled,
                             },
+                            route_path,
                         },
                         shared_ctx,
                     )? {

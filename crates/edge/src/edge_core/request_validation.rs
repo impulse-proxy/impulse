@@ -13,12 +13,17 @@ pub(crate) type RequestValidationError = (http::StatusCode, &'static [u8], bool)
 pub(crate) struct RequestValidationResult<'a> {
     pub(crate) method: Cow<'a, str>,
     pub(crate) path: Cow<'a, str>,
+    route_path_len: usize,
     pub(crate) authority: Option<String>,
     pub(crate) content_length: Option<usize>,
     pub(crate) websocket_tunnel: bool,
 }
 
 impl RequestValidationResult<'_> {
+    pub(crate) fn route_path(&self) -> &str {
+        &self.path[..self.route_path_len]
+    }
+
     pub(crate) fn head(&self) -> RequestHeadView<'_> {
         RequestHeadView::new(&self.method, &self.path, self.authority.as_deref())
     }
@@ -287,9 +292,13 @@ pub(crate) fn validate_request_parts<'a>(
         ));
     }
 
+    let route_path_len = path
+        .split_once('?')
+        .map_or(path.len(), |(path, _)| path.len());
     Ok(RequestValidationResult {
         method,
         path,
+        route_path_len,
         authority: authority.or(host),
         content_length,
         websocket_tunnel,

@@ -93,6 +93,16 @@ impl RouteTrie {
         upstream_methods: &[Option<String>],
     ) -> Option<(IndexedRoute, Option<RouteDecisionReason>)> {
         let path = canonical_uri_path(path_and_query);
+        self.longest_prefix_with_reason_canonical_path(&path, method, upstream_methods)
+    }
+
+    /// Looks up a path that has already been canonicalized and stripped of its query.
+    pub fn longest_prefix_with_reason_canonical_path(
+        &self,
+        path: &str,
+        method: Option<&str>,
+        upstream_methods: &[Option<String>],
+    ) -> Option<(IndexedRoute, Option<RouteDecisionReason>)> {
         let mut node = &self.root;
         let mut best =
             best_matching_route_with_reason(&node.routes, &path, method, upstream_methods, None);
