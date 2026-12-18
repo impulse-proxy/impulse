@@ -144,11 +144,10 @@ impl RuntimeBundleHandle {
         // here (see `begin_drain`/`begin_shutdown`).
         let lifecycle = RuntimeLifecycleState::new();
         let _ = lifecycle.mark_running();
+        let bundle = Arc::new(bundle);
+        let inner = Arc::new(RwLock::new(Arc::clone(&bundle)));
         #[cfg(feature = "response-cache")]
-        let response_cache = RuntimeCacheStorage::new(
-            &bundle.runtime_config,
-            Arc::clone(&bundle.shared_state.shared_services().metrics),
-        );
+        let response_cache = RuntimeCacheStorage::new(&bundle.runtime_config, Arc::clone(&inner));
         bundle
             .shared_state
             .generation_state()
@@ -160,7 +159,7 @@ impl RuntimeBundleHandle {
             .process_tasks
             .activate();
         let handle = Self {
-            inner: Arc::new(RwLock::new(Arc::new(bundle))),
+            inner,
             #[cfg(feature = "response-cache")]
             response_cache,
             history: Arc::new(RwLock::new(VecDeque::new())),
@@ -1236,6 +1235,47 @@ mod tests {
                 .replace(incompatible)
                 .expect("incompatible activation");
             assert_eq!(handle.current_with_response_cache_namespace().1, 3);
+        }
+
+        #[cfg(feature = "response-cache")]
+        #[test]
+        fn compatible_cache_reload_records_evictions_in_active_metrics() {
+            let dir = tempdir().expect("tempdir");
+            let (cert, key) = write_test_cert_for_name(dir.path(), "server", "api.example.com");
+            let mut config = test_config(cert, key, "127.0.0.1:7001");
+            let cache_policy = &mut config.upstream.get_mut("api").expect("api upstream").cache;
+            cache_policy.enabled = true;
+            cache_policy.max_entries = 1;
+
+            let initial = runtime_bundle_from_config(1, "initial.yaml", &config);
+            let handle = RuntimeBundleHandle::new(initial);
+            let initial_metrics = Arc::clone(&handle.current_view().shared_services().metrics);
+            let cache = handle.response_cache().expect("configured response cache");
+            assert_eq!(cache.admit_test_entry("first"), 0);
+            assert_eq!(cache.admit_test_entry("second"), 1);
+            assert!(
+                initial_metrics
+                    .render_prometheus()
+                    .contains("impulse_response_cache_outcomes_total{outcome=\"eviction\"} 1\n")
+            );
+
+            let compatible = runtime_bundle_from_config(2, "compatible.yaml", &config);
+            handle.replace(compatible).expect("compatible activation");
+            let active_metrics = Arc::clone(&handle.current_view().shared_services().metrics);
+            assert!(!Arc::ptr_eq(&initial_metrics, &active_metrics));
+            assert_eq!(handle.current_with_response_cache_namespace().1, 1);
+
+            assert_eq!(cache.admit_test_entry("third"), 1);
+            assert!(
+                initial_metrics
+                    .render_prometheus()
+                    .contains("impulse_response_cache_outcomes_total{outcome=\"eviction\"} 1\n")
+            );
+            assert!(
+                active_metrics
+                    .render_prometheus()
+                    .contains("impulse_response_cache_outcomes_total{outcome=\"eviction\"} 1\n")
+            );
         }
 
         #[test]
