@@ -1022,12 +1022,10 @@ impl Http3Service {
                                         Ok(next_state) => {
                                             req.set_body_bytes_received(next_state.bytes_received);
 
-                                            for chunk_slice in worker_context.body_buf[..read]
-                                                .chunks(REQUEST_CHUNK_BYTES_LIMIT)
+                                            for chunk in request_config
+                                                .body_buffer_pool
+                                                .copy_chunks(&worker_context.body_buf[..read])
                                             {
-                                                let chunk = request_config
-                                                    .body_buffer_pool
-                                                    .copy_bytes(chunk_slice);
                                                 if let Err(err) = Self::enqueue_request_chunk(
                                                     req,
                                                     chunk,

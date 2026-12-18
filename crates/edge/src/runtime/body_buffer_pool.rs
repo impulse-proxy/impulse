@@ -8,6 +8,8 @@ use bytes::Bytes;
 /// Buffer capacities handed out by the pool, smallest first. A request chunk is
 /// served from the smallest tier that fits it; anything larger bypasses the pool.
 const BODY_BUFFER_TIERS: [usize; 3] = [4 * 1024, 16 * 1024, 64 * 1024];
+/// Use the 64 KiB tier only when an ingress read is at least three output chunks.
+const BODY_BUFFER_POOL_MIN_READ_BYTES: usize = crate::constants::REQUEST_CHUNK_BYTES_LIMIT * 3;
 /// Idle buffers kept per tier, which bounds idle memory at
 /// `MAX_BUFFERS_PER_TIER * sum(BODY_BUFFER_TIERS)` (672 KiB) per pool.
 const MAX_BUFFERS_PER_TIER: usize = 8;
@@ -28,6 +30,23 @@ pub(crate) struct BodyBufferPool {
 }
 
 impl BodyBufferPool {
+    /// Copy one ingress read and expose its data in production-sized chunks.
+    /// Large reads use one pooled owner for all output slices; smaller reads use
+    /// `Bytes` storage directly to avoid the pooled-owner wrapper.
+    pub(crate) fn copy_chunks(&self, source: &[u8]) -> RequestBodyChunks {
+        let bytes = if source.len() > BODY_BUFFER_POOL_MIN_READ_BYTES {
+            self.copy_bytes(source)
+        } else {
+            Bytes::copy_from_slice(source)
+        };
+        RequestBodyChunks { bytes, next: 0 }
+    }
+
+    #[cfg(feature = "bench-support")]
+    pub(crate) fn prime_benchmark_lock(&self) {
+        drop(self.state.try_lock());
+    }
+
     /// Copy `source` into pooled storage and return it as `Bytes`.
     ///
     /// The returned `Bytes` owns its buffer. When the last handle to it (including
@@ -60,6 +79,31 @@ impl BodyBufferPool {
             Err(TryLockError::WouldBlock) => None,
         };
         pooled.unwrap_or_else(|| Vec::with_capacity(BODY_BUFFER_TIERS[tier]))
+    }
+}
+
+pub(crate) struct RequestBodyChunks {
+    bytes: Bytes,
+    next: usize,
+}
+
+impl Iterator for RequestBodyChunks {
+    type Item = Bytes;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next >= self.bytes.len() {
+            return None;
+        }
+        let start = self.next;
+        let end = start
+            .saturating_add(crate::constants::REQUEST_CHUNK_BYTES_LIMIT)
+            .min(self.bytes.len());
+        self.next = end;
+        if start == 0 && end == self.bytes.len() {
+            Some(std::mem::replace(&mut self.bytes, Bytes::new()))
+        } else {
+            Some(self.bytes.slice(start..end))
+        }
     }
 }
 
@@ -138,6 +182,43 @@ mod tests {
             assert_eq!(bytes.len(), len);
             assert_eq!(&bytes[..], &source[..], "content differs at len {len}");
         }
+    }
+
+    #[test]
+    fn copied_read_is_split_into_owned_request_chunks() {
+        let pool = BodyBufferPool::default();
+        let source = pattern(crate::constants::REQUEST_CHUNK_BYTES_LIMIT * 3 + 1);
+        let chunks = pool.copy_chunks(&source).collect::<Vec<_>>();
+
+        assert_eq!(chunks.len(), 4);
+        assert_eq!(chunks[0].len(), crate::constants::REQUEST_CHUNK_BYTES_LIMIT);
+        assert_eq!(chunks[1].len(), crate::constants::REQUEST_CHUNK_BYTES_LIMIT);
+        assert_eq!(chunks[2].len(), crate::constants::REQUEST_CHUNK_BYTES_LIMIT);
+        assert_eq!(chunks[3].len(), 1);
+        assert_eq!(
+            chunks
+                .iter()
+                .flat_map(|chunk| chunk.iter())
+                .copied()
+                .collect::<Vec<_>>(),
+            source
+        );
+        assert_eq!(pooled(&pool, 2), 0, "all slices keep the owner alive");
+
+        drop(chunks);
+        assert_eq!(pooled(&pool, 2), 1, "the final slice returns the owner");
+    }
+
+    #[test]
+    fn small_copied_reads_use_direct_bytes_storage() {
+        let pool = BodyBufferPool::default();
+        let source = pattern(1024);
+        let chunks = pool.copy_chunks(&source).collect::<Vec<_>>();
+
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(&chunks[0][..], &source);
+        drop(chunks);
+        assert!((0..BODY_BUFFER_TIERS.len()).all(|tier| pooled(&pool, tier) == 0));
     }
 
     #[test]
@@ -222,9 +303,14 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let worker_pool = Arc::clone(&pool);
         let worker = thread::spawn(move || {
-            let bytes = worker_pool.copy_bytes(&pattern(100));
-            let matches = bytes[..] == pattern(100)[..];
-            drop(bytes);
+            let source = pattern(crate::constants::REQUEST_CHUNK_BYTES_LIMIT * 3 + 1);
+            let chunks = worker_pool.copy_chunks(&source).collect::<Vec<_>>();
+            let matches = chunks
+                .iter()
+                .flat_map(|chunk| chunk.iter())
+                .copied()
+                .eq(source.iter().copied());
+            drop(chunks);
             let _ = tx.send(matches);
         });
         let matches = rx

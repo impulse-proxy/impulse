@@ -62,9 +62,8 @@ use crate::{
     ChannelBody, Metrics, OverloadShedReason, RouteOutcome,
     constants::{
         DEFAULT_SCID_LEN_BYTES, MAX_UDP_PAYLOAD_BYTES, MIN_SCID_LEN_BYTES,
-        REQUEST_CHUNK_BYTES_LIMIT, REQUEST_CHUNK_CHANNEL_CAPACITY, RESET_TOKEN_LEN_BYTES,
-        RESPONSE_CHUNK_BYTES_LIMIT, RESPONSE_CHUNK_CHANNEL_CAPACITY,
-        SCID_ROTATION_PACKET_THRESHOLD, scid_rotation_interval,
+        REQUEST_CHUNK_CHANNEL_CAPACITY, RESET_TOKEN_LEN_BYTES, RESPONSE_CHUNK_BYTES_LIMIT,
+        RESPONSE_CHUNK_CHANNEL_CAPACITY, SCID_ROTATION_PACKET_THRESHOLD, scid_rotation_interval,
     },
     resilience::runtime::RuntimeResilience,
     routing::decision::RouteDecisionReason,
