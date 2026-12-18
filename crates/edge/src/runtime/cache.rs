@@ -1,5 +1,5 @@
 use std::{
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::{Duration, SystemTime},
 };
 
@@ -16,9 +16,10 @@ use pingora_cache::{
     lock::CacheLock,
 };
 
-use crate::Metrics;
+use crate::{Metrics, runtime::bundle::RuntimeBundle};
 
 const CACHE_LOCK_AGE_TIMEOUT: Duration = Duration::from_secs(60);
+type CacheMetricsProvider = dyn Fn() -> Option<Arc<Metrics>> + Send + Sync;
 
 #[derive(Clone)]
 pub(crate) struct RuntimeCacheStorage {
@@ -26,10 +27,22 @@ pub(crate) struct RuntimeCacheStorage {
 }
 
 impl RuntimeCacheStorage {
-    pub(crate) fn new(config: &RuntimeConfig, metrics: Arc<Metrics>) -> Self {
+    pub(crate) fn new(
+        config: &RuntimeConfig,
+        active_bundle: Arc<RwLock<Arc<RuntimeBundle>>>,
+    ) -> Self {
         let cache = combined_storage_policy(config).map(|policy| {
-            Box::leak(Box::new(BoundedPingoraMemoryCache::new(&policy, metrics)))
-                as &'static BoundedPingoraMemoryCache
+            let active_bundle = Arc::downgrade(&active_bundle);
+            let metrics = Arc::new(move || {
+                let active_bundle = active_bundle.upgrade()?;
+                let active = active_bundle
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Some(Arc::clone(&active.shared_state.shared_services().metrics))
+            });
+            Box::leak(Box::new(BoundedPingoraMemoryCache::with_metrics_provider(
+                &policy, metrics,
+            ))) as &'static BoundedPingoraMemoryCache
         });
         Self { cache }
     }
@@ -93,6 +106,13 @@ pub struct BoundedPingoraMemoryCache {
 
 impl BoundedPingoraMemoryCache {
     pub fn new(policy: &RuntimeResponseCachePolicy, metrics: Arc<Metrics>) -> Self {
+        Self::with_metrics_provider(policy, Arc::new(move || Some(Arc::clone(&metrics))))
+    }
+
+    fn with_metrics_provider(
+        policy: &RuntimeResponseCachePolicy,
+        metrics: Arc<CacheMetricsProvider>,
+    ) -> Self {
         Self {
             storage: MemCache::new(),
             eviction: ObservedEvictionManager {
@@ -117,18 +137,29 @@ impl BoundedPingoraMemoryCache {
         );
         cache.set_max_file_size_bytes(max_object_bytes.min(self.max_object_bytes));
     }
+
+    #[cfg(test)]
+    pub(crate) fn admit_test_entry(&self, key: &str) -> usize {
+        let item = CacheEntryKey::key_only(CacheKey::new(key, "").to_compact());
+        self.eviction.admit(item, 1, SystemTime::now()).len()
+    }
 }
 
 struct ObservedEvictionManager {
     inner: LruEvictionManager,
-    metrics: Arc<Metrics>,
+    metrics: Arc<CacheMetricsProvider>,
 }
 
 impl ObservedEvictionManager {
     fn record(&self, evicted: Vec<CacheEntryKey>) -> Vec<CacheEntryKey> {
-        self.metrics
-            .ingress_observations()
-            .add_response_cache_outcomes(ResponseCacheOutcome::Eviction, evicted.len());
+        if evicted.is_empty() {
+            return evicted;
+        }
+        if let Some(metrics) = (self.metrics)() {
+            metrics
+                .ingress_observations()
+                .add_response_cache_outcomes(ResponseCacheOutcome::Eviction, evicted.len());
+        }
         evicted
     }
 }
