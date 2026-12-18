@@ -91,6 +91,11 @@ harness = false
 required-features = ["bench-support"]
 
 [[bench]]
+name = "trie_empty_node_lookup"
+harness = false
+required-features = ["bench-support"]
+
+[[bench]]
 name = "hot_path_allocations"
 harness = false
 required-features = ["bench-support"]
