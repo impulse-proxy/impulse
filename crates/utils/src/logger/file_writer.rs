@@ -12,8 +12,9 @@ use std::{
 pub(super) const FILE_LOG_QUEUE_CAPACITY: usize = 1_024;
 const MAX_FILE_LOG_MESSAGE_BYTES: usize = 64 * 1024;
 const FILE_LOG_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
-static FILE_LOG_CONTROL: OnceLock<Arc<FileLogControl>> = OnceLock::new();
+static FILE_LOG_CONTROLS: OnceLock<Mutex<Vec<Arc<FileLogControl>>>> = OnceLock::new();
 static FILE_LOG_STATS: OnceLock<Arc<FileLogCounters>> = OnceLock::new();
+static FILE_AUDIT_LOG_STATS: OnceLock<Arc<FileLogCounters>> = OnceLock::new();
 
 #[derive(Default)]
 pub(super) struct FileLogCounters {
@@ -25,14 +26,19 @@ pub(super) struct FileLogCounters {
 pub struct FileLogStats {
     pub dropped_messages: u64,
     pub write_failures: u64,
+    pub audit_dropped_messages: u64,
+    pub audit_write_failures: u64,
 }
 
-/// Process-wide counters for application file logging, independent of the logger.
+/// Process-wide counters for application and audit file logging, independent of the logger.
 pub fn file_log_stats() -> FileLogStats {
     let stats = counters();
+    let audit_stats = audit_counters();
     FileLogStats {
         dropped_messages: stats.dropped_messages.load(Ordering::Relaxed),
         write_failures: stats.write_failures.load(Ordering::Relaxed),
+        audit_dropped_messages: audit_stats.dropped_messages.load(Ordering::Relaxed),
+        audit_write_failures: audit_stats.write_failures.load(Ordering::Relaxed),
     }
 }
 
@@ -40,17 +46,38 @@ pub(super) fn counters() -> Arc<FileLogCounters> {
     Arc::clone(FILE_LOG_STATS.get_or_init(|| Arc::new(FileLogCounters::default())))
 }
 
-/// Close application file logging and wait at most `timeout` for queued writes.
+pub(super) fn audit_counters() -> Arc<FileLogCounters> {
+    Arc::clone(FILE_AUDIT_LOG_STATS.get_or_init(|| Arc::new(FileLogCounters::default())))
+}
+
+pub(super) fn record_dropped_audit_message() {
+    audit_counters()
+        .dropped_messages
+        .fetch_add(1, Ordering::Relaxed);
+}
+
+/// Close application and audit file logging and wait at most `timeout` for queued writes.
 /// Returns false if the writer stalls, panics, or a concurrent operation holds a control lock.
 /// Write failures remain visible in `file_log_stats`, even when draining completes.
 pub fn shutdown_file_logger(timeout: Duration) -> bool {
-    FILE_LOG_CONTROL
-        .get()
-        .is_none_or(|control| control.shutdown(timeout))
+    let Some(controls) = FILE_LOG_CONTROLS.get() else {
+        return true;
+    };
+    let Ok(controls) = controls.try_lock() else {
+        return false;
+    };
+    let started = Instant::now();
+    controls
+        .iter()
+        .all(|control| control.shutdown(timeout.saturating_sub(started.elapsed())))
 }
 
 pub(super) fn install_file_log_control(control: Arc<FileLogControl>) {
-    let _ = FILE_LOG_CONTROL.set(control);
+    let controls = FILE_LOG_CONTROLS.get_or_init(|| Mutex::new(Vec::new()));
+    controls
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(control);
 }
 
 pub(super) struct FileLogControl {
@@ -143,7 +170,7 @@ impl Write for AsyncFileWriter {
             true
         } else {
             let message = bytes.to_vec();
-            match self.control.sender.lock() {
+            match self.control.sender.try_lock() {
                 Ok(sender) => match sender.as_ref() {
                     Some(sender) => match sender.try_send(message) {
                         Ok(()) => {
