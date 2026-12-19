@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use hyper::http::Version;
+use hyper::http::{Method, StatusCode, Version};
 use impulse_errors::{ProxyError, RequestFailure};
 use impulse_observability::Metrics;
 use pingora_core::{
@@ -47,6 +47,7 @@ pub(crate) struct PingoraH2UpstreamSession {
     session: Option<Http2Session>,
     reused: bool,
     state: PingoraH2ExchangeState,
+    request_method: Option<Method>,
 }
 
 enum PingoraH2Connector {
@@ -99,6 +100,7 @@ impl PingoraH2UpstreamSession {
             session: Some(session),
             reused,
             state: PingoraH2ExchangeState::Acquired,
+            request_method: None,
         }
     }
 
@@ -153,6 +155,7 @@ impl PingoraH2UpstreamSession {
             session: Some(session),
             reused,
             state: PingoraH2ExchangeState::Acquired,
+            request_method: None,
         })
     }
 
@@ -194,6 +197,7 @@ impl PingoraH2UpstreamSession {
             self.close().await;
             return Err(classify_pingora_h2_error(&error, self.reused));
         }
+        self.request_method = Some(head.method.clone());
 
         let mut ended = false;
         while let Some(frame) = body.recv().await {
@@ -407,7 +411,111 @@ async fn pump_pingora_h2_response(
         }
     }
 
+    let Some(request_method) = session.request_method.as_ref() else {
+        session.shutdown().await;
+        return;
+    };
+    let response = session
+        .session()
+        .response_header()
+        .expect("response header remains available while pumping the body");
+    if !response_body_length_matches(
+        request_method,
+        response.status,
+        &response.headers,
+        session.session().body_bytes_received(),
+    ) {
+        let _ = send_upstream_body_frame(
+            &frames,
+            body_wake.as_ref(),
+            Err(ProxyError::RequestProtocol(
+                RequestFailure::Http2ResponseStreamNotClosed,
+            )),
+        )
+        .await;
+        session.shutdown().await;
+        return;
+    }
+
     session.state = PingoraH2ExchangeState::ResponseComplete;
     session.release().await;
     wake_upstream_body_consumer(body_wake.as_ref());
+}
+
+fn response_body_length_matches(
+    request_method: &Method,
+    status: StatusCode,
+    headers: &hyper::http::HeaderMap,
+    bytes_received: usize,
+) -> bool {
+    if request_method == Method::HEAD
+        || status.is_informational()
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::NOT_MODIFIED
+    {
+        return true;
+    }
+
+    let Some(content_length) = headers.get(hyper::http::header::CONTENT_LENGTH) else {
+        return true;
+    };
+    let Ok(content_length) = content_length.to_str() else {
+        return false;
+    };
+    let Ok(expected_bytes) = content_length.parse::<usize>() else {
+        return false;
+    };
+    expected_bytes == bytes_received
+}
+
+#[cfg(test)]
+mod tests {
+    use hyper::http::{HeaderMap, HeaderValue};
+
+    use super::response_body_length_matches;
+
+    fn headers(content_length: &'static str) -> HeaderMap {
+        HeaderMap::from_iter([(
+            hyper::http::header::CONTENT_LENGTH,
+            HeaderValue::from_static(content_length),
+        )])
+    }
+
+    #[test]
+    fn rejects_http2_response_with_mismatched_content_length() {
+        assert!(!response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &headers("5"),
+            3,
+        ));
+        assert!(response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &headers("3"),
+            3,
+        ));
+    }
+
+    #[test]
+    fn ignores_content_length_for_responses_without_a_body() {
+        for (method, status) in [
+            (hyper::http::Method::HEAD, hyper::http::StatusCode::OK),
+            (
+                hyper::http::Method::GET,
+                hyper::http::StatusCode::NO_CONTENT,
+            ),
+            (
+                hyper::http::Method::GET,
+                hyper::http::StatusCode::NOT_MODIFIED,
+            ),
+        ] {
+            assert!(response_body_length_matches(
+                &method,
+                status,
+                &headers("5"),
+                0,
+            ));
+        }
+    }
 }
