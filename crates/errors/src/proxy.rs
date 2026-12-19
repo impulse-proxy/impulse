@@ -206,6 +206,16 @@ pub fn classify_upstream_proxy_error(err: &ProxyError) -> Option<ClassifiedUpstr
             health_failure: None,
             retryability: classify_retryability(err),
         }),
+        ProxyError::RequestProtocol(
+            failure @ (RequestFailure::Http2ResponseStreamNotClosed
+            | RequestFailure::Http2ResponseBodyLengthMismatch),
+        ) => Some(ClassifiedUpstreamProxyError {
+            kind: UpstreamProxyErrorKind::Protocol,
+            detail: Cow::Borrowed(failure.as_str()),
+            classification: UpstreamErrorClassification::protocol(),
+            health_failure: Some(UpstreamErrorClassification::protocol().health_failure_mapping()),
+            retryability: classify_retryability(err),
+        }),
         ProxyError::RequestProtocol(failure) => Some(ClassifiedUpstreamProxyError {
             kind: UpstreamProxyErrorKind::Protocol,
             detail: Cow::Borrowed(failure.as_str()),
@@ -232,7 +242,9 @@ pub fn classify_upstream_proxy_error(err: &ProxyError) -> Option<ClassifiedUpstr
 mod tests {
     use impulse_contracts::{HealthFailureReason, UpstreamRetryReason, UpstreamTerminalErrorKind};
 
-    use super::{ProxyError, UpstreamProxyErrorKind, classify_upstream_proxy_error};
+    use super::{
+        ProxyError, RequestFailure, UpstreamProxyErrorKind, classify_upstream_proxy_error,
+    };
     use crate::{
         BridgeError, PoolError, UpstreamErrorCategory, UpstreamErrorClassification,
         UpstreamHealthFailureMapping, UpstreamRetryability, UpstreamTlsReason,
@@ -394,5 +406,32 @@ mod tests {
             protocol.retryability,
             UpstreamRetryability::Terminal(UpstreamTerminalErrorKind::Protocol)
         );
+    }
+
+    #[test]
+    fn incomplete_http2_response_protocol_failures_affect_passive_health() {
+        for failure in [
+            RequestFailure::Http2ResponseStreamNotClosed,
+            RequestFailure::Http2ResponseBodyLengthMismatch,
+        ] {
+            let classified = classify_upstream_proxy_error(&ProxyError::RequestProtocol(failure))
+                .expect("incomplete H2 response should classify");
+            assert_eq!(classified.kind, UpstreamProxyErrorKind::Protocol);
+            assert_eq!(
+                classified.classification,
+                UpstreamErrorClassification::protocol()
+            );
+            assert_eq!(
+                classified.health_failure,
+                Some(UpstreamHealthFailureMapping {
+                    failure_reason: HealthFailureReason::Transport,
+                    metrics_reason: "transport",
+                })
+            );
+            assert_eq!(
+                classified.retryability,
+                UpstreamRetryability::Terminal(UpstreamTerminalErrorKind::Protocol)
+            );
+        }
     }
 }
