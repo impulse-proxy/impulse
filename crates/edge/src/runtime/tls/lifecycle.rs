@@ -12,10 +12,7 @@ use crate::{
 };
 
 pub(crate) fn listener_label(config: &ListenerRuntimeConfig) -> String {
-    format!(
-        "{}:{}",
-        config.listen.listen.address, config.listen.listen.port
-    )
+    crate::net::format_bind_address(&config.listen.listen.address, config.listen.listen.port)
 }
 
 pub(crate) fn create_listener_tls_store(

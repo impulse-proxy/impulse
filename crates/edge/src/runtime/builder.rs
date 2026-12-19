@@ -155,8 +155,12 @@ impl RuntimeBuilder {
         let mut worker_identities = Vec::with_capacity(control_worker_slot);
         for listener in config.listener_runtime_configs() {
             let listener_identity = format!(
-                "listener-{}@{}:{}",
-                listener.listen.index, listener.listen.listen.address, listener.listen.listen.port
+                "listener-{}@{}",
+                listener.listen.index,
+                crate::net::format_bind_address(
+                    &listener.listen.listen.address,
+                    listener.listen.listen.port,
+                )
             );
             let protocol = listener.listen.listen.protocol.trim().to_ascii_lowercase();
             for worker in 0..listener.http3_worker_count {
@@ -664,8 +668,5 @@ fn validate_plugin_availability(config: &RuntimeConfig) -> Result<(), ProxyError
 }
 
 fn listener_label(config: &ListenerRuntimeConfig) -> String {
-    format!(
-        "{}:{}",
-        config.listen.listen.address, config.listen.listen.port
-    )
+    crate::net::format_bind_address(&config.listen.listen.address, config.listen.listen.port)
 }

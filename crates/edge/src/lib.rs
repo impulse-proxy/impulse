@@ -15,6 +15,7 @@ mod cid_radix;
 pub mod constants;
 mod edge_core;
 mod hash;
+mod net;
 mod pingora_ingress;
 mod quic_listener;
 pub mod resilience;

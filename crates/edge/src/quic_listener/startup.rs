@@ -317,9 +317,9 @@ impl Http3Service {
     }
 
     fn resolve_bind_addr(config: &ListenerRuntimeConfig) -> Result<SocketAddr, ProxyError> {
-        let socket_address = format!(
-            "{}:{}",
-            config.listen.listen.address, config.listen.listen.port
+        let socket_address = crate::net::format_bind_address(
+            &config.listen.listen.address,
+            config.listen.listen.port,
         );
         socket_address
             .to_socket_addrs()
