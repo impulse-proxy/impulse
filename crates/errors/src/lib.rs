@@ -14,7 +14,7 @@ pub use bridge::BridgeError;
 pub use pool::PoolError;
 pub use proxy::{
     ClassifiedUpstreamProxyError, ProxyError, RequestFailure, UpstreamProxyErrorKind,
-    classify_upstream_proxy_error,
+    classify_upstream_proxy_error, upstream_failure_response,
 };
 pub use retry::{
     RetryPolicyDecision, RetryPolicyFacts, UpstreamRetryability, classify_retryability,
