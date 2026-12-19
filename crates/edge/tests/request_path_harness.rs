@@ -607,6 +607,80 @@ fn quic_to_h2_success_path_streams_response_body_to_completion() {
 
 #[test]
 #[serial]
+fn quic_to_h2_truncated_response_resets_stream_and_discards_connection() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let (backend_addr, connection_count) =
+        harness.start_h2_truncated_backend(b"partial", b"complete".len());
+    start_single_route_listener(
+        &mut harness,
+        "/truncated-h2",
+        "h2-truncated",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+
+    for _ in 0..2 {
+        let response =
+            harness.run_request(H3RequestSpec::get("stream.example.com", "/truncated-h2"));
+        assert_eq!(
+            response.err().as_deref(),
+            Some("stream reset: 0x102"),
+            "a truncated H2 response must reset the H3 stream"
+        );
+    }
+    assert_eq!(
+        connection_count.load(Ordering::Relaxed),
+        2,
+        "a connection carrying a truncated H2 response must not return to the pool"
+    );
+}
+
+#[test]
+#[serial]
+fn quic_to_h2_response_with_trailers_still_completes_cleanly() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let mut trailers = hyper::http::HeaderMap::new();
+    trailers.insert(
+        "x-upstream-finished",
+        hyper::http::HeaderValue::from_static("yes"),
+    );
+    let backend_addr = harness.start_h2_trailer_backend(vec![b"complete body"], trailers);
+    start_single_route_listener(
+        &mut harness,
+        "/trailers-h2",
+        "h2-trailers",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+
+    let response = harness
+        .run_request(H3RequestSpec::get("stream.example.com", "/trailers-h2"))
+        .expect("complete H2 response with trailers");
+    response.assert_status(200);
+    response.assert_body_text("complete body");
+    assert!(response.trailers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("x-upstream-finished") && value == "yes"
+    }));
+}
+
+#[test]
+#[serial]
 fn quic_to_h2_upstream_mtls_requires_client_certificate() {
     if !local_listener_bind_available() {
         return;
