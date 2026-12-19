@@ -16,7 +16,6 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY impulse ./impulse
 COPY config ./config
-COPY certs ./certs
 
 RUN cargo build -p impulse --bin impulse
 

@@ -9,7 +9,7 @@ services:
     command: ["--config", "/etc/impulse/config.yaml"]
     volumes:
       - ./config.docker.yaml:/etc/impulse/config.yaml:ro
-      - ../../certs:/etc/impulse/certs:ro
+      - ${IMPULSE_CERTS_DIR:-../../certs}:/etc/impulse/certs:ro
     ports:
       - "9889:9889/udp"
       - "9889:9889/tcp"
