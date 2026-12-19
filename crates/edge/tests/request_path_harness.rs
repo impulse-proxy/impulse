@@ -1754,6 +1754,59 @@ fn quic_request_path_slow_response_body_before_first_chunk_returns_timeout() {
 
 #[test]
 #[serial]
+fn quic_request_path_resets_stream_when_response_body_times_out_after_headers() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let stall = Duration::from_secs(3);
+    let backend_addr =
+        harness.start_h1_partial_content_length_backend(b"partial body".to_vec(), 128, stall);
+    let mut upstreams = HashMap::new();
+    let mut upstream = make_upstream(
+        "/truncated-stream",
+        vec![make_backend(
+            "h1-truncated-stream",
+            format!("http://{backend_addr}"),
+        )],
+        None,
+        "round-robin",
+    );
+    upstream.compression.enabled = true;
+    upstream.compression.minimum_size_bytes = 1;
+    upstreams.insert("api".to_string(), upstream);
+
+    let mut config = harness.make_config(upstreams);
+    config.performance.backend_timeout_ms = 100;
+    config.performance.backend_connect_timeout_ms = 100;
+    config.performance.backend_body_total_timeout_ms = 5_000;
+    config.performance.backend_body_idle_timeout_ms = 150;
+    harness.start_listener(config).expect("listener");
+
+    let headers = [("accept-encoding", "gzip")];
+    let started = std::time::Instant::now();
+    let response = harness.run_request(H3RequestSpec {
+        method: "GET",
+        authority: "localhost",
+        path: "/truncated-stream",
+        headers: &headers,
+        body: None,
+        user_agent: "impulse-request-path-test",
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the idle timeout should reset the stream promptly, before the upstream closes"
+    );
+    assert_eq!(
+        response.err().as_deref(),
+        Some("stream reset: 0x102"),
+        "a timed-out partial response must reset the H3 stream"
+    );
+}
+
+#[test]
+#[serial]
 /// Regression: the total response-body timer must not kill streams that keep
 /// making forward progress before the idle timer expires.
 fn quic_request_path_progressing_long_stream_ignores_body_total_timeout() {
