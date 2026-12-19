@@ -247,6 +247,22 @@ impl QuicRequestPathHarness {
         addr
     }
 
+    pub(crate) fn start_h1_partial_content_length_backend(
+        &mut self,
+        body: Vec<u8>,
+        content_length: usize,
+        stall: Duration,
+    ) -> SocketAddr {
+        let fixture = self.rt.block_on(start_h1_partial_content_length_backend(
+            body,
+            content_length,
+            stall,
+        ));
+        let addr = fixture.addr;
+        self.backends.push(fixture);
+        addr
+    }
+
     pub(crate) fn start_h2_backend<F, Fut>(&mut self, handler: F) -> SocketAddr
     where
         F: Fn(Request<Incoming>) -> Fut + Send + Sync + 'static,
@@ -1516,6 +1532,62 @@ pub(crate) async fn start_h1_delayed_chunked_backend(
     }
 }
 
+pub(crate) async fn start_h1_partial_content_length_backend(
+    body: Vec<u8>,
+    content_length: usize,
+    stall: Duration,
+) -> BackendFixture {
+    let listener = bind_tcp_listener();
+    let addr = listener
+        .local_addr()
+        .expect("h1 partial content-length local addr");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+
+    let accept_task = tokio::spawn(async move {
+        while !stop_flag.load(Ordering::Relaxed) {
+            let (mut stream, _) = match listener.accept().await {
+                Ok(value) => value,
+                Err(_) => break,
+            };
+            let body = body.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let mut request = Vec::new();
+                loop {
+                    match stream.read(&mut buf).await {
+                        Ok(0) => return,
+                        Ok(read) => {
+                            request.extend_from_slice(&buf[..read]);
+                            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => return,
+                    }
+                }
+
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {content_length}\r\nconnection: close\r\n\r\n"
+                );
+                if stream.write_all(headers.as_bytes()).await.is_err()
+                    || stream.write_all(&body).await.is_err()
+                {
+                    return;
+                }
+                tokio::time::sleep(stall).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    BackendFixture {
+        addr,
+        stop,
+        accept_task,
+    }
+}
+
 pub(crate) fn reserve_unused_udp_port() -> u16 {
     let socket = UdpSocket::bind("127.0.0.1:0").expect("reserve udp port");
     let port = socket.local_addr().expect("udp local addr").port();
@@ -1721,8 +1793,8 @@ fn run_h3_request(addr: SocketAddr, request: H3RequestSpec<'_>) -> Result<H3Resp
                             body,
                         });
                     }
-                    Ok((_stream_id, quiche::h3::Event::Reset(_))) => {
-                        return Err("stream reset".to_string());
+                    Ok((_stream_id, quiche::h3::Event::Reset(error_code))) => {
+                        return Err(format!("stream reset: {error_code:#x}"));
                     }
                     Ok((_stream_id, quiche::h3::Event::PriorityUpdate)) => {}
                     Ok((_stream_id, quiche::h3::Event::GoAway)) => {}

@@ -2017,8 +2017,10 @@ impl Http3Service {
                             b"upstream timeout\n",
                         );
                     } else {
-                        let _ = impulse_http3_ingress::send_response_body(
-                            h3, quic, stream_id, b"", true,
+                        // The advertised response is incomplete, so a clean FIN would
+                        // incorrectly present truncated bytes as a successful response.
+                        let _ = impulse_http3_ingress::cancel_response_stream(
+                            quic, stream_id, 0x102, // H3_INTERNAL_ERROR
                         );
                     }
                     resilience
