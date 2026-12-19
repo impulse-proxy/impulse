@@ -370,6 +370,10 @@ fn pingora_http1_and_http2_timeouts_update_backend_failure_metrics() {
         ),
         1
     );
+    assert_eq!(
+        prometheus_counter_value(&after_http1, "impulse_route_timeout_total{route=\"api\"}"),
+        1
+    );
 
     let response = run_http2_request_to(
         address,
@@ -393,6 +397,10 @@ fn pingora_http1_and_http2_timeouts_update_backend_failure_metrics() {
             &after_http2,
             "impulse_route_backend_error_total{route=\"api\"}"
         ),
+        2
+    );
+    assert_eq!(
+        prometheus_counter_value(&after_http2, "impulse_route_timeout_total{route=\"api\"}"),
         2
     );
 }
