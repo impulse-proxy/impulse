@@ -394,7 +394,13 @@ async fn pump_pingora_h2_response(
     match session.session_mut().check_response_end_or_error() {
         Ok(true) => {}
         Ok(false) => {
-            fail_incomplete_pingora_h2_response(session, &frames, body_wake.as_ref()).await;
+            fail_invalid_pingora_h2_response(
+                session,
+                &frames,
+                body_wake.as_ref(),
+                RequestFailure::Http2ResponseStreamNotClosed,
+            )
+            .await;
             return;
         }
         Err(error) => {
@@ -404,7 +410,13 @@ async fn pump_pingora_h2_response(
     }
 
     let Some(request_method) = session.request_method.as_ref() else {
-        fail_incomplete_pingora_h2_response(session, &frames, body_wake.as_ref()).await;
+        fail_invalid_pingora_h2_response(
+            session,
+            &frames,
+            body_wake.as_ref(),
+            RequestFailure::Http2ResponseStreamNotClosed,
+        )
+        .await;
         return;
     };
     let response = session
@@ -417,7 +429,13 @@ async fn pump_pingora_h2_response(
         &response.headers,
         session.session().body_bytes_received(),
     ) {
-        fail_incomplete_pingora_h2_response(session, &frames, body_wake.as_ref()).await;
+        fail_invalid_pingora_h2_response(
+            session,
+            &frames,
+            body_wake.as_ref(),
+            RequestFailure::Http2ResponseBodyLengthMismatch,
+        )
+        .await;
         return;
     }
 
@@ -426,28 +444,23 @@ async fn pump_pingora_h2_response(
     wake_upstream_body_consumer(body_wake.as_ref());
 }
 
-async fn fail_incomplete_pingora_h2_response(
+async fn fail_invalid_pingora_h2_response(
     session: PingoraH2UpstreamSession,
     frames: &mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
     body_wake: Option<&UpstreamBodyWake>,
+    failure: RequestFailure,
 ) {
     session.session().conn.mark_shutdown();
-    let _ = send_incomplete_h2_response_error(frames, body_wake).await;
+    let _ = send_invalid_h2_response_error(frames, body_wake, failure).await;
     session.shutdown().await;
 }
 
-async fn send_incomplete_h2_response_error(
+async fn send_invalid_h2_response_error(
     frames: &mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
     body_wake: Option<&UpstreamBodyWake>,
+    failure: RequestFailure,
 ) -> bool {
-    send_upstream_body_frame(
-        frames,
-        body_wake,
-        Err(ProxyError::RequestProtocol(
-            RequestFailure::Http2ResponseStreamNotClosed,
-        )),
-    )
-    .await
+    send_upstream_body_frame(frames, body_wake, Err(ProxyError::RequestProtocol(failure))).await
 }
 
 fn response_body_length_matches(
@@ -532,7 +545,14 @@ mod tests {
     async fn incomplete_h2_response_sends_terminal_error_before_channel_close() {
         let (frames, mut body) = super::upstream_response_body_channel();
 
-        assert!(super::send_incomplete_h2_response_error(&frames, None).await);
+        assert!(
+            super::send_invalid_h2_response_error(
+                &frames,
+                None,
+                RequestFailure::Http2ResponseStreamNotClosed,
+            )
+            .await
+        );
         assert!(matches!(
             body.recv().await,
             Some(Err(ProxyError::RequestProtocol(

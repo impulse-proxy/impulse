@@ -64,6 +64,7 @@ pub enum RequestFailure {
     Http2FramesAfterTrailers,
     Http2RequestBodyAlreadyComplete,
     Http2ResponseStreamNotClosed,
+    Http2ResponseBodyLengthMismatch,
     MissingUpgradeTunnel,
     UnexpectedTunnelMode,
     PluginsAlreadyExecuted,
@@ -106,6 +107,9 @@ impl RequestFailure {
             }
             Self::Http2ResponseStreamNotClosed => {
                 "Pingora HTTP/2 response ended without closing its stream"
+            }
+            Self::Http2ResponseBodyLengthMismatch => {
+                "Pingora HTTP/2 response body did not match its content length"
             }
             Self::MissingUpgradeTunnel => "HTTP/1 upgrade response did not provide a tunnel",
             Self::UnexpectedTunnelMode => "WebSocket exchange returned a CONNECT tunnel lease",
