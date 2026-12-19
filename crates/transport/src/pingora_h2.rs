@@ -394,15 +394,7 @@ async fn pump_pingora_h2_response(
     match session.session_mut().check_response_end_or_error() {
         Ok(true) => {}
         Ok(false) => {
-            let _ = send_upstream_body_frame(
-                &frames,
-                body_wake.as_ref(),
-                Err(ProxyError::RequestProtocol(
-                    RequestFailure::Http2ResponseStreamNotClosed,
-                )),
-            )
-            .await;
-            session.shutdown().await;
+            fail_incomplete_pingora_h2_response(session, &frames, body_wake.as_ref()).await;
             return;
         }
         Err(error) => {
@@ -412,7 +404,7 @@ async fn pump_pingora_h2_response(
     }
 
     let Some(request_method) = session.request_method.as_ref() else {
-        session.shutdown().await;
+        fail_incomplete_pingora_h2_response(session, &frames, body_wake.as_ref()).await;
         return;
     };
     let response = session
@@ -425,21 +417,30 @@ async fn pump_pingora_h2_response(
         &response.headers,
         session.session().body_bytes_received(),
     ) {
-        let _ = send_upstream_body_frame(
-            &frames,
-            body_wake.as_ref(),
-            Err(ProxyError::RequestProtocol(
-                RequestFailure::Http2ResponseStreamNotClosed,
-            )),
-        )
-        .await;
-        session.shutdown().await;
+        fail_incomplete_pingora_h2_response(session, &frames, body_wake.as_ref()).await;
         return;
     }
 
     session.state = PingoraH2ExchangeState::ResponseComplete;
     session.release().await;
     wake_upstream_body_consumer(body_wake.as_ref());
+}
+
+async fn fail_incomplete_pingora_h2_response(
+    session: PingoraH2UpstreamSession,
+    frames: &mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
+    body_wake: Option<&UpstreamBodyWake>,
+) {
+    session.session().conn.mark_shutdown();
+    let _ = send_upstream_body_frame(
+        frames,
+        body_wake,
+        Err(ProxyError::RequestProtocol(
+            RequestFailure::Http2ResponseStreamNotClosed,
+        )),
+    )
+    .await;
+    session.shutdown().await;
 }
 
 fn response_body_length_matches(
