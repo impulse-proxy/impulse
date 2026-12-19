@@ -390,6 +390,14 @@ async fn pump_pingora_h2_response(
     match session.session_mut().check_response_end_or_error() {
         Ok(true) => {}
         Ok(false) => {
+            let _ = send_upstream_body_frame(
+                &frames,
+                body_wake.as_ref(),
+                Err(ProxyError::RequestProtocol(
+                    RequestFailure::Http2ResponseStreamNotClosed,
+                )),
+            )
+            .await;
             session.shutdown().await;
             return;
         }
