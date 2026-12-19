@@ -21,11 +21,13 @@ use impulse_config::{
     },
     validator::validate,
 };
+use impulse_contracts::HealthFailureReason;
 use impulse_errors::classify_upstream_proxy_error;
 use impulse_lb::{
     BackendHealthInput, BackendInput, BackendWeight, health::HealthTransition,
     upstream_pool::UpstreamPool,
 };
+use impulse_observability::Metrics;
 use impulse_pingora_ingress::{ConnectionAdmission, PingoraDrainState};
 use impulse_plugins::RouteExecutionClass;
 use pingora_core::{
@@ -36,7 +38,7 @@ use pingora_proxy::ProxyHttp;
 use super::{
     PingoraEdgeRequestService, PingoraListenerTask, PingoraRuntimeConnectionAdmission,
     PingoraWorkerSlots, pingora_ingress_services, record_passive_health_failure_unless_downstream,
-    spawn_pingora_ingress_listener,
+    record_pingora_backend_failure_metrics, spawn_pingora_ingress_listener,
 };
 use crate::runtime::{
     bundle::RuntimeBundleHandle,
@@ -217,6 +219,68 @@ fn local_fd_exhaustion_does_not_count_toward_backend_health_even_after_timeout()
         });
         assert!(!recorded, "timeout_elapsed={timeout_elapsed}");
     }
+}
+
+#[test]
+fn pingora_backend_timeout_updates_worker_and_route_failure_metrics() {
+    let metrics = Metrics::new(1, vec!["api".to_string()]);
+    metrics.bind_worker_slot(0);
+
+    record_pingora_backend_failure_metrics(&metrics, "api", HealthFailureReason::Timeout);
+
+    let rendered = metrics.render_prometheus();
+    assert!(rendered.contains("impulse_backend_timeouts 1\n"));
+    assert!(rendered.contains("impulse_route_backend_error_total{route=\"api\"} 1\n"));
+    assert!(rendered.lines().any(|line| {
+        line.starts_with("impulse_worker_backend_timeouts{") && line.ends_with(" 1")
+    }));
+}
+
+#[test]
+fn pingora_transport_failure_updates_worker_and_route_failure_metrics() {
+    let metrics = Metrics::new(1, vec!["api".to_string()]);
+    metrics.bind_worker_slot(0);
+
+    record_pingora_backend_failure_metrics(&metrics, "api", HealthFailureReason::Transport);
+
+    let rendered = metrics.render_prometheus();
+    assert!(rendered.contains("impulse_backend_errors 1\n"));
+    assert!(rendered.contains("impulse_route_backend_error_total{route=\"api\"} 1\n"));
+    assert!(rendered.lines().any(|line| {
+        line.starts_with("impulse_worker_backend_errors{") && line.ends_with(" 1")
+    }));
+}
+
+#[test]
+fn downstream_and_local_fd_errors_do_not_update_backend_failure_metrics() {
+    let metrics = Metrics::new(1, vec!["api".to_string()]);
+    metrics.bind_worker_slot(0);
+    let downstream_error = Error::new_down(ErrorType::H2Error);
+    record_passive_health_failure_unless_downstream(&downstream_error, false, || {
+        record_pingora_backend_failure_metrics(&metrics, "api", HealthFailureReason::Transport);
+    });
+
+    let fd_error = Error::because(
+        ErrorType::SocketError,
+        "failed to create socket",
+        std::io::Error::from_raw_os_error(libc::EMFILE),
+    );
+    for timeout_elapsed in [false, true] {
+        record_passive_health_failure_unless_downstream(&fd_error, timeout_elapsed, || {
+            record_pingora_backend_failure_metrics(&metrics, "api", HealthFailureReason::Transport);
+        });
+    }
+
+    let rendered = metrics.render_prometheus();
+    assert!(rendered.contains("impulse_backend_timeouts 0\n"));
+    assert!(rendered.contains("impulse_backend_errors 0\n"));
+    assert!(rendered.contains("impulse_route_backend_error_total{route=\"api\"} 0\n"));
+    assert!(rendered.lines().any(|line| {
+        line.starts_with("impulse_worker_backend_timeouts{") && line.ends_with(" 0")
+    }));
+    assert!(rendered.lines().any(|line| {
+        line.starts_with("impulse_worker_backend_errors{") && line.ends_with(" 0")
+    }));
 }
 
 fn record_pingora_error_for_health(
