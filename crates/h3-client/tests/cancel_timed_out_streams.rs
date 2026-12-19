@@ -14,6 +14,27 @@ struct NoResponseServer {
     stop: Arc<AtomicBool>,
     requests: Arc<AtomicUsize>,
     task: Option<thread::JoinHandle<()>>,
+    // Keeps the generated certificate files alive until the server stops.
+    _certs: tempfile::TempDir,
+}
+
+/// Writes a throwaway self-signed certificate so the test does not depend on
+/// files that exist only in a developer checkout (`certs/` is not tracked).
+fn write_test_certificate(dir: &std::path::Path) -> (String, String) {
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+        .expect("generate test certificate");
+    let cert_path = dir.join("cert.pem");
+    let key_path = dir.join("key.pem");
+    std::fs::write(
+        &cert_path,
+        cert.serialize_pem().expect("serialize certificate"),
+    )
+    .expect("write certificate");
+    std::fs::write(&key_path, cert.serialize_private_key_pem()).expect("write private key");
+    (
+        cert_path.to_string_lossy().into_owned(),
+        key_path.to_string_lossy().into_owned(),
+    )
 }
 
 impl NoResponseServer {
@@ -23,6 +44,8 @@ impl NoResponseServer {
             .set_read_timeout(Some(Duration::from_millis(5)))
             .expect("set server read timeout");
         let addr = socket.local_addr().expect("server address");
+        let certs = tempfile::tempdir().expect("create certificate directory");
+        let (cert_path, key_path) = write_test_certificate(certs.path());
         let stop = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(AtomicUsize::new(0));
         let server_stop = Arc::clone(&stop);
@@ -33,16 +56,10 @@ impl NoResponseServer {
                 .set_application_protos(quiche::h3::APPLICATION_PROTOCOL)
                 .expect("set HTTP/3 ALPN");
             config
-                .load_cert_chain_from_pem_file(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../certs/proxy-cert.pem"
-                ))
+                .load_cert_chain_from_pem_file(&cert_path)
                 .expect("load test certificate");
             config
-                .load_priv_key_from_pem_file(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../certs/proxy-key.pem"
-                ))
+                .load_priv_key_from_pem_file(&key_path)
                 .expect("load test key");
             config.set_max_idle_timeout(10_000);
             config.set_initial_max_data(10_000_000);
@@ -152,6 +169,7 @@ impl NoResponseServer {
             stop,
             requests,
             task: Some(task),
+            _certs: certs,
         }
     }
 }
@@ -160,7 +178,12 @@ impl Drop for NoResponseServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(task) = self.task.take() {
-            task.join().expect("join test server");
+            let joined = task.join();
+            // Do not turn a failed assertion in the test body into an abort by
+            // panicking again while the test is already unwinding.
+            if !thread::panicking() {
+                joined.expect("join test server");
+            }
         }
     }
 }
