@@ -477,16 +477,26 @@ fn response_body_length_matches(
         return true;
     }
 
-    let Some(content_length) = headers.get(hyper::http::header::CONTENT_LENGTH) else {
-        return true;
-    };
-    let Ok(content_length) = content_length.to_str() else {
-        return false;
-    };
-    let Ok(expected_bytes) = content_length.parse::<usize>() else {
-        return false;
-    };
-    expected_bytes == bytes_received
+    match declared_content_length(headers) {
+        Ok(Some(expected_bytes)) => expected_bytes == bytes_received,
+        Ok(None) => true,
+        Err(()) => false,
+    }
+}
+
+fn declared_content_length(headers: &hyper::http::HeaderMap) -> Result<Option<usize>, ()> {
+    let mut expected = None;
+    for value in headers.get_all(hyper::http::header::CONTENT_LENGTH) {
+        let value = value.to_str().map_err(|_| ())?;
+        for token in value.split(',') {
+            let length = token.trim().parse::<usize>().map_err(|_| ())?;
+            if expected.is_some_and(|expected| expected != length) {
+                return Err(());
+            }
+            expected = Some(length);
+        }
+    }
+    Ok(expected)
 }
 
 #[cfg(test)]
@@ -496,7 +506,7 @@ mod tests {
 
     use super::response_body_length_matches;
 
-    fn headers(content_length: &'static str) -> HeaderMap {
+    fn content_length_headers(content_length: &'static str) -> HeaderMap {
         HeaderMap::from_iter([(
             hyper::http::header::CONTENT_LENGTH,
             HeaderValue::from_static(content_length),
@@ -508,13 +518,46 @@ mod tests {
         assert!(!response_body_length_matches(
             &hyper::http::Method::GET,
             hyper::http::StatusCode::OK,
-            &headers("5"),
+            &content_length_headers("5"),
             3,
         ));
         assert!(response_body_length_matches(
             &hyper::http::Method::GET,
             hyper::http::StatusCode::OK,
-            &headers("3"),
+            &content_length_headers("3"),
+            3,
+        ));
+    }
+
+    #[test]
+    fn accepts_identical_repeated_content_lengths() {
+        let mut headers = content_length_headers("3");
+        headers.append(
+            hyper::http::header::CONTENT_LENGTH,
+            HeaderValue::from_static("3"),
+        );
+        assert!(response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &headers,
+            3,
+        ));
+
+        let headers = content_length_headers("3, 3");
+        assert!(response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &headers,
+            3,
+        ));
+    }
+
+    #[test]
+    fn rejects_conflicting_content_length_values() {
+        assert!(!response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &content_length_headers("3, 4"),
             3,
         ));
     }
@@ -535,7 +578,7 @@ mod tests {
             assert!(response_body_length_matches(
                 &method,
                 status,
-                &headers("5"),
+                &content_length_headers("5"),
                 0,
             ));
         }
