@@ -18,6 +18,7 @@ const QUIC_INITIAL_STREAM_DATA: u64 = 1_000_000;
 const QUIC_INITIAL_MAX_STREAMS_BIDI: u64 = 100;
 const QUIC_INITIAL_MAX_STREAMS_UNI: u64 = 100;
 const IDLE_CONNECTIONS_PER_LOOPBACK_IP: usize = 10_000;
+const H3_REQUEST_CANCELLED: u64 = 0x10c;
 
 #[derive(Parser)]
 #[command(version, about = "Minimal HTTP/3 client using quiche")]
@@ -348,6 +349,20 @@ fn retry_or_fail_request(
     emit_request_result(false, latency_ns, report_latency);
 }
 
+fn cancel_stream(conn: &mut quiche::Connection, stream_id: u64) -> Result<(), quiche::Error> {
+    let mut unexpected_error = None;
+    for direction in [quiche::Shutdown::Read, quiche::Shutdown::Write] {
+        match conn.stream_shutdown(stream_id, direction, H3_REQUEST_CANCELLED) {
+            Ok(()) | Err(quiche::Error::Done | quiche::Error::InvalidStreamState(_)) => {}
+            Err(error) => {
+                unexpected_error.get_or_insert(error);
+            }
+        }
+    }
+
+    unexpected_error.map_or(Ok(()), Err)
+}
+
 fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let peer_addr: SocketAddr = cli.connect.parse()?;
     let bind_addr: SocketAddr = "0.0.0.0:0".parse()?;
@@ -532,6 +547,11 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
                             Err(e) => {
                                 if let Some(state) = inflight.remove(&stream_id) {
                                     last_error = Some(format!("recv_body failed: {e:?}"));
+                                    if let Err(cancel_error) = cancel_stream(&mut conn, stream_id) {
+                                        last_error = Some(format!(
+                                            "recv_body failed: {e:?}; stream cancellation failed: {cancel_error:?}"
+                                        ));
+                                    }
                                     retry_or_fail_request(
                                         state.request_id,
                                         &request_attempts,
@@ -598,6 +618,9 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         for stream_id in timed_out {
             if let Some(state) = inflight.remove(&stream_id) {
+                if let Err(error) = cancel_stream(&mut conn, stream_id) {
+                    last_error = Some(format!("stream cancellation failed: {error:?}"));
+                }
                 retry_or_fail_request(
                     state.request_id,
                     &request_attempts,
