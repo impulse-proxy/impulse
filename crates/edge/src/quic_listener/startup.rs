@@ -40,7 +40,6 @@ impl Http3Service {
             backend_body_total_timeout: timeout_policy.backend_body_total,
             client_body_idle_timeout: timeout_policy.client_body_idle,
             backend_total_request_timeout: timeout_policy.backend_total_request,
-            inflight_acquire_wait: timeout_policy.inflight_acquire_wait,
             drain_timeout: timeout_policy.shutdown_drain,
             max_active_connections: transport_policy
                 .connection_limits
@@ -267,7 +266,6 @@ impl Http3Service {
             backend_body_total_timeout: settings.backend_body_total_timeout,
             client_body_idle_timeout: settings.client_body_idle_timeout,
             backend_total_request_timeout: settings.backend_total_request_timeout,
-            inflight_acquire_wait: settings.inflight_acquire_wait,
             max_active_connections: settings.max_active_connections,
             connection_capacity,
             max_streams_per_connection: settings.max_streams_per_connection,

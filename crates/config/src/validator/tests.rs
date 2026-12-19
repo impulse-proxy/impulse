@@ -476,6 +476,10 @@ fn rejects_invalid_performance_and_observability_values() {
     assert!(validate(&cfg).is_err());
 
     cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+    cfg.performance.inflight_acquire_wait_ms = 1;
+    assert!(validate(&cfg).is_err());
+
+    cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
     cfg.performance.backend_connect_timeout_ms = 2_001;
     cfg.performance.backend_timeout_ms = 2_000;
     assert!(validate(&cfg).is_err());

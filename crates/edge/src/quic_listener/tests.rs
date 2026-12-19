@@ -2264,28 +2264,22 @@ fn traceparent_parser_rejects_invalid_value() {
 }
 
 #[test]
-fn inflight_micro_wait_acquires_available_permit_without_blocking() {
+fn inflight_admission_immediately_acquires_available_permit() {
     let semaphore = Arc::new(Semaphore::new(1));
-    let acquired = super::admission::try_acquire_owned_with_micro_wait(
-        Arc::clone(&semaphore),
-        Duration::from_millis(50),
-    );
+    let acquired = super::admission::try_acquire_owned_immediately(Arc::clone(&semaphore));
     let (_permit, waited) = acquired.expect("permit should be acquired");
-    assert!(!waited, "acquire must never block the worker thread");
+    assert!(!waited, "immediate acquire must not report a wait");
 }
 
 #[test]
-fn inflight_micro_wait_times_out_without_permit() {
+fn inflight_admission_rejects_when_no_permit_is_available() {
     let semaphore = Arc::new(Semaphore::new(1));
     let _held = semaphore
         .clone()
         .try_acquire_owned()
         .expect("acquire initial permit");
 
-    let acquired = super::admission::try_acquire_owned_with_micro_wait(
-        Arc::clone(&semaphore),
-        Duration::from_millis(1),
-    );
+    let acquired = super::admission::try_acquire_owned_immediately(Arc::clone(&semaphore));
     assert!(acquired.is_err());
 }
 

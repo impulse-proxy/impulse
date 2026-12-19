@@ -514,7 +514,6 @@ impl Http3Service {
         self.backend_body_total_timeout = settings.backend_body_total_timeout;
         self.client_body_idle_timeout = settings.client_body_idle_timeout;
         self.backend_total_request_timeout = settings.backend_total_request_timeout;
-        self.inflight_acquire_wait = settings.inflight_acquire_wait;
         self.drain_timeout = settings.drain_timeout;
         self.max_active_connections = settings.max_active_connections;
         self.connection_capacity

@@ -1,6 +1,6 @@
 use std::{
     sync::{Arc, RwLock},
-    time::{Duration, Instant, SystemTime},
+    time::{Instant, SystemTime},
 };
 
 #[cfg(feature = "jwt-auth")]
@@ -155,7 +155,6 @@ pub(super) fn execute_forwarding_post_auth_admission(
     backend_index: Option<usize>,
     upstream_inflight: &[Arc<Semaphore>],
     global_inflight: Arc<Semaphore>,
-    inflight_acquire_wait: Duration,
 ) -> PostAuthAdmissionExecution {
     let adaptive_permit = match evaluate_adaptive_admission(
         &resilience.adaptive_admission,
@@ -179,7 +178,7 @@ pub(super) fn execute_forwarding_post_auth_admission(
     };
 
     let (global_permit, waited_for_global_permit) =
-        match try_acquire_owned_with_micro_wait(global_inflight, inflight_acquire_wait) {
+        match try_acquire_owned_immediately(global_inflight) {
             Ok(value) => value,
             Err(_) => {
                 return PostAuthAdmissionExecution::Rejected(
@@ -195,19 +194,17 @@ pub(super) fn execute_forwarding_post_auth_admission(
         .get(pending_forward.upstream_id.get() as usize)
         .cloned()
     {
-        Some(semaphore) => {
-            match try_acquire_owned_with_micro_wait(semaphore, inflight_acquire_wait) {
-                Ok(value) => value,
-                Err(_) => {
-                    return PostAuthAdmissionExecution::Rejected(
-                        PostAuthAdmissionRejection::Overloaded(overloaded(
-                            OverloadDecisionReason::UpstreamInflight,
-                            resilience.shed_retry_after_seconds,
-                        )),
-                    );
-                }
+        Some(semaphore) => match try_acquire_owned_immediately(semaphore) {
+            Ok(value) => value,
+            Err(_) => {
+                return PostAuthAdmissionExecution::Rejected(
+                    PostAuthAdmissionRejection::Overloaded(overloaded(
+                        OverloadDecisionReason::UpstreamInflight,
+                        resilience.shed_retry_after_seconds,
+                    )),
+                );
             }
-        }
+        },
         None => {
             return PostAuthAdmissionExecution::Rejected(PostAuthAdmissionRejection::Failed(
                 PostAuthAdmissionFailure {
@@ -262,12 +259,9 @@ pub(super) fn execute_forwarding_post_auth_admission(
     })
 }
 
-pub(super) fn try_acquire_owned_with_micro_wait(
+pub(super) fn try_acquire_owned_immediately(
     semaphore: Arc<Semaphore>,
-    _wait_budget: Duration,
 ) -> Result<(OwnedSemaphorePermit, bool), TryAcquireError> {
-    // Never block the synchronous QUIC worker thread: acquire immediately or
-    // shed. A blocking wait here stalls every connection on the shard.
     semaphore.try_acquire_owned().map(|permit| (permit, false))
 }
 
@@ -640,7 +634,6 @@ mod tests {
                 backend_index,
                 upstream_inflight,
                 global_inflight,
-                Duration::ZERO,
             )
         }
 
@@ -882,8 +875,7 @@ mod tests {
             let pending_forward = test_pending_forward_for_api(vec![]);
 
             let (permit, waited) =
-                try_acquire_owned_with_micro_wait(Arc::new(Semaphore::new(1)), Duration::ZERO)
-                    .expect("permit");
+                try_acquire_owned_immediately(Arc::new(Semaphore::new(1))).expect("permit");
             assert!(!waited);
             drop(permit);
 

@@ -152,7 +152,6 @@ struct ListenerRuntimeSettings {
     backend_body_total_timeout: Duration,
     client_body_idle_timeout: Duration,
     backend_total_request_timeout: Duration,
-    inflight_acquire_wait: Duration,
     drain_timeout: Duration,
     max_active_connections: usize,
     max_streams_per_connection: usize,
@@ -445,7 +444,6 @@ impl Http3Service {
             ),
             upstream_inflight: &self.upstream_inflight,
             global_inflight: Arc::clone(&self.global_inflight),
-            inflight_acquire_wait: self.inflight_acquire_wait,
             #[cfg(feature = "response-cache")]
             response_cache: self
                 .runtime_bundle
@@ -584,7 +582,6 @@ impl Http3Service {
             ),
             upstream_inflight: &self.upstream_inflight,
             global_inflight: Arc::clone(&self.global_inflight),
-            inflight_acquire_wait: self.inflight_acquire_wait,
             #[cfg(feature = "response-cache")]
             response_cache: self
                 .runtime_bundle
