@@ -286,6 +286,16 @@ upstream:
 }
 
 #[test]
+fn accepts_ipv6_listener_bind_address() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+    let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+    cfg.listen.address = "::1".to_string();
+
+    assert!(validate(&cfg).is_ok());
+}
+
+#[test]
 fn yaml_parse_applies_external_auth_defaults() {
     let dir = tempdir().expect("tempdir");
     let (cert, key) = write_test_certs(dir.path());

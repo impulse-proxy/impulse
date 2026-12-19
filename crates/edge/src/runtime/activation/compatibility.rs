@@ -69,9 +69,9 @@ pub(crate) fn validate_runtime_reload_compatibility(
             ));
         }
 
-        let bind = format!(
-            "{}:{}",
-            listener_config.listen.listen.address, listener_config.listen.listen.port
+        let bind = crate::net::format_bind_address(
+            &listener_config.listen.listen.address,
+            listener_config.listen.listen.port,
         );
         if let Err(error) = Http3Service::probe_tcp_bind(&bind, "Pingora listener") {
             return Some(TransitionRejection::resource_preflight_failed(
@@ -128,7 +128,8 @@ pub(crate) fn validate_control_api_reload_compatibility(
         || current_control_api.address != next_control_api.address
         || current_control_api.port != next_control_api.port;
     if bind_changed {
-        let bind = format!("{}:{}", next_control_api.address, next_control_api.port);
+        let bind =
+            crate::net::format_bind_address(&next_control_api.address, next_control_api.port);
         if let Err(error) = Http3Service::probe_tcp_bind(&bind, "control API endpoint") {
             return Some(TransitionRejection::resource_preflight_failed(
                 "control API endpoint",
@@ -154,7 +155,7 @@ pub(crate) fn validate_metrics_reload_compatibility(
         || current_metrics.address != next_metrics.address
         || current_metrics.port != next_metrics.port;
     if bind_changed {
-        let bind = format!("{}:{}", next_metrics.address, next_metrics.port);
+        let bind = crate::net::format_bind_address(&next_metrics.address, next_metrics.port);
         if let Err(error) = Http3Service::probe_tcp_bind(&bind, "metrics endpoint") {
             return Some(TransitionRejection::resource_preflight_failed(
                 "metrics endpoint",

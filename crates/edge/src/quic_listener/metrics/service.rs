@@ -63,9 +63,9 @@ impl MetricsEndpointService {
         };
 
         let initial_binding = if startup_state.endpoint.enabled {
-            let bind = format!(
-                "{}:{}",
-                startup_state.endpoint.address, startup_state.endpoint.port
+            let bind = crate::net::format_bind_address(
+                &startup_state.endpoint.address,
+                startup_state.endpoint.port,
             );
             match Http3Service::bind_tcp_listener(&bind, Some(&handle), "metrics endpoint") {
                 Ok(listener) => Some(MetricsEndpointBinding {
@@ -96,7 +96,8 @@ impl MetricsEndpointService {
                 loop {
                     let runtime_state = service_ctx.current_state();
                     let endpoint = &runtime_state.endpoint;
-                    let desired_bind = format!("{}:{}", endpoint.address, endpoint.port);
+                    let desired_bind =
+                        crate::net::format_bind_address(&endpoint.address, endpoint.port);
 
                     if !endpoint.enabled {
                         if let Some(binding) = listener_binding.take() {

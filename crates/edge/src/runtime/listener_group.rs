@@ -156,10 +156,7 @@ pub(crate) async fn shutdown_listener_groups(
 }
 
 fn listener_label(config: &ListenerRuntimeConfig) -> String {
-    format!(
-        "{}:{}",
-        config.listen.listen.address, config.listen.listen.port
-    )
+    crate::net::format_bind_address(&config.listen.listen.address, config.listen.listen.port)
 }
 
 fn listener_group_signature(config: &ListenerRuntimeConfig) -> ListenerGroupSignature {

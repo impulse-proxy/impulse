@@ -636,9 +636,9 @@ pub fn spawn_pingora_ingress_listener(
     runtime: Arc<RuntimeBundleHandle>,
     listener: ListenerRuntimeConfig,
 ) -> std::result::Result<PingoraListenerTask, String> {
-    let address = format!(
-        "{}:{}",
-        listener.listen.listen.address, listener.listen.listen.port
+    let address = crate::net::format_bind_address(
+        &listener.listen.listen.address,
+        listener.listen.listen.port,
     );
     let worker_count = listener.pingora_worker_count;
     if worker_count == 0 {
@@ -756,9 +756,9 @@ fn pingora_ingress_service_for_listener(
     Arc<PingoraDrainState>,
     Arc<PingoraWorkerSlots>,
 )> {
-    let listener_label = format!(
-        "{}:{}",
-        listener.listen.listen.address, listener.listen.listen.port
+    let listener_label = crate::net::format_bind_address(
+        &listener.listen.listen.address,
+        listener.listen.listen.port,
     );
     let current = runtime.current();
     let tls_store = Arc::clone(&current.shared_state.shared_services().listener_tls_store);
