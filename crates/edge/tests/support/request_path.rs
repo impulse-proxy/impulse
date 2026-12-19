@@ -1451,7 +1451,7 @@ pub(crate) async fn start_h2_truncated_backend(
                     Ok(stream) => stream,
                     Err(_) => return,
                 };
-                let mut connection = match h2::server::handshake(TokioIo::new(tls_stream)).await {
+                let mut connection = match h2::server::handshake(tls_stream).await {
                     Ok(connection) => connection,
                     Err(_) => return,
                 };
