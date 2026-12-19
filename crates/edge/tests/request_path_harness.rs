@@ -627,6 +627,7 @@ fn quic_to_h2_truncated_response_resets_stream_and_discards_connection() {
         }),
     );
 
+    let before = harness.metrics_text().expect("metrics");
     for _ in 0..2 {
         let response =
             harness.run_request(H3RequestSpec::get("stream.example.com", "/truncated-h2"));
@@ -640,6 +641,16 @@ fn quic_to_h2_truncated_response_resets_stream_and_discards_connection() {
         connection_count.load(Ordering::Relaxed),
         2,
         "a connection carrying a truncated H2 response must not return to the pool"
+    );
+    let after = harness.metrics_text().expect("metrics");
+    assert_eq!(
+        metrics_delta(
+            &before,
+            &after,
+            "impulse_health_failures_total{reason=\"transport\"} "
+        ),
+        2,
+        "truncated H2 responses must count as passive backend transport failures"
     );
 }
 
