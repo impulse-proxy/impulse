@@ -466,6 +466,55 @@ fn quic_to_h1_reset_content_drops_upstream_body() {
 
 #[test]
 #[serial]
+fn quic_to_h1_preserves_content_length_and_removes_it_after_gzip() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let backend_addr = harness.start_h1_backend(|_req: hyper::Request<Incoming>| async move {
+        let response = Response::builder()
+            .header("content-type", "text/plain")
+            .header("content-length", "9")
+            .body(Full::new(Bytes::from_static(b"123456789")))
+            .expect("content-length response");
+        Ok::<_, Infallible>(response)
+    });
+    let mut upstreams = single_route_upstreams(
+        "/content-length",
+        "h1-content-length",
+        format!("http://{backend_addr}"),
+        None,
+    );
+    let upstream = upstreams.values_mut().next().expect("configured upstream");
+    upstream.compression.enabled = true;
+    upstream.compression.minimum_size_bytes = 1;
+    harness
+        .start_listener(harness.make_config(upstreams))
+        .expect("listener");
+
+    let normal = harness
+        .run_request(H3RequestSpec::get("localhost", "/content-length"))
+        .expect("normal h3 request");
+    normal.assert_status(200);
+    assert_eq!(normal.header("content-length"), Some("9"));
+    normal.assert_body_bytes(b"123456789");
+
+    let gzip_headers = [("accept-encoding", "gzip")];
+    let compressed = harness
+        .run_request(H3RequestSpec {
+            headers: &gzip_headers,
+            ..H3RequestSpec::get("localhost", "/content-length")
+        })
+        .expect("gzip h3 request");
+    compressed.assert_status(200);
+    assert_eq!(compressed.header("content-encoding"), Some("gzip"));
+    assert_eq!(compressed.header("content-length"), None);
+    assert!(compressed.body.starts_with(&[0x1f, 0x8b]));
+}
+
+#[test]
+#[serial]
 fn quic_to_h1_success_path_streams_response_body_to_completion() {
     if !local_listener_bind_available() {
         return;
