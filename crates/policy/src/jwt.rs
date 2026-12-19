@@ -83,6 +83,7 @@ pub enum JwtValidationFailureReason {
     MissingAlgorithm,
     AlgorithmNotAllowed,
     UnsupportedAlgorithm,
+    UnsupportedCriticalHeaderParameter,
     MissingKid,
     MissingVerificationKey,
     AmbiguousVerificationKey,
@@ -111,6 +112,7 @@ impl JwtValidationFailureReason {
             Self::MissingAlgorithm => "missing_algorithm",
             Self::AlgorithmNotAllowed => "algorithm_not_allowed",
             Self::UnsupportedAlgorithm => "unsupported_algorithm",
+            Self::UnsupportedCriticalHeaderParameter => "unsupported_critical_header_parameter",
             Self::MissingKid => "missing_kid",
             Self::MissingVerificationKey => "missing_verification_key",
             Self::AmbiguousVerificationKey => "ambiguous_verification_key",
@@ -216,6 +218,10 @@ pub fn parse_jwt(
 pub fn parse_jose_header(header_bytes: &[u8]) -> Result<ParsedJoseHeader, JwtValidationFailure> {
     let header = serde_json::from_slice::<Value>(header_bytes)
         .map_err(|_| JwtValidationFailure::new(JwtValidationFailureReason::MalformedHeader))?;
+    let header = header
+        .as_object()
+        .ok_or_else(|| JwtValidationFailure::new(JwtValidationFailureReason::MalformedHeader))?;
+    validate_critical_header_parameters(header)?;
     let algorithm = match header.get("alg").and_then(Value::as_str) {
         Some("HS256") => JwtAlgorithm::Hs256,
         Some("RS256") => JwtAlgorithm::Rs256,
@@ -235,6 +241,40 @@ pub fn parse_jose_header(header_bytes: &[u8]) -> Result<ParsedJoseHeader, JwtVal
         algorithm,
         kid: header.get("kid").and_then(Value::as_str).map(str::to_owned),
     })
+}
+
+fn validate_critical_header_parameters(
+    header: &serde_json::Map<String, Value>,
+) -> Result<(), JwtValidationFailure> {
+    let Some(critical_parameters) = header.get("crit") else {
+        return Ok(());
+    };
+    let Some(critical_parameters) = critical_parameters
+        .as_array()
+        .filter(|items| !items.is_empty())
+    else {
+        return Err(JwtValidationFailure::new(
+            JwtValidationFailureReason::MalformedHeader,
+        ));
+    };
+
+    let mut seen = HashSet::with_capacity(critical_parameters.len());
+    for parameter in critical_parameters {
+        let Some(parameter) = parameter.as_str().filter(|name| !name.is_empty()) else {
+            return Err(JwtValidationFailure::new(
+                JwtValidationFailureReason::MalformedHeader,
+            ));
+        };
+        if !seen.insert(parameter) || !header.contains_key(parameter) {
+            return Err(JwtValidationFailure::new(
+                JwtValidationFailureReason::MalformedHeader,
+            ));
+        }
+    }
+
+    Err(JwtValidationFailure::new(
+        JwtValidationFailureReason::UnsupportedCriticalHeaderParameter,
+    ))
 }
 
 pub fn validate_parsed_jwt(
@@ -452,4 +492,98 @@ fn jose_es256_signature_to_der(signature: &[u8]) -> Result<Vec<u8>, JwtValidatio
     EcdsaSig::from_private_components(r, s)
         .and_then(|signature| signature.to_der())
         .map_err(|_| JwtValidationFailure::new(JwtValidationFailureReason::SignatureInvalid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_SECRET: &[u8] = b"critical-header-test-secret";
+
+    fn signed_hs256_token(header: &str) -> String {
+        let header = URL_SAFE_NO_PAD.encode(header);
+        let payload = URL_SAFE_NO_PAD
+            .encode(br#"{"iss":"issuer-1","aud":"aud-1","exp":4000000000,"sub":"user-1"}"#);
+        let signing_input = format!("{header}.{payload}");
+        let mut mac = Hmac::<Sha256>::new_from_slice(TEST_SECRET).expect("HMAC key");
+        mac.update(signing_input.as_bytes());
+        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+        format!("{signing_input}.{signature}")
+    }
+
+    fn hs256_allowed() -> JwtAllowedAlgorithms {
+        JwtAllowedAlgorithms {
+            hs256: true,
+            ..JwtAllowedAlgorithms::default()
+        }
+    }
+
+    #[test]
+    fn parse_jose_header_accepts_headers_without_critical_parameters() {
+        let parsed =
+            parse_jose_header(br#"{"alg":"HS256","kid":"key-1"}"#).expect("ordinary JOSE header");
+
+        assert_eq!(parsed.algorithm, JwtAlgorithm::Hs256);
+        assert_eq!(parsed.kid.as_deref(), Some("key-1"));
+    }
+
+    #[test]
+    fn parse_jose_header_rejects_well_formed_unsupported_critical_parameters() {
+        let failure = parse_jose_header(
+            br#"{"alg":"HS256","crit":["example-critical"],"example-critical":true}"#,
+        )
+        .expect_err("unsupported critical extension must fail closed");
+
+        assert_eq!(
+            failure.reason,
+            JwtValidationFailureReason::UnsupportedCriticalHeaderParameter
+        );
+        assert_eq!(
+            failure.reason.as_str(),
+            "unsupported_critical_header_parameter"
+        );
+    }
+
+    #[test]
+    fn parse_jose_header_rejects_malformed_critical_parameter_lists() {
+        for header in [
+            br#"{"alg":"HS256","crit":null}"#.as_slice(),
+            br#"{"alg":"HS256","crit":[]}"#.as_slice(),
+            br#"{"alg":"HS256","crit":"example-critical"}"#.as_slice(),
+            br#"{"alg":"HS256","crit":[1]}"#.as_slice(),
+            br#"{"alg":"HS256","crit":[""]}"#.as_slice(),
+            br#"{"alg":"HS256","crit":["example-critical"]}"#.as_slice(),
+            br#"{"alg":"HS256","crit":["example-critical","example-critical"],"example-critical":true}"#.as_slice(),
+        ] {
+            assert_eq!(
+                parse_jose_header(header)
+                    .expect_err("malformed crit value must be rejected")
+                    .reason,
+                JwtValidationFailureReason::MalformedHeader
+            );
+        }
+    }
+
+    #[test]
+    fn parse_jwt_rejects_correctly_signed_tokens_with_unsupported_critical_parameters() {
+        let token = signed_hs256_token(
+            r#"{"alg":"HS256","crit":["example-critical"],"example-critical":true}"#,
+        );
+        let mut mac = Hmac::<Sha256>::new_from_slice(TEST_SECRET).expect("HMAC key");
+        let mut parts = token.rsplitn(2, '.');
+        let signature = URL_SAFE_NO_PAD
+            .decode(parts.next().expect("signature segment"))
+            .expect("base64url signature");
+        let signing_input = parts.next().expect("signing input");
+        mac.update(signing_input.as_bytes());
+        mac.verify_slice(&signature)
+            .expect("test token has a valid HS256 signature");
+
+        assert_eq!(
+            parse_jwt(&token, hs256_allowed())
+                .expect_err("critical extension must be rejected before token validation")
+                .reason,
+            JwtValidationFailureReason::UnsupportedCriticalHeaderParameter
+        );
+    }
 }
