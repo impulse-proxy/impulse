@@ -1,8 +1,8 @@
 //! Dependency-light contracts shared across Impulse runtime crates.
 //!
-//! This crate contains data types only. Runtime services, configuration
-//! loading, protocol implementations, and infrastructure dependencies belong
-//! to their owning crates.
+//! This crate contains shared data types and protocol-level predicates.
+//! Runtime services, configuration loading, protocol implementations, and
+//! infrastructure dependencies belong to their owning crates.
 
 #![forbid(unsafe_code)]
 #![deny(unused_crate_dependencies)]
@@ -12,6 +12,7 @@ mod identity;
 mod outcome;
 mod plugin;
 mod request;
+mod response;
 mod tunnel;
 
 pub use identity::{
@@ -37,4 +38,5 @@ pub use request::{
     OverloadDecision, OverloadDecisionReason, RateLimitedDecision, RequestDecision,
     RequestHeadView, UnauthorizedDecision,
 };
+pub use response::response_status_forbids_body;
 pub use tunnel::TunnelMode;

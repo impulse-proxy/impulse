@@ -1,4 +1,5 @@
 use http::{HeaderMap, HeaderValue, StatusCode, header};
+use impulse_contracts::response_status_forbids_body;
 pub use impulse_observability::{ResponseCompressionAction, ResponseCompressionBypassReason};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,13 +126,6 @@ pub fn ensure_vary_accept_encoding(headers: &mut HeaderMap) {
         return;
     }
     headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
-}
-
-fn response_status_forbids_body(status: StatusCode) -> bool {
-    status.is_informational()
-        || status == StatusCode::NO_CONTENT
-        || status == StatusCode::RESET_CONTENT
-        || status == StatusCode::NOT_MODIFIED
 }
 
 fn compressible_content_type(headers: &HeaderMap) -> bool {
@@ -311,5 +305,24 @@ mod tests {
             evaluate("GET", &accepted, StatusCode::OK, &preencoded).action,
             ResponseCompressionAction::Bypass(ResponseCompressionBypassReason::ExistingEncoding)
         );
+    }
+
+    #[test]
+    fn compression_bodyless_classification_matches_shared_status_predicate() {
+        let accepted =
+            HeaderMap::from_iter([(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"))]);
+        let response_headers = response_headers();
+
+        for code in 100..=599 {
+            let status = StatusCode::from_u16(code).expect("valid status code");
+            let classified_as_bodyless = evaluate("GET", &accepted, status, &response_headers)
+                .action
+                == ResponseCompressionAction::Bypass(ResponseCompressionBypassReason::Bodyless);
+            assert_eq!(
+                classified_as_bodyless,
+                response_status_forbids_body(status),
+                "status {code}"
+            );
+        }
     }
 }
