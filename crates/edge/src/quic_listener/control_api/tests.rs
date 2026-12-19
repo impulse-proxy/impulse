@@ -4758,7 +4758,16 @@ fn log_audit_sink_delivers_events_regardless_of_the_application_log_threshold() 
             Some(marker.clone()),
         );
 
-        let contents = std::fs::read_to_string(&log_path).expect("read log file");
+        // Audit records are written by a background thread, so wait for the
+        // marker to reach the file instead of reading it once.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let contents = loop {
+            let contents = std::fs::read_to_string(&log_path).expect("read log file");
+            if contents.contains(&marker) || std::time::Instant::now() >= deadline {
+                break contents;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
         assert!(
             contents.contains(&marker),
             "audit event must reach the log sink at application log level '{level}', \

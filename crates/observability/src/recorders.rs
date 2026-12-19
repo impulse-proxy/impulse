@@ -126,6 +126,10 @@ impl RequestObservationRecorder<'_> {
         self.metrics.record_route_id(route, latency, outcome);
     }
 
+    pub fn inc_route_backend_error(self, route: &str) {
+        self.metrics.inc_route_backend_error(route);
+    }
+
     pub fn record_request_result(
         self,
         upstream: &str,

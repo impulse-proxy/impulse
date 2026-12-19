@@ -2538,10 +2538,20 @@ fn record_pingora_backend_failure(ctx: &mut PingoraRequestContext, error: &Proxy
     let backend_addr = selected.address.clone();
     let backend_index = selected.index;
     let upstream_pool = Arc::clone(&selected.pool);
+    let failure_reason = classified
+        .health_failure
+        .map(|failure| failure.failure_reason);
     if let Some(selected) = ctx.selected_backend.as_mut() {
         selected.passive_health_recorded = true;
     }
     let shared = ctx.runtime.shared_state.shared_services();
+    if let Some(failure_reason) = failure_reason {
+        record_pingora_backend_failure_metrics(
+            shared.metrics.as_ref(),
+            upstream_name.as_ref(),
+            failure_reason,
+        );
+    }
     let transition = observe_classified_backend_failure_and_log(ClassifiedBackendFailureInput {
         metrics_phase: "pingora_ingress",
         upstream_name: upstream_name.as_ref(),
@@ -2560,6 +2570,21 @@ fn record_pingora_backend_failure(ctx: &mut PingoraRequestContext, error: &Proxy
         backend_id,
         transition,
     );
+}
+
+fn record_pingora_backend_failure_metrics(
+    metrics: &impulse_observability::Metrics,
+    upstream_name: &str,
+    reason: HealthFailureReason,
+) {
+    match reason {
+        HealthFailureReason::Timeout => metrics.request_observations().inc_timeout(),
+        HealthFailureReason::Transport => metrics.request_observations().inc_backend_error(),
+        HealthFailureReason::HttpStatus5xx | HealthFailureReason::Tls => return,
+    }
+    metrics
+        .request_observations()
+        .inc_route_backend_error(upstream_name);
 }
 
 fn record_passive_health_failure_unless_downstream(
