@@ -432,15 +432,22 @@ async fn fail_incomplete_pingora_h2_response(
     body_wake: Option<&UpstreamBodyWake>,
 ) {
     session.session().conn.mark_shutdown();
-    let _ = send_upstream_body_frame(
+    let _ = send_incomplete_h2_response_error(frames, body_wake).await;
+    session.shutdown().await;
+}
+
+async fn send_incomplete_h2_response_error(
+    frames: &mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
+    body_wake: Option<&UpstreamBodyWake>,
+) -> bool {
+    send_upstream_body_frame(
         frames,
         body_wake,
         Err(ProxyError::RequestProtocol(
             RequestFailure::Http2ResponseStreamNotClosed,
         )),
     )
-    .await;
-    session.shutdown().await;
+    .await
 }
 
 fn response_body_length_matches(
@@ -472,6 +479,7 @@ fn response_body_length_matches(
 #[cfg(test)]
 mod tests {
     use hyper::http::{HeaderMap, HeaderValue};
+    use impulse_errors::{ProxyError, RequestFailure};
 
     use super::response_body_length_matches;
 
@@ -518,5 +526,21 @@ mod tests {
                 0,
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn incomplete_h2_response_sends_terminal_error_before_channel_close() {
+        let (frames, mut body) = super::upstream_response_body_channel();
+
+        assert!(super::send_incomplete_h2_response_error(&frames, None).await);
+        assert!(matches!(
+            body.recv().await,
+            Some(Err(ProxyError::RequestProtocol(
+                RequestFailure::Http2ResponseStreamNotClosed
+            )))
+        ));
+
+        drop(frames);
+        assert!(body.recv().await.is_none());
     }
 }
