@@ -96,8 +96,6 @@ pub fn should_strip_response_header(
         && (name == http::header::CONNECTION || name == http::header::UPGRADE))
         && is_response_connection_header_token(name, headers))
         || is_hop_by_hop_response_header(name, constraints.preserve_upgrade)
-        || matches!(constraints.protocol, ResponseNormalizationProtocol::Http3)
-            && name == http::header::CONTENT_LENGTH
         || matches!(constraints.protocol, ResponseNormalizationProtocol::Http1)
             && name.as_str().eq_ignore_ascii_case("alt-svc")
 }
@@ -108,7 +106,9 @@ pub fn normalize_response_trailers(
 ) -> Vec<NormalizedHeader> {
     let mut normalized = Vec::with_capacity(trailers.len());
     for (name, value) in trailers {
-        if should_strip_response_header(name, trailers, constraints) {
+        if name == http::header::CONTENT_LENGTH
+            || should_strip_response_header(name, trailers, constraints)
+        {
             continue;
         }
         normalized.push(NormalizedHeader {
@@ -130,11 +130,14 @@ pub fn normalize_upstream_response(input: ResponseNormalizationInput<'_>) -> Nor
         }
         normalized_headers.append(name.clone(), value.clone());
     }
-    if status == StatusCode::RESET_CONTENT
-        && !matches!(constraints.protocol, ResponseNormalizationProtocol::Http3)
-        && headers.contains_key(http::header::CONTENT_LENGTH)
-    {
-        normalized_headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    match status {
+        status if status.is_informational() || status == StatusCode::NO_CONTENT => {
+            normalized_headers.remove(http::header::CONTENT_LENGTH);
+        }
+        StatusCode::RESET_CONTENT if headers.contains_key(http::header::CONTENT_LENGTH) => {
+            normalized_headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+        }
+        _ => {}
     }
 
     let declared_content_length = headers
@@ -187,6 +190,13 @@ mod tests {
         }
     }
 
+    fn http2_constraints() -> ResponseProtocolConstraints {
+        ResponseProtocolConstraints {
+            protocol: ResponseNormalizationProtocol::Http2,
+            preserve_upgrade: false,
+        }
+    }
+
     fn normalized_header_value<'a>(headers: &'a [NormalizedHeader], name: &str) -> Option<&'a str> {
         let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
         headers
@@ -230,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn http3_header_filter_strips_hop_headers_connection_tokens_and_content_length() {
+    fn http3_header_filter_preserves_content_length_and_strips_hop_headers() {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::CONNECTION,
@@ -246,7 +256,7 @@ mod tests {
             &headers,
             http3_constraints(),
         ));
-        assert!(should_strip_response_header(
+        assert!(!should_strip_response_header(
             &http::header::CONTENT_LENGTH,
             &headers,
             http3_constraints(),
@@ -312,18 +322,25 @@ mod tests {
         );
         trailers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("12"));
 
-        let normalized = normalize_response_trailers(&trailers, http3_constraints());
+        for constraints in [
+            http1_constraints(),
+            http2_constraints(),
+            http3_constraints(),
+        ] {
+            let normalized = normalize_response_trailers(&trailers, constraints);
 
-        assert_eq!(normalized.len(), 2);
-        assert_eq!(
-            normalized_header_value(&normalized, "grpc-status"),
-            Some("0")
-        );
-        assert_eq!(
-            normalized_header_value(&normalized, "grpc-message"),
-            Some("ok")
-        );
-        assert_eq!(normalized_header_value(&normalized, "x-hop-token"), None);
+            assert_eq!(normalized.len(), 2);
+            assert_eq!(
+                normalized_header_value(&normalized, "grpc-status"),
+                Some("0")
+            );
+            assert_eq!(
+                normalized_header_value(&normalized, "grpc-message"),
+                Some("ok")
+            );
+            assert_eq!(normalized_header_value(&normalized, "x-hop-token"), None);
+            assert_eq!(normalized_header_value(&normalized, "content-length"), None);
+        }
     }
 
     #[test]
@@ -350,10 +367,9 @@ mod tests {
 
         assert_eq!(normalized.emission.body, ResponseBodyPolicy::Suppress);
         assert!(normalized.emission.emit_end_stream_on_headers);
-        assert!(
-            !normalized
-                .headers
-                .contains_key(http::header::CONTENT_LENGTH)
+        assert_eq!(
+            header_value(&normalized.headers, "content-length"),
+            Some("12")
         );
         assert!(normalized.headers.contains_key("x-custom"));
     }
@@ -361,23 +377,31 @@ mod tests {
     #[test]
     fn normalizes_informational_response_as_bodyless_and_terminal() {
         let mut headers = HeaderMap::new();
+        headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("9"));
         headers.insert(
             http::HeaderName::from_static("retry-after"),
             HeaderValue::from_static("3"),
         );
 
-        let normalized = normalize_upstream_response(ResponseNormalizationInput {
-            upstream: UpstreamResponseView {
-                status: StatusCode::CONTINUE,
-                headers: &headers,
-            },
-            body_mode: ResponseBodyMode::Normal,
-            constraints: http1_constraints(),
-        });
+        for constraints in [
+            http1_constraints(),
+            http2_constraints(),
+            http3_constraints(),
+        ] {
+            let normalized = normalize_upstream_response(ResponseNormalizationInput {
+                upstream: UpstreamResponseView {
+                    status: StatusCode::CONTINUE,
+                    headers: &headers,
+                },
+                body_mode: ResponseBodyMode::Normal,
+                constraints,
+            });
 
-        assert_eq!(normalized.emission.body, ResponseBodyPolicy::Suppress);
-        assert!(normalized.emission.emit_end_stream_on_headers);
-        assert_eq!(header_value(&normalized.headers, "retry-after"), Some("3"));
+            assert_eq!(normalized.emission.body, ResponseBodyPolicy::Suppress);
+            assert!(normalized.emission.emit_end_stream_on_headers);
+            assert_eq!(header_value(&normalized.headers, "retry-after"), Some("3"));
+            assert_eq!(header_value(&normalized.headers, "content-length"), None);
+        }
     }
 
     #[test]
@@ -422,7 +446,7 @@ mod tests {
                     ResponseNormalizationProtocol::Http1 | ResponseNormalizationProtocol::Http2 => {
                         Some("0")
                     }
-                    ResponseNormalizationProtocol::Http3 => None,
+                    ResponseNormalizationProtocol::Http3 => Some("0"),
                 },
                 "content-length normalization for {protocol:?}",
             );
@@ -430,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_http1_no_content_without_suppressing_surviving_metadata() {
+    fn removes_content_length_from_no_content_responses() {
         let mut headers = HeaderMap::new();
         headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("0"));
         headers.insert(
@@ -438,23 +462,25 @@ mod tests {
             HeaderValue::from_static("\"abc\""),
         );
 
-        let normalized = normalize_upstream_response(ResponseNormalizationInput {
-            upstream: UpstreamResponseView {
-                status: StatusCode::NO_CONTENT,
-                headers: &headers,
-            },
-            body_mode: ResponseBodyMode::Normal,
-            constraints: http1_constraints(),
-        });
+        for constraints in [
+            http1_constraints(),
+            http2_constraints(),
+            http3_constraints(),
+        ] {
+            let normalized = normalize_upstream_response(ResponseNormalizationInput {
+                upstream: UpstreamResponseView {
+                    status: StatusCode::NO_CONTENT,
+                    headers: &headers,
+                },
+                body_mode: ResponseBodyMode::Normal,
+                constraints,
+            });
 
-        assert_eq!(normalized.emission.body, ResponseBodyPolicy::Suppress);
-        assert!(normalized.emission.emit_end_stream_on_headers);
-        assert!(
-            normalized
-                .headers
-                .contains_key(http::header::CONTENT_LENGTH)
-        );
-        assert!(normalized.headers.contains_key(http::header::ETAG));
+            assert_eq!(normalized.emission.body, ResponseBodyPolicy::Suppress);
+            assert!(normalized.emission.emit_end_stream_on_headers);
+            assert_eq!(header_value(&normalized.headers, "content-length"), None);
+            assert!(normalized.headers.contains_key(http::header::ETAG));
+        }
     }
 
     #[test]
@@ -485,6 +511,10 @@ mod tests {
         assert_eq!(
             header_value(&normalized.headers, "cache-control"),
             Some("max-age=60")
+        );
+        assert_eq!(
+            header_value(&normalized.headers, "content-length"),
+            Some("0")
         );
     }
 
@@ -540,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn http3_and_http1_normalizers_preserve_end_to_end_headers() {
+    fn all_protocol_normalizers_preserve_valid_content_length_metadata() {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::CONNECTION,
@@ -557,38 +587,35 @@ mod tests {
         );
         headers.insert(http::header::ETAG, HeaderValue::from_static("\"etag-1\""));
 
-        let h3 = normalize_upstream_response(ResponseNormalizationInput {
-            upstream: UpstreamResponseView {
-                status: StatusCode::OK,
-                headers: &headers,
-            },
-            body_mode: ResponseBodyMode::Normal,
-            constraints: http3_constraints(),
-        });
-        let http1 = normalize_upstream_response(ResponseNormalizationInput {
-            upstream: UpstreamResponseView {
-                status: StatusCode::OK,
-                headers: &headers,
-            },
-            body_mode: ResponseBodyMode::Normal,
-            constraints: http1_constraints(),
-        });
+        for constraints in [
+            http1_constraints(),
+            http2_constraints(),
+            http3_constraints(),
+        ] {
+            let normalized = normalize_upstream_response(ResponseNormalizationInput {
+                upstream: UpstreamResponseView {
+                    status: StatusCode::OK,
+                    headers: &headers,
+                },
+                body_mode: ResponseBodyMode::Normal,
+                constraints,
+            });
 
-        assert_eq!(h3.emission.body, ResponseBodyPolicy::Forward);
-        assert_eq!(http1.emission.body, ResponseBodyPolicy::Forward);
-        assert!(!h3.emission.emit_end_stream_on_headers);
-        assert!(!http1.emission.emit_end_stream_on_headers);
-        assert_eq!(
-            header_value(&h3.headers, "cache-control"),
-            header_value(&http1.headers, "cache-control")
-        );
-        assert_eq!(
-            header_value(&h3.headers, "etag"),
-            header_value(&http1.headers, "etag")
-        );
-        assert_eq!(header_value(&h3.headers, "x-hop-token"), None);
-        assert_eq!(header_value(&http1.headers, "x-hop-token"), None);
-        assert_eq!(header_value(&h3.headers, "content-length"), None);
-        assert_eq!(header_value(&http1.headers, "content-length"), Some("9"));
+            assert_eq!(normalized.emission.body, ResponseBodyPolicy::Forward);
+            assert!(!normalized.emission.emit_end_stream_on_headers);
+            assert_eq!(
+                header_value(&normalized.headers, "cache-control"),
+                Some("max-age=60")
+            );
+            assert_eq!(
+                header_value(&normalized.headers, "etag"),
+                Some("\"etag-1\"")
+            );
+            assert_eq!(header_value(&normalized.headers, "x-hop-token"), None);
+            assert_eq!(
+                header_value(&normalized.headers, "content-length"),
+                Some("9")
+            );
+        }
     }
 }
