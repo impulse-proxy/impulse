@@ -32,6 +32,7 @@ pub(super) fn validate_request_headers(
 
     validate_request_parts(
         Cow::Owned(head.method),
+        head.scheme,
         Cow::Owned(head.path),
         head.authority,
         head.host,
@@ -436,6 +437,43 @@ mod tests {
     }
 
     #[test]
+    fn authority_host_match_only_omits_the_scheme_default_port() {
+        let mut cfg = Resilience::default();
+        cfg.protocol.enforce_authority_host_match = true;
+        let resilience = RuntimeResilience::from_config(&cfg, 1024);
+        let headers = vec![
+            h3_header(b":method", b"GET"),
+            h3_header(b":scheme", b"https"),
+            h3_header(b":path", b"/"),
+            h3_header(b":authority", b"api.example.com:8443"),
+            h3_header(b"host", b"api.example.com"),
+        ];
+
+        let err = validate_request_headers(&headers, &resilience)
+            .expect_err("an omitted port must not match a non-default explicit port");
+        assert_eq!(err.0, http::StatusCode::BAD_REQUEST);
+        assert_eq!(err.1, b":authority and host headers must match\n");
+        assert!(!err.2);
+    }
+
+    #[test]
+    fn authority_host_match_uses_http_default_port() {
+        let mut cfg = Resilience::default();
+        cfg.protocol.enforce_authority_host_match = true;
+        let resilience = RuntimeResilience::from_config(&cfg, 1024);
+        let headers = vec![
+            h3_header(b":method", b"GET"),
+            h3_header(b":scheme", b"http"),
+            h3_header(b":path", b"/"),
+            h3_header(b":authority", b"api.example.com:80"),
+            h3_header(b"host", b"api.example.com"),
+        ];
+
+        validate_request_headers(&headers, &resilience)
+            .expect("the HTTP default port may be omitted from Host");
+    }
+
+    #[test]
     fn authority_host_match_rejects_explicit_port_mismatch() {
         let mut cfg = Resilience::default();
         cfg.protocol.enforce_authority_host_match = true;
@@ -453,6 +491,54 @@ mod tests {
         assert_eq!(err.0, http::StatusCode::BAD_REQUEST);
         assert_eq!(err.1, b":authority and host headers must match\n");
         assert!(!err.2);
+    }
+
+    #[test]
+    fn authority_host_match_rejects_invalid_host_ports() {
+        let mut cfg = Resilience::default();
+        cfg.protocol.enforce_authority_host_match = true;
+        let resilience = RuntimeResilience::from_config(&cfg, 1024);
+
+        for invalid_port in ["garbage", "65536"] {
+            let host = format!("api.example.com:{invalid_port}");
+            let headers = vec![
+                h3_header(b":method", b"GET"),
+                h3_header(b":scheme", b"https"),
+                h3_header(b":path", b"/"),
+                h3_header(b":authority", b"api.example.com:443"),
+                quiche::h3::Header::new(b"host", host.as_bytes()),
+            ];
+
+            let err = validate_request_headers(&headers, &resilience)
+                .expect_err("invalid or out-of-range Host ports must be rejected");
+            assert_eq!(err.0, http::StatusCode::BAD_REQUEST);
+            assert_eq!(err.1, b"invalid host header\n");
+            assert!(!err.2);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_authority_ports() {
+        let mut cfg = Resilience::default();
+        cfg.protocol.enforce_authority_host_match = true;
+        let resilience = RuntimeResilience::from_config(&cfg, 1024);
+
+        for invalid_port in ["garbage", "65536"] {
+            let authority = format!("api.example.com:{invalid_port}");
+            let headers = vec![
+                h3_header(b":method", b"GET"),
+                h3_header(b":scheme", b"https"),
+                h3_header(b":path", b"/"),
+                quiche::h3::Header::new(b":authority", authority.as_bytes()),
+                h3_header(b"host", b"api.example.com:443"),
+            ];
+
+            let err = validate_request_headers(&headers, &resilience)
+                .expect_err("invalid or out-of-range :authority ports must be rejected");
+            assert_eq!(err.0, http::StatusCode::BAD_REQUEST);
+            assert_eq!(err.1, b"invalid :authority header\n");
+            assert!(!err.2);
+        }
     }
 
     #[test]

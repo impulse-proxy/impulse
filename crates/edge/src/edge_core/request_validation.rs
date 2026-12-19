@@ -126,6 +126,7 @@ pub(crate) fn validate_http_request_parts<'a>(
 
     validate_request_parts(
         Cow::Borrowed(method.as_str()),
+        uri.scheme_str().map(str::to_owned),
         Cow::Borrowed(path),
         authority,
         host,
@@ -159,25 +160,48 @@ fn parse_authority_value(value: &str) -> Option<NormalizedAuthority> {
     if host.is_empty() {
         return None;
     }
+    let host_suffix = trimmed.strip_prefix(parsed.host())?;
+    let port = if host_suffix.is_empty() {
+        None
+    } else {
+        let port = host_suffix.strip_prefix(':')?;
+        Some(port.parse::<u16>().ok()?)
+    };
 
     Some(NormalizedAuthority {
         original: trimmed.to_string(),
         host,
-        port: parsed.port_u16(),
+        port,
     })
 }
 
-fn authorities_match(authority: &NormalizedAuthority, host: &NormalizedAuthority) -> bool {
+fn authorities_match_for_scheme(
+    authority: &NormalizedAuthority,
+    host: &NormalizedAuthority,
+    scheme: Option<&str>,
+) -> bool {
     authority.host == host.host
         && match (authority.port, host.port) {
             (Some(left), Some(right)) => left == right,
-            _ => true,
+            (None, None) => true,
+            (Some(port), None) | (None, Some(port)) => {
+                default_port_for_scheme(scheme) == Some(port)
+            }
         }
+}
+
+fn default_port_for_scheme(scheme: Option<&str>) -> Option<u16> {
+    match scheme {
+        Some(scheme) if scheme.eq_ignore_ascii_case("http") => Some(80),
+        Some(scheme) if scheme.eq_ignore_ascii_case("https") => Some(443),
+        _ => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_request_parts<'a>(
     method: Cow<'a, str>,
+    scheme: Option<String>,
     path: Cow<'a, str>,
     authority: Option<String>,
     host: Option<String>,
@@ -245,7 +269,7 @@ pub(crate) fn validate_request_parts<'a>(
     if resilience.enforce_authority_host_match
         && let (Some(authority_value), Some(host_value)) =
             (parsed_authority.as_ref(), parsed_host.as_ref())
-        && !authorities_match(authority_value, host_value)
+        && !authorities_match_for_scheme(authority_value, host_value, scheme.as_deref())
     {
         return Err((
             http::StatusCode::BAD_REQUEST,
