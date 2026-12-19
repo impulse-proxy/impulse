@@ -614,7 +614,7 @@ fn quic_to_h2_truncated_response_resets_stream_and_discards_connection() {
 
     let mut harness = QuicRequestPathHarness::new();
     let (backend_addr, connection_count) =
-        harness.start_h2_truncated_backend(b"partial", Some(b"complete".len()), false);
+        harness.start_h2_truncated_backend(b"partial", Some(b"complete".len()), false, false);
     start_single_route_listener(
         &mut harness,
         "/truncated-h2",
@@ -662,7 +662,7 @@ fn quic_to_h2_error_before_response_headers_returns_bad_gateway() {
     }
 
     let mut harness = QuicRequestPathHarness::new();
-    let (backend_addr, _) = harness.start_h2_truncated_backend(b"", None, true);
+    let (backend_addr, _) = harness.start_h2_truncated_backend(b"", None, true, false);
     start_single_route_listener(
         &mut harness,
         "/h2-reset-before-body",
@@ -686,13 +686,49 @@ fn quic_to_h2_error_before_response_headers_returns_bad_gateway() {
 
 #[test]
 #[serial]
+fn quic_to_h2_open_partial_response_times_out_with_stream_reset() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let (backend_addr, _) =
+        harness.start_h2_truncated_backend(b"partial", Some(b"complete".len()), false, true);
+    let upstreams = single_route_upstreams(
+        "/h2-open-partial",
+        "h2-open-partial",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+    let mut config = harness.make_config(upstreams);
+    config.performance.backend_timeout_ms = 100;
+    config.performance.backend_connect_timeout_ms = 100;
+    config.performance.backend_body_idle_timeout_ms = 200;
+    config.performance.backend_body_total_timeout_ms = 500;
+    harness.start_listener(config).expect("listener");
+
+    let response =
+        harness.run_request(H3RequestSpec::get("stream.example.com", "/h2-open-partial"));
+    assert_eq!(
+        response.err().as_deref(),
+        Some("stream reset: 0x102"),
+        "an H2 stream left open after partial data must not become normal EOF"
+    );
+}
+
+#[test]
+#[serial]
 fn quic_to_h2_partial_body_followed_by_stream_reset_is_not_normal_eof() {
     if !local_listener_bind_available() {
         return;
     }
 
     let mut harness = QuicRequestPathHarness::new();
-    let (backend_addr, _) = harness.start_h2_truncated_backend(b"partial", None, true);
+    let (backend_addr, _) = harness.start_h2_truncated_backend(b"partial", None, true, false);
     start_single_route_listener(
         &mut harness,
         "/h2-partial-reset",

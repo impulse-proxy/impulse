@@ -323,6 +323,7 @@ impl QuicRequestPathHarness {
         body: &'static [u8],
         content_length: Option<usize>,
         reset_after_headers: bool,
+        hold_open_after_body: bool,
     ) -> (SocketAddr, Arc<AtomicUsize>) {
         let connection_count = Arc::new(AtomicUsize::new(0));
         let fixture = self.rt.block_on(start_h2_truncated_backend(
@@ -331,6 +332,7 @@ impl QuicRequestPathHarness {
             body,
             content_length,
             reset_after_headers,
+            hold_open_after_body,
             Arc::clone(&connection_count),
         ));
         let addr = fixture.addr;
@@ -1421,6 +1423,7 @@ pub(crate) async fn start_h2_truncated_backend(
     body: &'static [u8],
     content_length: Option<usize>,
     reset_after_headers: bool,
+    hold_open_after_body: bool,
     connection_count: Arc<AtomicUsize>,
 ) -> BackendFixture {
     let mut tls_config = ServerConfig::builder()
@@ -1470,6 +1473,24 @@ pub(crate) async fn start_h2_truncated_backend(
                             return;
                         }
                         let _ = stream.send_reset(h2::Reason::INTERNAL_ERROR);
+                        continue;
+                    }
+                    if hold_open_after_body {
+                        if stream.send_data(Bytes::from_static(body), false).is_err() {
+                            return;
+                        }
+                        let hold_open = tokio::time::sleep(Duration::from_millis(500));
+                        tokio::pin!(hold_open);
+                        loop {
+                            tokio::select! {
+                                _ = &mut hold_open => break,
+                                request = connection.accept() => {
+                                    if request.is_none() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
                         continue;
                     }
                     if stream.send_data(Bytes::from_static(body), true).is_err() {
