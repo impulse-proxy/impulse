@@ -406,6 +406,13 @@ mod tests {
             protocol.retryability,
             UpstreamRetryability::Terminal(UpstreamTerminalErrorKind::Protocol)
         );
+
+        let request_protocol = classify_upstream_proxy_error(&ProxyError::RequestProtocol(
+            RequestFailure::RequestTrailersRequireHttp2,
+        ))
+        .expect("request protocol failure should classify");
+        assert_eq!(request_protocol.kind, UpstreamProxyErrorKind::Protocol);
+        assert_eq!(request_protocol.health_failure, None);
     }
 
     #[test]
