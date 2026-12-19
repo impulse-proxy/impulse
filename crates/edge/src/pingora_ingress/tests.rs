@@ -143,6 +143,29 @@ impl Drop for PingoraTestService {
     }
 }
 
+fn prometheus_counter_value(metrics: &str, series: &str) -> u64 {
+    metrics
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.rsplit_once(' ')?;
+            (name == series).then(|| value.parse().ok()).flatten()
+        })
+        .unwrap_or_default()
+}
+
+fn prometheus_labeled_counter_sum(metrics: &str, family: &str) -> u64 {
+    metrics
+        .lines()
+        .filter_map(|line| {
+            let (series, value) = line.rsplit_once(' ')?;
+            series
+                .starts_with(&format!("{family}{{"))
+                .then(|| value.parse::<u64>().ok())
+                .flatten()
+        })
+        .sum()
+}
+
 #[test]
 fn downstream_pingora_errors_do_not_count_toward_passive_backend_health() {
     let pool = Arc::new(std::sync::RwLock::new(UpstreamPool::new([
@@ -281,6 +304,97 @@ fn downstream_and_local_fd_errors_do_not_update_backend_failure_metrics() {
     assert!(rendered.lines().any(|line| {
         line.starts_with("impulse_worker_backend_errors{") && line.ends_with(" 0")
     }));
+}
+
+#[test]
+fn pingora_http1_and_http2_timeouts_update_backend_failure_metrics() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = ProtocolParityHarness::new();
+    let backend_addr = harness.start_h1_backend(|_request| async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        Ok::<_, std::convert::Infallible>(http::Response::new(http_body_util::Full::new(
+            bytes::Bytes::from_static(b"slow\n"),
+        )))
+    });
+    let mut config = harness.make_config(HashMap::from([(
+        "api".to_string(),
+        make_upstream(
+            "/api",
+            vec![make_backend("backend-a", backend_addr.to_string())],
+            None,
+            "round-robin",
+        ),
+    )]));
+    config.listen.port = reserve_unused_listener_port();
+    config.performance.backend_timeout_ms = 300;
+    config.performance.backend_connect_timeout_ms = 300;
+    let (pingora, address) = PingoraTestService::start(config).expect("start Pingora ingress");
+
+    let baseline = pingora.metrics_text();
+    assert_eq!(
+        prometheus_counter_value(&baseline, "impulse_backend_timeouts"),
+        0
+    );
+    assert_eq!(
+        prometheus_counter_value(
+            &baseline,
+            "impulse_route_backend_error_total{route=\"api\"}"
+        ),
+        0
+    );
+
+    let response = run_http1_request_to(
+        address,
+        harness.cert_path(),
+        HttpRequestSpec::get("localhost", "/api/slow"),
+    )
+    .expect("HTTP/1 timeout response");
+    assert_eq!(response.status, 502);
+
+    let after_http1 = pingora.metrics_text();
+    assert_eq!(
+        prometheus_counter_value(&after_http1, "impulse_backend_timeouts"),
+        1
+    );
+    assert_eq!(
+        prometheus_labeled_counter_sum(&after_http1, "impulse_worker_backend_timeouts"),
+        1
+    );
+    assert_eq!(
+        prometheus_counter_value(
+            &after_http1,
+            "impulse_route_backend_error_total{route=\"api\"}"
+        ),
+        1
+    );
+
+    let response = run_http2_request_to(
+        address,
+        harness.cert_path(),
+        HttpRequestSpec::get("localhost", "/api/slow"),
+    )
+    .expect("HTTP/2 timeout response");
+    assert_eq!(response.status, 502);
+
+    let after_http2 = pingora.metrics_text();
+    assert_eq!(
+        prometheus_counter_value(&after_http2, "impulse_backend_timeouts"),
+        2
+    );
+    assert_eq!(
+        prometheus_labeled_counter_sum(&after_http2, "impulse_worker_backend_timeouts"),
+        2
+    );
+    assert_eq!(
+        prometheus_counter_value(
+            &after_http2,
+            "impulse_route_backend_error_total{route=\"api\"}"
+        ),
+        2
+    );
 }
 
 fn record_pingora_error_for_health(
