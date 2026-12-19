@@ -614,7 +614,7 @@ fn quic_to_h2_truncated_response_resets_stream_and_discards_connection() {
 
     let mut harness = QuicRequestPathHarness::new();
     let (backend_addr, connection_count) =
-        harness.start_h2_truncated_backend(b"partial", b"complete".len());
+        harness.start_h2_truncated_backend(b"partial", Some(b"complete".len()), false);
     start_single_route_listener(
         &mut harness,
         "/truncated-h2",
@@ -641,6 +641,36 @@ fn quic_to_h2_truncated_response_resets_stream_and_discards_connection() {
         2,
         "a connection carrying a truncated H2 response must not return to the pool"
     );
+}
+
+#[test]
+#[serial]
+fn quic_to_h2_error_before_response_headers_returns_bad_gateway() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let (backend_addr, _) = harness.start_h2_truncated_backend(b"", None, true);
+    start_single_route_listener(
+        &mut harness,
+        "/h2-reset-before-body",
+        "h2-reset-before-body",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+
+    let response = harness
+        .run_request(H3RequestSpec::get(
+            "stream.example.com",
+            "/h2-reset-before-body",
+        ))
+        .expect("pre-header upstream error should become an HTTP response");
+    response.assert_status(502);
 }
 
 #[test]

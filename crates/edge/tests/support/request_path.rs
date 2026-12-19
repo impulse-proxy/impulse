@@ -321,7 +321,8 @@ impl QuicRequestPathHarness {
     pub(crate) fn start_h2_truncated_backend(
         &mut self,
         body: &'static [u8],
-        content_length: usize,
+        content_length: Option<usize>,
+        reset_after_headers: bool,
     ) -> (SocketAddr, Arc<AtomicUsize>) {
         let connection_count = Arc::new(AtomicUsize::new(0));
         let fixture = self.rt.block_on(start_h2_truncated_backend(
@@ -329,6 +330,7 @@ impl QuicRequestPathHarness {
             &self.tls.key_path,
             body,
             content_length,
+            reset_after_headers,
             Arc::clone(&connection_count),
         ));
         let addr = fixture.addr;
@@ -1417,7 +1419,8 @@ pub(crate) async fn start_h2_truncated_backend(
     cert_path: &str,
     key_path: &str,
     body: &'static [u8],
-    content_length: usize,
+    content_length: Option<usize>,
+    reset_after_headers: bool,
     connection_count: Arc<AtomicUsize>,
 ) -> BackendFixture {
     let mut tls_config = ServerConfig::builder()
@@ -1450,15 +1453,20 @@ pub(crate) async fn start_h2_truncated_backend(
                     Err(_) => return,
                 };
                 while let Some(Ok((_, mut respond))) = connection.accept().await {
-                    let response = Response::builder()
+                    let mut response = Response::builder()
                         .status(200)
-                        .header("content-type", "text/plain")
-                        .header("content-length", content_length.to_string())
-                        .body(())
-                        .expect("build truncated h2 response");
+                        .header("content-type", "text/plain");
+                    if let Some(content_length) = content_length {
+                        response = response.header("content-length", content_length.to_string());
+                    }
+                    let response = response.body(()).expect("build truncated h2 response");
                     let Ok(mut stream) = respond.send_response(response, false) else {
                         return;
                     };
+                    if reset_after_headers {
+                        let _ = stream.send_reset(h2::Reason::INTERNAL_ERROR);
+                        continue;
+                    }
                     if stream.send_data(Bytes::from_static(body), true).is_err() {
                         return;
                     }
