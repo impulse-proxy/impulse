@@ -9,6 +9,7 @@ pub struct Http3RequestLimits {
 #[derive(Debug)]
 pub struct Http3RequestHead {
     pub method: String,
+    pub scheme: Option<String>,
     pub path: String,
     pub authority: Option<String>,
     pub host: Option<String>,
@@ -179,6 +180,7 @@ pub fn parse_request_head(
 
     Ok(Http3RequestHead {
         method,
+        scheme,
         path,
         authority,
         host,
