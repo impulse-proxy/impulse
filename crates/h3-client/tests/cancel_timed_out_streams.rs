@@ -17,7 +17,7 @@ struct NoResponseServer {
 }
 
 impl NoResponseServer {
-    fn start() -> Self {
+    fn start(respond_with_fin: bool) -> Self {
         let socket = UdpSocket::bind("127.0.0.1:0").expect("bind test server");
         socket
             .set_read_timeout(Some(Duration::from_millis(5)))
@@ -100,7 +100,12 @@ impl NoResponseServer {
                                         server_requests.fetch_add(1, Ordering::Relaxed);
                                         let headers = [quiche::h3::Header::new(b":status", b"200")];
                                         if h3
-                                            .send_response(server_conn, stream_id, &headers, false)
+                                            .send_response(
+                                                server_conn,
+                                                stream_id,
+                                                &headers,
+                                                respond_with_fin,
+                                            )
                                             .is_err()
                                         {
                                             break;
@@ -163,7 +168,7 @@ impl Drop for NoResponseServer {
 #[test]
 fn timed_out_requests_cancel_streams_and_finish_all_retries() {
     const REQUESTS: usize = 2;
-    let server = NoResponseServer::start();
+    let server = NoResponseServer::start(false);
     let mut child = Command::new(env!("CARGO_BIN_EXE_h3_client"))
         .args([
             "--connect",
@@ -212,4 +217,49 @@ fn timed_out_requests_cancel_streams_and_finish_all_retries() {
         "expected retries, peer saw only {} request attempts; client: {failure}",
         server.requests.load(Ordering::Relaxed),
     );
+}
+
+#[test]
+fn completed_response_still_succeeds_before_request_timeout() {
+    let server = NoResponseServer::start(true);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_h3_client"))
+        .args([
+            "--connect",
+            &server.addr.to_string(),
+            "--requests",
+            "1",
+            "--parallel-streams",
+            "1",
+            "--request-timeout-ms",
+            "1000",
+            "--report-latency",
+            "--quiet",
+            "--insecure",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start HTTP/3 client");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while child.try_wait().expect("poll client process").is_none() {
+        if Instant::now() >= deadline {
+            child.kill().expect("stop stalled client");
+            let output = child
+                .wait_with_output()
+                .expect("collect stalled client output");
+            panic!(
+                "normal response stalled: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().expect("collect client output");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("1 "));
 }
