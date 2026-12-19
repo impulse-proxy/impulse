@@ -375,7 +375,6 @@ impl Http3Service {
             req.backend_index,
             exec_ctx.upstream_inflight,
             Arc::clone(&exec_ctx.global_inflight),
-            exec_ctx.inflight_acquire_wait,
         ) {
             crate::quic_listener::admission::PostAuthAdmissionExecution::Ready(ready) => {
                 if ready.waited_for_global_permit {

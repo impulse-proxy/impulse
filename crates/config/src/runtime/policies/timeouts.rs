@@ -12,7 +12,6 @@ fn require_nonzero_u64(name: &str, value: u64) -> Result<(), RuntimeConfigError>
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeTimeoutPolicy {
-    pub inflight_acquire_wait: Duration,
     pub backend_request: Duration,
     pub backend_connect: Duration,
     pub backend_body_idle: Duration,
@@ -87,9 +86,13 @@ impl RuntimeTimeoutPolicy {
                 "performance.backend_body_total_timeout_ms must be <= backend_total_request_timeout_ms",
             ));
         }
+        if performance.inflight_acquire_wait_ms != 0 {
+            return Err(config_invalid(
+                "performance.inflight_acquire_wait_ms is deprecated and must be 0 until asynchronous permit waiting is supported",
+            ));
+        }
 
         Ok(Self {
-            inflight_acquire_wait: Duration::from_millis(performance.inflight_acquire_wait_ms),
             backend_request: Duration::from_millis(performance.backend_timeout_ms),
             backend_connect: Duration::from_millis(performance.backend_connect_timeout_ms),
             backend_body_idle: Duration::from_millis(performance.backend_body_idle_timeout_ms),
@@ -115,7 +118,6 @@ mod tests {
     #[test]
     fn runtime_timeout_policy_normalizes_raw_millisecond_fields_into_durations() {
         let mut performance = valid_performance();
-        performance.inflight_acquire_wait_ms = 7;
         performance.backend_timeout_ms = 1_000;
         performance.backend_connect_timeout_ms = 250;
         performance.backend_body_idle_timeout_ms = 2_000;
@@ -127,7 +129,6 @@ mod tests {
 
         let policy = RuntimeTimeoutPolicy::normalize(&performance).expect("timeout policy");
 
-        assert_eq!(policy.inflight_acquire_wait, Duration::from_millis(7));
         assert_eq!(policy.backend_request, Duration::from_millis(1_000));
         assert_eq!(policy.backend_connect, Duration::from_millis(250));
         assert_eq!(policy.backend_body_idle, Duration::from_millis(2_000));
@@ -139,13 +140,12 @@ mod tests {
     }
 
     #[test]
-    fn runtime_timeout_policy_allows_zero_inflight_micro_wait() {
+    fn runtime_timeout_policy_rejects_nonzero_inflight_acquire_wait() {
         let mut performance = valid_performance();
-        performance.inflight_acquire_wait_ms = 0;
+        performance.inflight_acquire_wait_ms = 1;
 
-        let policy = RuntimeTimeoutPolicy::normalize(&performance).expect("timeout policy");
-
-        assert_eq!(policy.inflight_acquire_wait, Duration::ZERO);
+        let error = RuntimeTimeoutPolicy::normalize(&performance).expect_err("unsupported wait");
+        assert!(error.to_string().contains("inflight_acquire_wait_ms"));
     }
 
     #[test]

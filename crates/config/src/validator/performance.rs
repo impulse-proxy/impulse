@@ -170,11 +170,11 @@ fn validate_performance(config: &Config) -> bool {
         validation_error!("performance.per_upstream_inflight_limit must be greater than 0");
         return false;
     }
-    if config.performance.inflight_acquire_wait_ms > 25 {
-        warn!(
-            "performance.inflight_acquire_wait_ms={} may increase tail latency under sustained load; keep it small (0-25ms) for burst smoothing only",
-            config.performance.inflight_acquire_wait_ms
+    if config.performance.inflight_acquire_wait_ms != 0 {
+        validation_error!(
+            "performance.inflight_acquire_wait_ms is deprecated and must be 0 until asynchronous permit waiting is supported"
         );
+        return false;
     }
     if config.performance.backend_timeout_ms == 0 {
         validation_error!("performance.backend_timeout_ms must be greater than 0");

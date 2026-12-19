@@ -89,7 +89,6 @@ pub struct Http3Service {
     pub backend_body_total_timeout: Duration,
     pub client_body_idle_timeout: Duration,
     pub backend_total_request_timeout: Duration,
-    pub inflight_acquire_wait: Duration,
     pub max_active_connections: usize,
     pub connection_capacity: Arc<impulse_http3_ingress::ConnectionCapacity>,
     pub max_streams_per_connection: usize,

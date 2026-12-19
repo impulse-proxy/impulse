@@ -203,6 +203,7 @@ pub struct Performance {
     pub pin_http3_workers: bool,
     pub global_inflight_limit: usize,
     pub per_upstream_inflight_limit: usize,
+    /// Deprecated and currently unsupported; this must remain zero.
     pub inflight_acquire_wait_ms: u64,
     pub backend_timeout_ms: u64,
     pub backend_connect_timeout_ms: u64,

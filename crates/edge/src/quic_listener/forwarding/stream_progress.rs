@@ -749,7 +749,6 @@ impl BenchmarkStreamProgressCase {
             backend_endpoints: Arc::clone(&generation.backend_endpoints_by_id),
             upstream_inflight: generation.upstream_inflight.as_ref(),
             global_inflight: Arc::clone(&generation.global_inflight),
-            inflight_acquire_wait: Duration::ZERO,
             #[cfg(feature = "response-cache")]
             response_cache: None,
         };
