@@ -607,7 +607,7 @@ fn quic_to_h2_success_path_streams_response_body_to_completion() {
 
 #[test]
 #[serial]
-fn quic_to_h2_truncated_response_resets_stream_and_discards_connection() {
+fn quic_to_h2_content_length_mismatch_resets_stream_and_keeps_connection() {
     if !local_listener_bind_available() {
         return;
     }
@@ -637,10 +637,14 @@ fn quic_to_h2_truncated_response_resets_stream_and_discards_connection() {
             "a truncated H2 response must reset the H3 stream"
         );
     }
+    // The HTTP/2 library rejects a body that does not match its content-length with
+    // a stream-level PROTOCOL_ERROR, which leaves the connection itself healthy, so
+    // both requests share one upstream connection. The unclosed-stream case, where
+    // the transport discards the connection, is covered by the transport unit tests.
     assert_eq!(
         connection_count.load(Ordering::Relaxed),
-        2,
-        "a connection carrying a truncated H2 response must not return to the pool"
+        1,
+        "a stream-level content-length error must not open extra upstream connections"
     );
     let after = harness.metrics_text().expect("metrics");
     assert_eq!(
@@ -650,7 +654,7 @@ fn quic_to_h2_truncated_response_resets_stream_and_discards_connection() {
             "impulse_health_failures_total{reason=\"transport\"} "
         ),
         2,
-        "truncated H2 responses must count as passive backend transport failures"
+        "content-length mismatches must count as passive backend transport failures"
     );
 }
 
@@ -748,7 +752,11 @@ fn quic_to_h2_partial_body_followed_by_stream_reset_is_not_normal_eof() {
         ))
         .expect("pre-header H2 stream error should become an HTTP response");
     response.assert_status(502);
-    assert!(response.body_text().contains("upstream error"));
+    assert!(
+        response.body_text().contains("upstream protocol error"),
+        "unexpected 502 body: {:?}",
+        response.body_text()
+    );
 }
 
 #[test]

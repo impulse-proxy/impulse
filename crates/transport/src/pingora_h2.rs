@@ -419,10 +419,18 @@ async fn pump_pingora_h2_response(
         .await;
         return;
     };
-    let response = session
-        .session()
-        .response_header()
-        .expect("response header remains available while pumping the body");
+    let Some(response) = session.session().response_header() else {
+        session.session().conn.mark_shutdown();
+        let detail = "Pingora HTTP/2 response header is unavailable while pumping the body";
+        let _ = send_upstream_body_frame(
+            &frames,
+            body_wake.as_ref(),
+            Err(ProxyError::Protocol(detail.to_string())),
+        )
+        .await;
+        session.shutdown().await;
+        return;
+    };
     if !response_body_length_matches(
         request_method,
         response.status,
