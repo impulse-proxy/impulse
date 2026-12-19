@@ -1464,6 +1464,11 @@ pub(crate) async fn start_h2_truncated_backend(
                         return;
                     };
                     if reset_after_headers {
+                        if !body.is_empty()
+                            && stream.send_data(Bytes::from_static(body), false).is_err()
+                        {
+                            return;
+                        }
                         let _ = stream.send_reset(h2::Reason::INTERNAL_ERROR);
                         continue;
                     }

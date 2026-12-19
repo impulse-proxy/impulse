@@ -675,6 +675,37 @@ fn quic_to_h2_error_before_response_headers_returns_bad_gateway() {
 
 #[test]
 #[serial]
+fn quic_to_h2_partial_body_followed_by_stream_reset_is_not_normal_eof() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let (backend_addr, _) = harness.start_h2_truncated_backend(b"partial", None, true);
+    start_single_route_listener(
+        &mut harness,
+        "/h2-partial-reset",
+        "h2-partial-reset",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+
+    let response = harness
+        .run_request(H3RequestSpec::get(
+            "stream.example.com",
+            "/h2-partial-reset",
+        ))
+        .expect("pre-header H2 stream error should become an HTTP response");
+    response.assert_status(502);
+    assert!(response.body_text().contains("upstream error"));
+}
+
+#[test]
+#[serial]
 fn quic_to_h2_response_with_trailers_still_completes_cleanly() {
     if !local_listener_bind_available() {
         return;
