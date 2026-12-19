@@ -1594,6 +1594,19 @@ impl Metrics {
         self.record_route_index(route.get() as usize, latency, outcome);
     }
 
+    pub fn inc_route_backend_error(&self, route: &str) {
+        let route_id = self
+            .route_label_to_id
+            .get(route)
+            .copied()
+            .unwrap_or(self.unrouted_route_id);
+        let Some(entry) = self.route_stats.get(route_id) else {
+            return;
+        };
+        entry.backend_error.fetch_add(1, Ordering::Relaxed);
+        self.mark_route_worker_metrics_stale();
+    }
+
     fn record_route_index(&self, route_id: usize, latency: Duration, outcome: RouteOutcome) {
         let Some(entry) = self.route_stats.get(route_id) else {
             return;

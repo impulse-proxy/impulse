@@ -482,6 +482,19 @@ fn worker_counters_are_folded_into_totals_when_scraped() {
 }
 
 #[test]
+fn route_backend_error_can_be_recorded_without_duplicating_request_count() {
+    let metrics = Metrics::new(1, vec!["api".to_string()]);
+
+    metrics
+        .request_observations()
+        .inc_route_backend_error("api");
+
+    let rendered = metrics.render_prometheus();
+    assert!(rendered.contains("impulse_route_backend_error_total{route=\"api\"} 1\n"));
+    assert!(rendered.contains("impulse_route_requests_total{route=\"api\"} 0\n"));
+}
+
+#[test]
 fn aggregating_worker_counters_is_idempotent_and_tracks_new_traffic() {
     let metrics = Metrics::new(2, vec!["route".to_string()]);
     metrics.bind_worker_slot(1);
