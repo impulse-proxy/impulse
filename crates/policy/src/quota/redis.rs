@@ -184,7 +184,16 @@ impl RedisDistributedQuotaCounterStore {
             .acquire_inflight_permit(&policy_name, &composite_key)
             .await?;
         let now_ms = unix_now_ms();
-        let windows = build_window_specs(&self.key_prefix, &request, now_ms);
+        let windows = build_window_specs(&self.key_prefix, &request, now_ms).ok_or_else(|| {
+            QuotaCounterBackendError {
+                policy_name: Some(policy_name.clone()),
+                composite_key: Some(composite_key.clone()),
+                kind: QuotaCounterBackendErrorKind::Error,
+                detail: Some(
+                    "redis quota window exceeds the supported millisecond range".to_string(),
+                ),
+            }
+        })?;
 
         if windows.is_empty() {
             return Err(QuotaCounterBackendError {
@@ -302,7 +311,7 @@ fn build_window_specs(
     key_prefix: &str,
     request: &QuotaCounterEvaluationRequest,
     now_ms: u64,
-) -> Vec<RedisQuotaWindowSpec> {
+) -> Option<Vec<RedisQuotaWindowSpec>> {
     let mut windows = Vec::new();
 
     if let Some(window) = request.burst.as_ref() {
@@ -312,7 +321,7 @@ fn build_window_specs(
             REDIS_WINDOW_KIND_BURST,
             window,
             now_ms,
-        ));
+        )?);
     }
     if let Some(window) = request.sustained.as_ref() {
         windows.push(build_window_spec(
@@ -321,10 +330,10 @@ fn build_window_specs(
             REDIS_WINDOW_KIND_SUSTAINED,
             window,
             now_ms,
-        ));
+        )?);
     }
 
-    windows
+    Some(windows)
 }
 
 fn build_window_spec(
@@ -333,8 +342,11 @@ fn build_window_spec(
     kind: &'static str,
     window: &QuotaWindowPolicy,
     now_ms: u64,
-) -> RedisQuotaWindowSpec {
-    let window_ms = window.window.as_millis().max(1) as u64;
+) -> Option<RedisQuotaWindowSpec> {
+    let window_ms = u64::try_from(window.window.as_millis()).ok()?.max(1);
+    if window_ms > i64::MAX as u64 {
+        return None;
+    }
     let bucket_started_at_unix_ms = now_ms - (now_ms % window_ms);
     let reset_at_unix_ms = bucket_started_at_unix_ms.saturating_add(window_ms);
     let reset_after_ms = reset_at_unix_ms.saturating_sub(now_ms);
@@ -351,7 +363,7 @@ fn build_window_spec(
         digest
     );
 
-    RedisQuotaWindowSpec {
+    Some(RedisQuotaWindowSpec {
         kind,
         limit: window.requests,
         window_ms,
@@ -359,7 +371,7 @@ fn build_window_spec(
         reset_at_unix_ms,
         storage_key,
         ttl_ms,
-    }
+    })
 }
 
 fn parse_eval_response(
@@ -599,7 +611,8 @@ mod tests {
     #[test]
     fn redis_window_specs_encode_protocol_and_bucket_identity() {
         let request = sample_request();
-        let windows = build_window_specs("impulse:quota", &request, 1_700_000_000_125);
+        let windows = build_window_specs("impulse:quota", &request, 1_700_000_000_125)
+            .expect("sample quota windows fit the backend range");
 
         assert_eq!(windows.len(), 2);
         assert!(windows[0].storage_key.starts_with("impulse:quota:qv1:"));
@@ -614,6 +627,15 @@ mod tests {
                 .contains(":sustained:60000:1699999980000:")
         );
         assert_eq!(windows[0].ttl_ms, 1_875);
+    }
+
+    #[test]
+    fn redis_backend_rejects_window_outside_millisecond_range() {
+        let mut request = sample_request();
+        request.burst.as_mut().expect("burst window").window =
+            Duration::from_secs(2_305_843_009_213_693_952);
+
+        assert!(build_window_specs("impulse:quota", &request, 1_700_000_000_125).is_none());
     }
 
     #[test]

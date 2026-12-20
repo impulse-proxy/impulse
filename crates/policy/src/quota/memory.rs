@@ -182,7 +182,16 @@ impl InMemoryDistributedQuotaCounterStore {
         request: QuotaCounterEvaluationRequest,
     ) -> Result<QuotaCounterEvaluationOutcome, QuotaCounterBackendError> {
         let now_ms = (self.time_source)();
-        let windows = build_window_specs(&self.key_prefix, &request, now_ms);
+        let windows = build_window_specs(&self.key_prefix, &request, now_ms).ok_or_else(|| {
+            QuotaCounterBackendError {
+                policy_name: Some(request.policy_name.clone()),
+                composite_key: Some(request.composite_key.key.clone()),
+                kind: QuotaCounterBackendErrorKind::Error,
+                detail: Some(
+                    "in-memory quota window exceeds the supported millisecond range".to_string(),
+                ),
+            }
+        })?;
         if windows.is_empty() {
             return Err(QuotaCounterBackendError {
                 policy_name: Some(request.policy_name.clone()),
@@ -355,13 +364,13 @@ fn build_window_specs(
     key_prefix: &str,
     request: &QuotaCounterEvaluationRequest,
     now_ms: u64,
-) -> Vec<InMemoryQuotaWindowSpec> {
+) -> Option<Vec<InMemoryQuotaWindowSpec>> {
     let mut windows = Vec::new();
 
     if let Some(window) = request.burst.as_ref() {
         windows.push(build_window_spec(
             key_prefix, request, "burst", window, now_ms,
-        ));
+        )?);
     }
     if let Some(window) = request.sustained.as_ref() {
         windows.push(build_window_spec(
@@ -370,10 +379,10 @@ fn build_window_specs(
             "sustained",
             window,
             now_ms,
-        ));
+        )?);
     }
 
-    windows
+    Some(windows)
 }
 
 fn build_window_spec(
@@ -382,8 +391,8 @@ fn build_window_spec(
     kind: &'static str,
     window: &QuotaWindowPolicy,
     now_ms: u64,
-) -> InMemoryQuotaWindowSpec {
-    let window_ms = window.window.as_millis().max(1) as u64;
+) -> Option<InMemoryQuotaWindowSpec> {
+    let window_ms = u64::try_from(window.window.as_millis()).ok()?.max(1);
     let bucket_started_at_unix_ms = now_ms - (now_ms % window_ms);
     let reset_at_unix_ms = bucket_started_at_unix_ms.saturating_add(window_ms);
     let ttl_ms = reset_at_unix_ms
@@ -392,7 +401,7 @@ fn build_window_spec(
         .saturating_add(IN_MEMORY_KEY_TTL_GRACE_MS);
     let digest = composite_key_digest(&request.composite_key.key);
 
-    InMemoryQuotaWindowSpec {
+    Some(InMemoryQuotaWindowSpec {
         kind,
         limit: window.requests,
         window_ms,
@@ -409,7 +418,7 @@ fn build_window_spec(
             digest
         ),
         ttl_ms,
-    }
+    })
 }
 
 fn composite_key_digest(value: &str) -> String {
@@ -577,13 +586,23 @@ mod tests {
     #[test]
     fn in_memory_backend_uses_explicit_local_protocol_keys() {
         let request = sample_request();
-        let windows = build_window_specs("impulse:quota", &request, 10_250);
+        let windows = build_window_specs("impulse:quota", &request, 10_250)
+            .expect("sample quota windows fit the backend range");
 
         assert_eq!(windows.len(), 2);
         assert!(windows[0].storage_key.starts_with("impulse:quota:qmem1:"));
         assert!(windows[0].storage_key.contains(":burst:1000:10000:"));
         assert!(windows[1].storage_key.contains(":sustained:60000:0:"));
         assert_eq!(windows[0].ttl_ms, 1_750);
+    }
+
+    #[test]
+    fn in_memory_backend_rejects_window_outside_millisecond_range() {
+        let mut request = sample_request();
+        request.burst.as_mut().expect("burst window").window =
+            Duration::from_secs(2_305_843_009_213_693_952);
+
+        assert!(build_window_specs("impulse:quota", &request, 10_250).is_none());
     }
 
     #[test]
