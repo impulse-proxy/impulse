@@ -1205,6 +1205,7 @@ mod tests {
             assert_eq!(previous.generation, 1);
         }
 
+        #[cfg(feature = "response-cache")]
         #[test]
         fn cache_namespace_rotates_only_for_incompatible_activation() {
             let dir = tempdir().expect("tempdir");
