@@ -31,10 +31,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Starting Impulse Docker packaging smoke test"
-"${CERT_GENERATOR}" "${IMPULSE_CERTS_DIR}" "$(id -g)"
-# The image drops to nobody:nogroup. The parent temp directory stays private (0700).
-chmod 755 "${IMPULSE_CERTS_DIR}"
-chmod 644 "${IMPULSE_CERTS_DIR}/proxy-key-pkcs8.pem"
+"${CERT_GENERATOR}" "${IMPULSE_CERTS_DIR}" 10001
 docker compose -f "${COMPOSE_FILE}" up -d --build
 
 echo "Waiting for the container to remain running..."
@@ -52,6 +49,15 @@ if ! docker compose -f "${COMPOSE_FILE}" ps --status running --services \
   docker compose -f "${COMPOSE_FILE}" logs --tail=120 impulse
   exit 1
 fi
+
+docker exec impulse-packaging sh -ec '
+  test "$(id -u)" = 10001
+  test "$(id -g)" = 10001
+  test "$(stat -c %a /etc/impulse/certs)" = 750
+  test "$(stat -c %a /etc/impulse/certs/proxy-key-pkcs8.pem)" = 640
+  test -r /etc/impulse/certs/proxy-cert.pem
+  test -r /etc/impulse/certs/proxy-key-pkcs8.pem
+'
 
 echo "Container is running (metrics and control API are disabled by default)"
 sleep 3
