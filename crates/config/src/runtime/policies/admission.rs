@@ -6,6 +6,7 @@ use super::{
     watchdog::normalize_watchdog_policy,
 };
 use crate::{
+    backend_endpoint::is_valid_connect_authority,
     config::Resilience,
     policy_helpers::early_data_methods_are_safe,
     runtime::{RuntimeConfigError, RuntimeProtocolPolicy},
@@ -39,13 +40,6 @@ fn normalize_nonempty_string_vec(
         )));
     }
     Ok(normalized)
-}
-
-fn is_valid_connect_authority(authority: &str) -> bool {
-    let Some((host, port)) = authority.rsplit_once(':') else {
-        return false;
-    };
-    !host.trim().is_empty() && port.parse::<u16>().ok().is_some_and(|parsed| parsed > 0)
 }
 
 fn is_valid_request_key_spec(key_spec: &str) -> bool {
