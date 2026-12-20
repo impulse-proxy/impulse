@@ -447,6 +447,25 @@ mod tests {
     }
 
     #[test]
+    fn an_overlong_response_times_out_on_the_total_deadline_after_progress() {
+        let cfg = config(
+            1 << 20,
+            usize::MAX,
+            Duration::from_secs(60),
+            Duration::from_millis(30),
+        );
+        let (tx, mut body) = channel(cfg);
+        tx.try_send(data(b"first")).expect("queue frame");
+        assert_eq!(expect_data(body.poll_chunk()), b"first");
+
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(matches!(
+            body.poll_chunk(),
+            ChunkPoll::Chunk(ResponseChunk::Timeout(TimeoutReason::ResponseBodyTotal))
+        ));
+    }
+
+    #[test]
     fn dropping_the_source_closes_the_upstream_channel() {
         let (tx, body) = channel(default_config());
         drop(body);
