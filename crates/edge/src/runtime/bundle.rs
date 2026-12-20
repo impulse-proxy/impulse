@@ -1280,6 +1280,7 @@ mod tests {
             );
         }
 
+        #[cfg(feature = "api-key-auth")]
         #[test]
         fn reload_diff_detects_backend_listener_and_auth_field_changes_safely() {
             let dir = tempdir().expect("tempdir");

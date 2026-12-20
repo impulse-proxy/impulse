@@ -650,6 +650,7 @@ fn build_initial_packet(dest_addr: std::net::SocketAddr) -> Vec<u8> {
 #[path = "h3_edge/admission.rs"]
 mod admission;
 
+#[cfg(feature = "external-auth")]
 #[path = "h3_edge/external_auth.rs"]
 mod external_auth;
 

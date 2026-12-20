@@ -466,6 +466,7 @@ fn quic_to_h1_reset_content_drops_upstream_body() {
 
 #[test]
 #[serial]
+#[cfg(feature = "response-compression")]
 fn quic_to_h1_preserves_content_length_and_removes_it_after_gzip() {
     if !local_listener_bind_available() {
         return;
@@ -984,6 +985,7 @@ fn quic_to_h2_upstream_mtls_succeeds_with_client_certificate() {
 
 #[test]
 #[serial]
+#[cfg(feature = "api-key-auth")]
 fn quic_request_path_auth_deny_rejects_before_upstream_dispatch() {
     if !local_listener_bind_available() {
         return;
@@ -1045,6 +1047,7 @@ fn quic_request_path_auth_deny_rejects_before_upstream_dispatch() {
 
 #[test]
 #[serial]
+#[cfg(feature = "scoped-rate-limit")]
 fn quic_request_path_rate_limit_deny_rejects_before_second_upstream_dispatch() {
     if !local_listener_bind_available() {
         return;
@@ -1198,6 +1201,7 @@ fn quic_request_path_upstream_overload_sheds_before_second_upstream_dispatch() {
 
 #[test]
 #[serial]
+#[cfg(feature = "external-auth")]
 fn quic_request_path_external_auth_allow_injects_headers_before_forwarding() {
     if !local_listener_bind_available() {
         return;
@@ -1274,6 +1278,7 @@ fn quic_request_path_external_auth_allow_injects_headers_before_forwarding() {
 
 #[test]
 #[serial]
+#[cfg(feature = "external-auth")]
 fn quic_request_path_external_auth_deny_returns_canonical_denial_without_forwarding() {
     if !local_listener_bind_available() {
         return;
@@ -1327,6 +1332,7 @@ fn quic_request_path_external_auth_deny_returns_canonical_denial_without_forward
 
 #[test]
 #[serial]
+#[cfg(feature = "external-auth")]
 fn quic_request_path_external_auth_challenge_preserves_www_authenticate() {
     if !local_listener_bind_available() {
         return;
@@ -1382,6 +1388,7 @@ fn quic_request_path_external_auth_challenge_preserves_www_authenticate() {
 
 #[test]
 #[serial]
+#[cfg(feature = "external-auth")]
 fn quic_request_path_external_auth_redirect_preserves_location() {
     if !local_listener_bind_available() {
         return;
@@ -1435,6 +1442,7 @@ fn quic_request_path_external_auth_redirect_preserves_location() {
 
 #[test]
 #[serial]
+#[cfg(feature = "external-auth")]
 fn quic_request_path_external_auth_timeout_fail_closed_returns_gateway_timeout() {
     if !local_listener_bind_available() {
         return;
@@ -1482,6 +1490,7 @@ fn quic_request_path_external_auth_timeout_fail_closed_returns_gateway_timeout()
 
 #[test]
 #[serial]
+#[cfg(feature = "external-auth")]
 fn quic_request_path_external_auth_timeout_fail_open_allows_backend() {
     if !local_listener_bind_available() {
         return;
@@ -2024,6 +2033,7 @@ fn quic_request_path_slow_response_body_before_first_chunk_returns_timeout() {
 
 #[test]
 #[serial]
+#[cfg(feature = "response-compression")]
 fn quic_request_path_resets_stream_when_response_body_times_out_after_headers() {
     if !local_listener_bind_available() {
         return;
@@ -2349,6 +2359,7 @@ fn quic_request_path_failure_outcome_records_failure_bucket() {
 
 #[test]
 #[serial]
+#[cfg(feature = "scoped-rate-limit")]
 fn quic_request_path_rate_limit_outcome_records_rate_limited_bucket() {
     if !local_listener_bind_available() {
         return;
