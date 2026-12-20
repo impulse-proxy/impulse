@@ -318,9 +318,15 @@ pub(crate) fn process_response(input: ResponseProcessingInput<'_>) -> ResponsePr
 
 #[cfg(test)]
 mod tests {
-    use http::{HeaderMap, HeaderValue};
+    use http::{HeaderMap, HeaderValue, StatusCode};
 
-    use super::{RouteDecisionHeader, apply_route_decision_header};
+    use impulse_bridge::response::{
+        ResponseBodyMode, ResponseNormalizationProtocol, ResponseProtocolConstraints,
+    };
+
+    use super::{
+        ResponseProcessingInput, RouteDecisionHeader, apply_route_decision_header, process_response,
+    };
 
     #[test]
     fn route_decision_header_preserves_protected_headers() {
@@ -347,6 +353,53 @@ mod tests {
                 headers.get(header_name),
                 Some(&HeaderValue::from_static("original"))
             );
+        }
+    }
+
+    #[test]
+    fn response_processing_preserves_declared_length_across_protocols() {
+        let metrics = impulse_observability::Metrics::default();
+        let plugin_plan = impulse_plugins::CompiledPluginPlan::default();
+        let upstream_headers =
+            HeaderMap::from_iter([(http::header::CONTENT_LENGTH, HeaderValue::from_static("9"))]);
+
+        for protocol in [
+            ResponseNormalizationProtocol::Http1,
+            ResponseNormalizationProtocol::Http2,
+            ResponseNormalizationProtocol::Http3,
+        ] {
+            let processed = process_response(ResponseProcessingInput {
+                #[cfg(any(feature = "response-cache", feature = "response-compression"))]
+                metrics: &metrics,
+                #[cfg(any(feature = "response-cache", feature = "response-compression"))]
+                plugin_plan: &plugin_plan,
+                #[cfg(any(feature = "response-cache", feature = "response-compression"))]
+                plugin_request: None,
+                status: StatusCode::OK,
+                upstream_headers: &upstream_headers,
+                body_mode: ResponseBodyMode::Normal,
+                constraints: ResponseProtocolConstraints {
+                    protocol,
+                    preserve_upgrade: false,
+                },
+                #[cfg(feature = "response-compression")]
+                request_method: "GET",
+                #[cfg(feature = "response-compression")]
+                request_headers: None,
+                #[cfg(feature = "response-cache")]
+                cache_fill_enabled: false,
+                #[cfg(feature = "response-cache")]
+                cache_representation: None,
+                #[cfg(feature = "response-cache")]
+                now: std::time::SystemTime::UNIX_EPOCH,
+            });
+
+            let declared_content_length = processed
+                .headers
+                .get(http::header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<usize>().ok());
+            assert_eq!(declared_content_length, Some(9), "protocol {protocol:?}");
         }
     }
 }

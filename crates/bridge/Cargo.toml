@@ -9,7 +9,7 @@ http.workspace = true
 quiche.workspace = true
 bytes.workspace = true
 http-body-util.workspace = true
-hyper.workspace = true
+hyper = { workspace = true, features = ["http2"] }
 itoa.workspace = true
 smallvec.workspace = true
 impulse-errors = { path = "../errors" }
