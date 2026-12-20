@@ -2815,6 +2815,7 @@ fn protocol_policy_denies_blocked_path_prefix() {
 }
 
 #[test]
+#[cfg(feature = "api-key-auth")]
 fn upstream_api_key_auth_rejects_missing_key_and_allows_valid_key() {
     if !local_listener_bind_available() {
         return;
@@ -2885,6 +2886,7 @@ fn upstream_api_key_auth_rejects_missing_key_and_allows_valid_key() {
 }
 
 #[test]
+#[cfg(feature = "jwt-auth")]
 fn upstream_jwt_auth_rejects_missing_token_and_allows_valid_token() {
     if !local_listener_bind_available() {
         return;

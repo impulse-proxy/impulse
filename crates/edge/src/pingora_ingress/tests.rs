@@ -917,6 +917,7 @@ fn pingora_h1_h2_admission_rejections_match_h3() {
     );
 }
 
+#[cfg(feature = "scoped-rate-limit")]
 #[test]
 fn pingora_and_http3_share_scoped_rate_limit_outcomes() {
     if !local_listener_bind_available() {
@@ -1234,6 +1235,7 @@ fn pingora_listener_activation_replacement_rollback_drain_and_shutdown() {
         });
 }
 
+#[cfg(feature = "api-key-auth")]
 #[test]
 fn pingora_and_http3_share_request_contracts() {
     if !local_listener_bind_available() {
@@ -1535,6 +1537,7 @@ fn pingora_and_http3_match_canonical_request_header_sanitization() {
     );
 }
 
+#[cfg(feature = "response-compression")]
 #[test]
 fn pingora_and_http3_match_response_compression_contracts() {
     if !local_listener_bind_available() {
@@ -1691,6 +1694,7 @@ fn pingora_and_http3_match_response_compression_contracts() {
     );
 }
 
+#[cfg(feature = "api-key-auth")]
 #[test]
 fn passthrough_and_full_route_execution_preserve_response_behavior() {
     if !local_listener_bind_available() {
@@ -1944,6 +1948,7 @@ fn has_response_header(response: &support::request_path::HttpResponse, name: &st
 /// the cheap passthrough route class as well as on routes that run full response
 /// processing. Pingora only strips hop-by-hop headers on requests, so this relies
 /// on Impulse's own response normalization running for every route class.
+#[cfg(feature = "api-key-auth")]
 #[test]
 fn pingora_response_hop_by_hop_headers_are_stripped_on_every_route_class() {
     if !local_listener_bind_available() {
@@ -1988,6 +1993,7 @@ fn pingora_response_hop_by_hop_headers_are_stripped_on_every_route_class() {
 /// A backend must not be able to advertise its own alternative service to
 /// clients. Pingora serves HTTP/1.1 and HTTP/2 alike, so the `alt-svc` strip has
 /// to hold for an HTTP/2 client on every route class, not just for HTTP/1.
+#[cfg(feature = "api-key-auth")]
 #[test]
 fn pingora_http2_response_strips_backend_alt_svc_on_every_route_class() {
     if !local_listener_bind_available() {
@@ -2056,6 +2062,7 @@ fn pingora_response_constraints_strip_alt_svc_for_every_downstream_protocol() {
     }
 }
 
+#[cfg(feature = "response-cache")]
 #[test]
 fn pingora_and_http3_share_bounded_response_cache_behavior() {
     if !local_listener_bind_available() {

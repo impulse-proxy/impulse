@@ -2129,6 +2129,7 @@ async fn control_api_runtime_snapshot_endpoint_allows_viewer() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
+#[cfg(all(feature = "api-key-auth", feature = "jwt-auth"))]
 #[tokio::test]
 async fn control_api_runtime_snapshot_includes_jwks_cache_visibility() {
     let dir = tempdir().expect("tempdir");
@@ -2242,6 +2243,7 @@ async fn control_api_runtime_snapshot_includes_jwks_cache_visibility() {
     crate::quic_listener::admission::clear_jwks_cache_for_test(jwks_url);
 }
 
+#[cfg(feature = "jwt-auth")]
 #[tokio::test]
 async fn control_api_runtime_snapshot_omits_jwks_endpoint_details() {
     let dir = tempdir().expect("tempdir");
@@ -2371,6 +2373,7 @@ async fn control_api_runtime_snapshot_coarsens_sensitive_tls_and_secret_details(
     );
 }
 
+#[cfg(feature = "jwt-auth")]
 #[test]
 fn staged_reload_planner_rejects_new_require_ready_jwks_when_preflight_fails() {
     let dir = tempdir().expect("tempdir");
@@ -3440,6 +3443,7 @@ async fn control_api_runtime_snapshot_renders_live_generation_listener_and_backe
     );
 }
 
+#[cfg(feature = "quota")]
 #[tokio::test]
 async fn control_api_runtime_snapshot_exposes_quota_policy_and_backend_status() {
     let dir = tempdir().expect("tempdir");
@@ -3587,6 +3591,7 @@ async fn control_api_runtime_snapshot_exposes_quota_policy_and_backend_status() 
     );
 }
 
+#[cfg(feature = "quota")]
 #[tokio::test]
 async fn control_api_runtime_snapshot_renders_composite_quota_selector_dimensions() {
     let dir = tempdir().expect("tempdir");
