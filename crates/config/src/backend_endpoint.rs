@@ -72,6 +72,7 @@ impl BackendEndpoint {
         let authority = normalize_authority(authority, scheme);
 
         validate_authority(&authority)?;
+        let authority = canonicalize_authority(&authority)?;
 
         Ok(Self { scheme, authority })
     }
@@ -163,6 +164,29 @@ fn split_authority(authority: &str) -> Option<(&str, &str)> {
     } else {
         authority.rsplit_once(':')
     }
+}
+
+fn canonicalize_authority(authority: &str) -> Result<String, String> {
+    let (host, port) = split_authority(authority)
+        .ok_or_else(|| "backend authority must be host:port".to_string())?;
+    let port = port
+        .parse::<u16>()
+        .map_err(|_| "backend port must be in range 1-65535".to_string())?;
+
+    let host = if authority.starts_with('[') {
+        let address = host
+            .parse::<Ipv6Addr>()
+            .map_err(|_| "bracketed backend host must be a valid IPv6 address".to_string())?;
+        format!("[{address}]")
+    } else if let Ok(address) = host.parse::<IpAddr>() {
+        address.to_string()
+    } else {
+        idna::domain_to_ascii(host.trim_end_matches('.'))
+            .map_err(|_| "backend host is not a valid IDNA/DNS hostname".to_string())?
+            .to_ascii_lowercase()
+    };
+
+    Ok(format!("{host}:{port}"))
 }
 
 fn validate_dns_hostname(host: &str) -> Result<(), String> {
@@ -361,7 +385,22 @@ mod tests {
     fn parse_accepts_idna_hostname() {
         let endpoint = BackendEndpoint::parse("bücher.example:443").expect("idna host");
         assert_eq!(endpoint.scheme(), BackendScheme::Https);
-        assert_eq!(endpoint.authority(), "bücher.example:443");
+        assert_eq!(endpoint.authority(), "xn--bcher-kva.example:443");
+    }
+
+    #[test]
+    fn parse_canonicalizes_equivalent_backend_authorities() {
+        let dns_uppercase = BackendEndpoint::parse("http://EXAMPLE.com:08080").expect("endpoint");
+        let dns_lowercase = BackendEndpoint::parse("http://example.com:8080").expect("endpoint");
+        let ipv6_compressed =
+            BackendEndpoint::parse("https://[2001:db8::1]:443").expect("endpoint");
+        let ipv6_expanded =
+            BackendEndpoint::parse("https://[2001:0db8:0:0:0:0:0:1]:0443").expect("endpoint");
+
+        assert_eq!(dns_uppercase.origin(), dns_lowercase.origin());
+        assert_eq!(dns_uppercase.origin(), "http://example.com:8080");
+        assert_eq!(ipv6_compressed.origin(), ipv6_expanded.origin());
+        assert_eq!(ipv6_compressed.origin(), "https://[2001:db8::1]:443");
     }
 
     #[test]
