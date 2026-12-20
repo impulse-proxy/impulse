@@ -607,6 +607,196 @@ fn quic_to_h2_success_path_streams_response_body_to_completion() {
 
 #[test]
 #[serial]
+fn quic_to_h2_content_length_mismatch_resets_stream_and_keeps_connection() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let (backend_addr, connection_count) =
+        harness.start_h2_truncated_backend(b"partial", Some(b"complete".len()), false, false);
+    start_single_route_listener(
+        &mut harness,
+        "/truncated-h2",
+        "h2-truncated",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+
+    let before = harness.metrics_text().expect("metrics");
+    for _ in 0..2 {
+        let response =
+            harness.run_request(H3RequestSpec::get("stream.example.com", "/truncated-h2"));
+        assert_eq!(
+            response.err().as_deref(),
+            Some("stream reset: 0x102"),
+            "a truncated H2 response must reset the H3 stream"
+        );
+    }
+    // The HTTP/2 library rejects a body that does not match its content-length with
+    // a stream-level PROTOCOL_ERROR, which leaves the connection itself healthy, so
+    // both requests share one upstream connection. The unclosed-stream case, where
+    // the transport discards the connection, is covered by the transport unit tests.
+    assert_eq!(
+        connection_count.load(Ordering::Relaxed),
+        1,
+        "a stream-level content-length error must not open extra upstream connections"
+    );
+    let after = harness.metrics_text().expect("metrics");
+    assert_eq!(
+        metrics_delta(
+            &before,
+            &after,
+            "impulse_health_failures_total{reason=\"transport\"} "
+        ),
+        2,
+        "content-length mismatches must count as passive backend transport failures"
+    );
+}
+
+#[test]
+#[serial]
+fn quic_to_h2_error_before_response_headers_returns_bad_gateway() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let (backend_addr, _) = harness.start_h2_truncated_backend(b"", None, true, false);
+    start_single_route_listener(
+        &mut harness,
+        "/h2-reset-before-body",
+        "h2-reset-before-body",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+
+    let response = harness
+        .run_request(H3RequestSpec::get(
+            "stream.example.com",
+            "/h2-reset-before-body",
+        ))
+        .expect("pre-header upstream error should become an HTTP response");
+    response.assert_status(502);
+}
+
+#[test]
+#[serial]
+fn quic_to_h2_open_partial_response_times_out_with_stream_reset() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let (backend_addr, _) =
+        harness.start_h2_truncated_backend(b"partial", Some(b"complete".len()), false, true);
+    let upstreams = single_route_upstreams(
+        "/h2-open-partial",
+        "h2-open-partial",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+    let mut config = harness.make_config(upstreams);
+    config.performance.backend_timeout_ms = 100;
+    config.performance.backend_connect_timeout_ms = 100;
+    config.performance.backend_body_idle_timeout_ms = 200;
+    config.performance.backend_body_total_timeout_ms = 500;
+    harness.start_listener(config).expect("listener");
+
+    let response =
+        harness.run_request(H3RequestSpec::get("stream.example.com", "/h2-open-partial"));
+    assert_eq!(
+        response.err().as_deref(),
+        Some("stream reset: 0x102"),
+        "an H2 stream left open after partial data must not become normal EOF"
+    );
+}
+
+#[test]
+#[serial]
+fn quic_to_h2_partial_body_followed_by_stream_reset_is_not_normal_eof() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let (backend_addr, _) = harness.start_h2_truncated_backend(b"partial", None, true, false);
+    start_single_route_listener(
+        &mut harness,
+        "/h2-partial-reset",
+        "h2-partial-reset",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+
+    let response = harness
+        .run_request(H3RequestSpec::get(
+            "stream.example.com",
+            "/h2-partial-reset",
+        ))
+        .expect("pre-header H2 stream error should become an HTTP response");
+    response.assert_status(502);
+    assert!(
+        response.body_text().contains("upstream protocol error"),
+        "unexpected 502 body: {:?}",
+        response.body_text()
+    );
+}
+
+#[test]
+#[serial]
+fn quic_to_h2_response_with_trailers_still_completes_cleanly() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let mut trailers = hyper::http::HeaderMap::new();
+    trailers.insert(
+        "x-upstream-finished",
+        hyper::http::HeaderValue::from_static("yes"),
+    );
+    let backend_addr = harness.start_h2_trailer_backend(vec![b"complete body"], trailers);
+    start_single_route_listener(
+        &mut harness,
+        "/trailers-h2",
+        "h2-trailers",
+        format!("https://{backend_addr}"),
+        Some(UpstreamTls {
+            verify_certificates: false,
+            strict_sni: false,
+            ..UpstreamTls::default()
+        }),
+    );
+
+    let response = harness
+        .run_request(H3RequestSpec::get("stream.example.com", "/trailers-h2"))
+        .expect("complete H2 response with trailers");
+    response.assert_status(200);
+    response.assert_body_text("complete body");
+    assert!(response.trailers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("x-upstream-finished") && value == "yes"
+    }));
+}
+
+#[test]
+#[serial]
 fn quic_to_h2_upstream_mtls_requires_client_certificate() {
     if !local_listener_bind_available() {
         return;

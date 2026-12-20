@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use hyper::http::Version;
+use hyper::http::{Method, StatusCode, Version};
 use impulse_errors::{ProxyError, RequestFailure};
 use impulse_observability::Metrics;
 use pingora_core::{
@@ -47,6 +47,7 @@ pub(crate) struct PingoraH2UpstreamSession {
     session: Option<Http2Session>,
     reused: bool,
     state: PingoraH2ExchangeState,
+    request_method: Option<Method>,
 }
 
 enum PingoraH2Connector {
@@ -99,6 +100,7 @@ impl PingoraH2UpstreamSession {
             session: Some(session),
             reused,
             state: PingoraH2ExchangeState::Acquired,
+            request_method: None,
         }
     }
 
@@ -153,6 +155,7 @@ impl PingoraH2UpstreamSession {
             session: Some(session),
             reused,
             state: PingoraH2ExchangeState::Acquired,
+            request_method: None,
         })
     }
 
@@ -194,6 +197,7 @@ impl PingoraH2UpstreamSession {
             self.close().await;
             return Err(classify_pingora_h2_error(&error, self.reused));
         }
+        self.request_method = Some(head.method.clone());
 
         let mut ended = false;
         while let Some(frame) = body.recv().await {
@@ -390,7 +394,13 @@ async fn pump_pingora_h2_response(
     match session.session_mut().check_response_end_or_error() {
         Ok(true) => {}
         Ok(false) => {
-            session.shutdown().await;
+            fail_invalid_pingora_h2_response(
+                session,
+                &frames,
+                body_wake.as_ref(),
+                RequestFailure::Http2ResponseStreamNotClosed,
+            )
+            .await;
             return;
         }
         Err(error) => {
@@ -399,7 +409,209 @@ async fn pump_pingora_h2_response(
         }
     }
 
+    let Some(request_method) = session.request_method.as_ref() else {
+        fail_invalid_pingora_h2_response(
+            session,
+            &frames,
+            body_wake.as_ref(),
+            RequestFailure::Http2ResponseStreamNotClosed,
+        )
+        .await;
+        return;
+    };
+    let Some(response) = session.session().response_header() else {
+        session.session().conn.mark_shutdown();
+        let detail = "Pingora HTTP/2 response header is unavailable while pumping the body";
+        let _ = send_upstream_body_frame(
+            &frames,
+            body_wake.as_ref(),
+            Err(ProxyError::Protocol(detail.to_string())),
+        )
+        .await;
+        session.shutdown().await;
+        return;
+    };
+    if !response_body_length_matches(
+        request_method,
+        response.status,
+        &response.headers,
+        session.session().body_bytes_received(),
+    ) {
+        fail_invalid_pingora_h2_response(
+            session,
+            &frames,
+            body_wake.as_ref(),
+            RequestFailure::Http2ResponseBodyLengthMismatch,
+        )
+        .await;
+        return;
+    }
+
     session.state = PingoraH2ExchangeState::ResponseComplete;
     session.release().await;
     wake_upstream_body_consumer(body_wake.as_ref());
+}
+
+async fn fail_invalid_pingora_h2_response(
+    session: PingoraH2UpstreamSession,
+    frames: &mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
+    body_wake: Option<&UpstreamBodyWake>,
+    failure: RequestFailure,
+) {
+    session.session().conn.mark_shutdown();
+    let _ = send_invalid_h2_response_error(frames, body_wake, failure).await;
+    session.shutdown().await;
+}
+
+async fn send_invalid_h2_response_error(
+    frames: &mpsc::Sender<Result<UpstreamBodyFrame, ProxyError>>,
+    body_wake: Option<&UpstreamBodyWake>,
+    failure: RequestFailure,
+) -> bool {
+    send_upstream_body_frame(frames, body_wake, Err(ProxyError::RequestProtocol(failure))).await
+}
+
+fn response_body_length_matches(
+    request_method: &Method,
+    status: StatusCode,
+    headers: &hyper::http::HeaderMap,
+    bytes_received: usize,
+) -> bool {
+    if request_method == Method::HEAD
+        || status.is_informational()
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::NOT_MODIFIED
+    {
+        return true;
+    }
+
+    match declared_content_length(headers) {
+        Ok(Some(expected_bytes)) => expected_bytes == bytes_received,
+        Ok(None) => true,
+        Err(()) => false,
+    }
+}
+
+fn declared_content_length(headers: &hyper::http::HeaderMap) -> Result<Option<usize>, ()> {
+    let mut expected = None;
+    for value in headers.get_all(hyper::http::header::CONTENT_LENGTH) {
+        let value = value.to_str().map_err(|_| ())?;
+        for token in value.split(',') {
+            let length = token.trim().parse::<usize>().map_err(|_| ())?;
+            if expected.is_some_and(|expected| expected != length) {
+                return Err(());
+            }
+            expected = Some(length);
+        }
+    }
+    Ok(expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use hyper::http::{HeaderMap, HeaderValue};
+    use impulse_errors::{ProxyError, RequestFailure};
+
+    use super::response_body_length_matches;
+
+    fn content_length_headers(content_length: &'static str) -> HeaderMap {
+        HeaderMap::from_iter([(
+            hyper::http::header::CONTENT_LENGTH,
+            HeaderValue::from_static(content_length),
+        )])
+    }
+
+    #[test]
+    fn rejects_http2_response_with_mismatched_content_length() {
+        assert!(!response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &content_length_headers("5"),
+            3,
+        ));
+        assert!(response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &content_length_headers("3"),
+            3,
+        ));
+    }
+
+    #[test]
+    fn accepts_identical_repeated_content_lengths() {
+        let mut headers = content_length_headers("3");
+        headers.append(
+            hyper::http::header::CONTENT_LENGTH,
+            HeaderValue::from_static("3"),
+        );
+        assert!(response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &headers,
+            3,
+        ));
+
+        let headers = content_length_headers("3, 3");
+        assert!(response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &headers,
+            3,
+        ));
+    }
+
+    #[test]
+    fn rejects_conflicting_content_length_values() {
+        assert!(!response_body_length_matches(
+            &hyper::http::Method::GET,
+            hyper::http::StatusCode::OK,
+            &content_length_headers("3, 4"),
+            3,
+        ));
+    }
+
+    #[test]
+    fn ignores_content_length_for_responses_without_a_body() {
+        for (method, status) in [
+            (hyper::http::Method::HEAD, hyper::http::StatusCode::OK),
+            (
+                hyper::http::Method::GET,
+                hyper::http::StatusCode::NO_CONTENT,
+            ),
+            (
+                hyper::http::Method::GET,
+                hyper::http::StatusCode::NOT_MODIFIED,
+            ),
+        ] {
+            assert!(response_body_length_matches(
+                &method,
+                status,
+                &content_length_headers("5"),
+                0,
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn incomplete_h2_response_sends_terminal_error_before_channel_close() {
+        let (frames, mut body) = super::upstream_response_body_channel();
+
+        assert!(
+            super::send_invalid_h2_response_error(
+                &frames,
+                None,
+                RequestFailure::Http2ResponseStreamNotClosed,
+            )
+            .await
+        );
+        assert!(matches!(
+            body.recv().await,
+            Some(Err(ProxyError::RequestProtocol(
+                RequestFailure::Http2ResponseStreamNotClosed
+            )))
+        ));
+
+        drop(frames);
+        assert!(body.recv().await.is_none());
+    }
 }

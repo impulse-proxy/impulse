@@ -7,7 +7,7 @@ use std::{
     net::{IpAddr, SocketAddr, TcpListener as StdTcpListener, UdpSocket},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -316,6 +316,28 @@ impl QuicRequestPathHarness {
         let addr = fixture.addr;
         self.backends.push(fixture);
         addr
+    }
+
+    pub(crate) fn start_h2_truncated_backend(
+        &mut self,
+        body: &'static [u8],
+        content_length: Option<usize>,
+        reset_after_headers: bool,
+        hold_open_after_body: bool,
+    ) -> (SocketAddr, Arc<AtomicUsize>) {
+        let connection_count = Arc::new(AtomicUsize::new(0));
+        let fixture = self.rt.block_on(start_h2_truncated_backend(
+            &self.tls.cert_path,
+            &self.tls.key_path,
+            body,
+            content_length,
+            reset_after_headers,
+            hold_open_after_body,
+            Arc::clone(&connection_count),
+        ));
+        let addr = fixture.addr;
+        self.backends.push(fixture);
+        (addr, connection_count)
     }
 
     pub(crate) fn start_h2_trailer_backend(
@@ -1384,6 +1406,97 @@ pub(crate) async fn start_h2_streaming_backend(
                 let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
                     .serve_connection(TokioIo::new(tls_stream), service)
                     .await;
+            });
+        }
+    });
+
+    BackendFixture {
+        addr,
+        stop,
+        accept_task,
+    }
+}
+
+pub(crate) async fn start_h2_truncated_backend(
+    cert_path: &str,
+    key_path: &str,
+    body: &'static [u8],
+    content_length: Option<usize>,
+    reset_after_headers: bool,
+    hold_open_after_body: bool,
+    connection_count: Arc<AtomicUsize>,
+) -> BackendFixture {
+    let mut tls_config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(read_test_chain(cert_path), read_test_key(key_path))
+        .expect("server tls config");
+    tls_config.alpn_protocols = vec![b"h2".to_vec()];
+    let acceptor = TlsAcceptor::from(Arc::new(tls_config));
+
+    let listener = bind_tcp_listener();
+    let addr = listener.local_addr().expect("h2 truncated local addr");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let accept_task = tokio::spawn(async move {
+        while !stop_flag.load(Ordering::Relaxed) {
+            let (stream, _) = match listener.accept().await {
+                Ok(value) => value,
+                Err(_) => break,
+            };
+            let acceptor = acceptor.clone();
+            let connection_count = Arc::clone(&connection_count);
+            tokio::spawn(async move {
+                connection_count.fetch_add(1, Ordering::Relaxed);
+                let tls_stream = match acceptor.accept(stream).await {
+                    Ok(stream) => stream,
+                    Err(_) => return,
+                };
+                let mut connection = match h2::server::handshake(tls_stream).await {
+                    Ok(connection) => connection,
+                    Err(_) => return,
+                };
+                while let Some(Ok((_, mut respond))) = connection.accept().await {
+                    let mut response = Response::builder()
+                        .status(200)
+                        .header("content-type", "text/plain");
+                    if let Some(content_length) = content_length {
+                        response = response.header("content-length", content_length.to_string());
+                    }
+                    let response = response.body(()).expect("build truncated h2 response");
+                    let Ok(mut stream) = respond.send_response(response, false) else {
+                        return;
+                    };
+                    if reset_after_headers {
+                        if !body.is_empty()
+                            && stream.send_data(Bytes::from_static(body), false).is_err()
+                        {
+                            return;
+                        }
+                        let _ = stream.send_reset(h2::Reason::INTERNAL_ERROR);
+                        continue;
+                    }
+                    if hold_open_after_body {
+                        if stream.send_data(Bytes::from_static(body), false).is_err() {
+                            return;
+                        }
+                        let hold_open = tokio::time::sleep(Duration::from_millis(500));
+                        tokio::pin!(hold_open);
+                        loop {
+                            tokio::select! {
+                                _ = &mut hold_open => break,
+                                request = connection.accept() => {
+                                    if request.is_none() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if stream.send_data(Bytes::from_static(body), true).is_err() {
+                        return;
+                    }
+                }
             });
         }
     });
