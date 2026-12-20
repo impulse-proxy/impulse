@@ -2077,9 +2077,8 @@ fn quic_request_path_resets_stream_when_response_body_times_out_after_headers() 
 
 #[test]
 #[serial]
-/// Regression: the total response-body timer must not kill streams that keep
-/// making forward progress before the idle timer expires.
-fn quic_request_path_progressing_long_stream_ignores_body_total_timeout() {
+/// Regression: response progress must not extend the total body deadline.
+fn quic_request_path_progressing_long_stream_hits_body_total_timeout() {
     if !local_listener_bind_available() {
         return;
     }
@@ -2107,23 +2106,19 @@ fn quic_request_path_progressing_long_stream_ignores_body_total_timeout() {
     );
 
     let mut config = harness.make_config(upstreams);
-    config.performance.backend_timeout_ms = 240;
-    config.performance.backend_connect_timeout_ms = 240;
-    config.performance.backend_body_total_timeout_ms = 250;
-    config.performance.backend_body_idle_timeout_ms = 240;
+    config.performance.backend_timeout_ms = 120;
+    config.performance.backend_connect_timeout_ms = 120;
+    config.performance.backend_body_total_timeout_ms = 180;
+    config.performance.backend_body_idle_timeout_ms = 150;
     config.performance.backend_total_request_timeout_ms = 5_000;
     harness.start_listener(config).expect("listener");
 
     let response = harness
         .run_request(H3RequestSpec::get("localhost", "/long-stream"))
-        .expect("long stream request should complete");
+        .expect("timeout should produce a response before deferred headers");
 
-    response.assert_status(200);
-    assert_eq!(
-        response.body_text(),
-        "part-1part-2part-3part-4",
-        "body-total timeout must not kill a response stream that keeps making progress"
-    );
+    response.assert_status(503);
+    assert_eq!(response.body_text(), "upstream timeout\n");
 }
 
 // Observable outcome parity contracts
