@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     io::Write,
-    net::{SocketAddr, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -13,7 +13,7 @@ use http_body_util::BodyExt;
 use impulse_config::{
     config::{
         ApiKeyAuth, Config, ResponseCache, ResponseCompression, RouteAuth, ScopedRateLimit,
-        ScopedRateLimitScope,
+        ScopedRateLimitScope, UpstreamTls,
     },
     runtime::{
         ListenerRuntimeConfig, RuntimeConfig, RuntimeDataPlaneTopology,
@@ -331,7 +331,12 @@ fn pingora_http1_and_http2_timeouts_update_backend_failure_metrics() {
     config.listen.port = reserve_unused_listener_port();
     config.performance.backend_timeout_ms = 300;
     config.performance.backend_connect_timeout_ms = 300;
+    let mut h3_config = config.clone();
     let (pingora, address) = PingoraTestService::start(config).expect("start Pingora ingress");
+    h3_config.listen.port = reserve_unused_listener_port();
+    harness
+        .start_listener(h3_config)
+        .expect("start HTTP/3 ingress");
 
     let baseline = pingora.metrics_text();
     assert_eq!(
@@ -352,7 +357,10 @@ fn pingora_http1_and_http2_timeouts_update_backend_failure_metrics() {
         HttpRequestSpec::get("localhost", "/api/slow"),
     )
     .expect("HTTP/1 timeout response");
-    assert_eq!(response.status, 502);
+    assert_eq!(response.status, 503);
+    assert_eq!(response.body.as_slice(), b"upstream timeout\n");
+    assert_eq!(response.header("content-type"), Some("text/plain"));
+    assert_eq!(response.header("content-length"), Some("17"));
 
     let after_http1 = pingora.metrics_text();
     assert_eq!(
@@ -381,7 +389,10 @@ fn pingora_http1_and_http2_timeouts_update_backend_failure_metrics() {
         HttpRequestSpec::get("localhost", "/api/slow"),
     )
     .expect("HTTP/2 timeout response");
-    assert_eq!(response.status, 502);
+    assert_eq!(response.status, 503);
+    assert_eq!(response.body.as_slice(), b"upstream timeout\n");
+    assert_eq!(response.header("content-type"), Some("text/plain"));
+    assert_eq!(response.header("content-length"), Some("17"));
 
     let after_http2 = pingora.metrics_text();
     assert_eq!(
@@ -402,6 +413,143 @@ fn pingora_http1_and_http2_timeouts_update_backend_failure_metrics() {
     assert_eq!(
         prometheus_counter_value(&after_http2, "impulse_route_timeout_total{route=\"api\"}"),
         2
+    );
+
+    let h3 = harness
+        .run_quic(ParityRequestSpec {
+            selected_response_headers: &["content-type", "content-length"],
+            ..ParityRequestSpec::get("localhost", "/api/slow")
+        })
+        .expect("HTTP/3 timeout response");
+    assert_eq!(h3.response.status, 503);
+    assert_eq!(h3.response.body.as_slice(), b"upstream timeout\n");
+    assert_eq!(
+        h3.response
+            .selected_headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map(|(_, value)| value.as_str()),
+        Some("text/plain")
+    );
+    assert_eq!(
+        h3.response
+            .selected_headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map(|(_, value)| value.as_str()),
+        Some("17")
+    );
+}
+
+#[test]
+fn pingora_and_http3_share_connection_failure_response() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = ProtocolParityHarness::new();
+    let unused_listener = TcpListener::bind("127.0.0.1:0").expect("bind unused backend port");
+    let unused_addr = unused_listener.local_addr().expect("unused backend addr");
+    drop(unused_listener);
+    let config = harness.make_config(HashMap::from([(
+        "api".to_string(),
+        make_upstream(
+            "/connect-fail",
+            vec![make_backend(
+                "refused-backend",
+                format!("http://{unused_addr}"),
+            )],
+            None,
+            "round-robin",
+        ),
+    )]));
+    let mut pingora_config = config.clone();
+    pingora_config.listen.port = reserve_unused_listener_port();
+    let (_pingora, pingora_addr) =
+        PingoraTestService::start(pingora_config).expect("start Pingora ingress");
+    harness
+        .start_listener(config)
+        .expect("start HTTP/3 ingress");
+
+    let request = HttpRequestSpec::get("localhost", "/connect-fail");
+    let h1 = run_http1_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/1 connection failure response");
+    let h2 = run_http2_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/2 connection failure response");
+    let h3 = harness
+        .run_quic(ParityRequestSpec::get("localhost", "/connect-fail"))
+        .expect("HTTP/3 connection failure response");
+
+    for (protocol, response) in [("HTTP/1", &h1), ("HTTP/2", &h2)] {
+        assert_eq!(response.status, 502, "{protocol} status");
+        assert_eq!(
+            response.body.as_slice(),
+            b"upstream error\n",
+            "{protocol} body"
+        );
+    }
+    assert_eq!(h3.response.status, 502, "HTTP/3 status");
+    assert_eq!(
+        h3.response.body.as_slice(),
+        b"upstream error\n",
+        "HTTP/3 body"
+    );
+}
+
+#[test]
+fn pingora_and_http3_share_protocol_failure_response() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = ProtocolParityHarness::new();
+    let backend_addr = harness.start_h2_truncated_backend(b"", None, true, false);
+    let config = harness.make_config(HashMap::from([(
+        "api".to_string(),
+        make_upstream(
+            "/protocol-fail",
+            vec![make_backend(
+                "protocol-failure-backend",
+                format!("https://{backend_addr}"),
+            )],
+            Some(UpstreamTls {
+                verify_certificates: false,
+                strict_sni: false,
+                ..UpstreamTls::default()
+            }),
+            "round-robin",
+        ),
+    )]));
+    let mut pingora_config = config.clone();
+    pingora_config.listen.port = reserve_unused_listener_port();
+    let (_pingora, pingora_addr) =
+        PingoraTestService::start(pingora_config).expect("start Pingora ingress");
+    harness
+        .start_listener(config)
+        .expect("start HTTP/3 ingress");
+
+    let request = HttpRequestSpec::get("localhost", "/protocol-fail");
+    let h1 = run_http1_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/1 protocol failure response");
+    let h2 = run_http2_request_to(pingora_addr, harness.cert_path(), request)
+        .expect("HTTP/2 protocol failure response");
+    let h3 = harness
+        .run_quic(ParityRequestSpec::get("localhost", "/protocol-fail"))
+        .expect("HTTP/3 protocol failure response");
+
+    for (protocol, response) in [("HTTP/1", &h1), ("HTTP/2", &h2)] {
+        assert_eq!(response.status, 502, "{protocol} status");
+        assert_eq!(
+            response.body.as_slice(),
+            b"upstream protocol error\n",
+            "{protocol} body"
+        );
+    }
+    assert_eq!(h3.response.status, 502, "HTTP/3 status");
+    assert_eq!(
+        h3.response.body.as_slice(),
+        b"upstream protocol error\n",
+        "HTTP/3 body"
     );
 }
 

@@ -138,6 +138,24 @@ pub enum UpstreamProxyErrorKind {
     Tls,
 }
 
+pub fn upstream_failure_response(
+    kind: UpstreamProxyErrorKind,
+) -> (http::StatusCode, &'static [u8]) {
+    match kind {
+        UpstreamProxyErrorKind::Timeout => {
+            (http::StatusCode::SERVICE_UNAVAILABLE, b"upstream timeout\n")
+        }
+        UpstreamProxyErrorKind::Protocol => {
+            (http::StatusCode::BAD_GATEWAY, b"upstream protocol error\n")
+        }
+        UpstreamProxyErrorKind::Transport => (http::StatusCode::BAD_GATEWAY, b"upstream error\n"),
+        UpstreamProxyErrorKind::Tls => (
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            b"internal server error\n",
+        ),
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClassifiedUpstreamProxyError {
     pub kind: UpstreamProxyErrorKind,
@@ -244,7 +262,40 @@ mod tests {
 
     use super::{
         ProxyError, RequestFailure, UpstreamProxyErrorKind, classify_upstream_proxy_error,
+        upstream_failure_response,
     };
+
+    #[test]
+    fn upstream_failure_responses_are_canonical() {
+        assert_eq!(
+            upstream_failure_response(UpstreamProxyErrorKind::Timeout),
+            (
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                b"upstream timeout\n".as_slice()
+            )
+        );
+        assert_eq!(
+            upstream_failure_response(UpstreamProxyErrorKind::Protocol),
+            (
+                http::StatusCode::BAD_GATEWAY,
+                b"upstream protocol error\n".as_slice()
+            )
+        );
+        assert_eq!(
+            upstream_failure_response(UpstreamProxyErrorKind::Transport),
+            (
+                http::StatusCode::BAD_GATEWAY,
+                b"upstream error\n".as_slice()
+            )
+        );
+        assert_eq!(
+            upstream_failure_response(UpstreamProxyErrorKind::Tls),
+            (
+                http::StatusCode::INTERNAL_SERVER_ERROR,
+                b"internal server error\n".as_slice()
+            )
+        );
+    }
     use crate::{
         BridgeError, PoolError, UpstreamErrorCategory, UpstreamErrorClassification,
         UpstreamHealthFailureMapping, UpstreamRetryability, UpstreamTlsReason,

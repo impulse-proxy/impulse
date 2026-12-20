@@ -4,7 +4,9 @@ use bytes::{Bytes, BytesMut};
 use impulse_contracts::HealthFailureReason;
 #[cfg(any(feature = "response-cache", feature = "response-compression"))]
 use impulse_contracts::{IngressProtocol, PluginRequestView};
-use impulse_errors::{UpstreamProxyErrorKind, classify_upstream_proxy_error};
+use impulse_errors::{
+    UpstreamProxyErrorKind, classify_upstream_proxy_error, upstream_failure_response,
+};
 #[cfg(feature = "response-cache")]
 use impulse_observability::ResponseCacheOutcome;
 #[cfg(feature = "response-compression")]
@@ -845,77 +847,57 @@ impl Http3Service {
                 );
                 match classified.kind {
                     UpstreamProxyErrorKind::Timeout => {
+                        let (status, body) = upstream_failure_response(classified.kind);
                         metrics.request_observations().inc_timeout();
                         let _ = crate::runtime::connection::outcome::observe_proxy_error_outcome(
                             metrics,
                             route_target,
                             backend_target,
                             req.start.elapsed(),
-                            Some(http::StatusCode::SERVICE_UNAVAILABLE),
+                            Some(status),
                             &err,
                             None,
                         );
-                        Self::log_access(req, 503);
-                        Self::send_simple_response(
-                            h3,
-                            quic,
-                            stream_id,
-                            http::StatusCode::SERVICE_UNAVAILABLE,
-                            b"upstream timeout\n",
-                        )
+                        Self::log_access(req, status.as_u16());
+                        Self::send_simple_response(h3, quic, stream_id, status, body)
                     }
                     UpstreamProxyErrorKind::Tls => {
+                        let (status, body) = upstream_failure_response(classified.kind);
                         let _ = crate::runtime::connection::outcome::observe_status_outcome(
                             metrics,
                             route_target,
                             backend_target,
                             req.start.elapsed(),
-                            http::StatusCode::INTERNAL_SERVER_ERROR,
+                            status,
                         );
-                        Self::log_access(req, 500);
-                        Self::send_simple_response(
-                            h3,
-                            quic,
-                            stream_id,
-                            http::StatusCode::INTERNAL_SERVER_ERROR,
-                            b"internal server error\n",
-                        )
+                        Self::log_access(req, status.as_u16());
+                        Self::send_simple_response(h3, quic, stream_id, status, body)
                     }
                     UpstreamProxyErrorKind::Protocol => {
+                        let (status, body) = upstream_failure_response(classified.kind);
                         metrics.request_observations().inc_backend_error();
                         let _ = crate::runtime::connection::outcome::observe_status_outcome(
                             metrics,
                             route_target,
                             backend_target,
                             req.start.elapsed(),
-                            http::StatusCode::BAD_GATEWAY,
+                            status,
                         );
-                        Self::log_access(req, 502);
-                        Self::send_simple_response(
-                            h3,
-                            quic,
-                            stream_id,
-                            http::StatusCode::BAD_GATEWAY,
-                            b"upstream protocol error\n",
-                        )
+                        Self::log_access(req, status.as_u16());
+                        Self::send_simple_response(h3, quic, stream_id, status, body)
                     }
                     UpstreamProxyErrorKind::Transport => {
+                        let (status, body) = upstream_failure_response(classified.kind);
                         metrics.request_observations().inc_backend_error();
                         let _ = crate::runtime::connection::outcome::observe_status_outcome(
                             metrics,
                             route_target,
                             backend_target,
                             req.start.elapsed(),
-                            http::StatusCode::BAD_GATEWAY,
+                            status,
                         );
-                        Self::log_access(req, 502);
-                        Self::send_simple_response(
-                            h3,
-                            quic,
-                            stream_id,
-                            http::StatusCode::BAD_GATEWAY,
-                            b"upstream error\n",
-                        )
+                        Self::log_access(req, status.as_u16());
+                        Self::send_simple_response(h3, quic, stream_id, status, body)
                     }
                 }
             }
@@ -1828,19 +1810,14 @@ impl Http3Service {
                 ResponseChunk::Error(err) => {
                     let classified = classify_upstream_proxy_error(&err);
                     if !req.response_headers_sent() {
-                        let (status, body): (http::StatusCode, &[u8]) =
-                            match (&err, classified.as_ref()) {
-                                (ProxyError::Pool(PoolError::BackendOverloaded(_)), _) => (
-                                    http::StatusCode::SERVICE_UNAVAILABLE,
-                                    b"upstream response body too large\n",
-                                ),
-                                (_, Some(classified))
-                                    if classified.kind == UpstreamProxyErrorKind::Timeout =>
-                                {
-                                    (http::StatusCode::SERVICE_UNAVAILABLE, b"upstream timeout\n")
-                                }
-                                _ => (http::StatusCode::BAD_GATEWAY, b"upstream error\n"),
-                            };
+                        let (status, body) = match (&err, classified.as_ref()) {
+                            (ProxyError::Pool(PoolError::BackendOverloaded(_)), _) => (
+                                http::StatusCode::SERVICE_UNAVAILABLE,
+                                b"upstream response body too large\n".as_slice(),
+                            ),
+                            (_, Some(classified)) => upstream_failure_response(classified.kind),
+                            _ => upstream_failure_response(UpstreamProxyErrorKind::Transport),
+                        };
                         let _ = Self::send_simple_response(h3, quic, stream_id, status, body);
                     } else {
                         // The advertised response is incomplete, so a clean FIN would

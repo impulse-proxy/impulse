@@ -86,6 +86,23 @@ impl ProtocolParityHarness {
         self.inner.start_h1_static_backend(body)
     }
 
+    pub(crate) fn start_h2_truncated_backend(
+        &mut self,
+        body: &'static [u8],
+        content_length: Option<usize>,
+        reset_after_headers: bool,
+        hold_open_after_body: bool,
+    ) -> SocketAddr {
+        self.inner
+            .start_h2_truncated_backend(
+                body,
+                content_length,
+                reset_after_headers,
+                hold_open_after_body,
+            )
+            .0
+    }
+
     pub(crate) fn run_quic(
         &self,
         request: ParityRequestSpec<'_>,

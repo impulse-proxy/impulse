@@ -23,7 +23,7 @@ use impulse_contracts::{
 };
 use impulse_errors::{
     BridgeError, PoolError, ProxyError, RequestFailure, RetryPolicyDecision,
-    classify_upstream_proxy_error, is_idempotent_method,
+    classify_upstream_proxy_error, is_idempotent_method, upstream_failure_response,
 };
 use impulse_lb::{BackendSelectionInput, upstream_pool::UpstreamPool};
 #[cfg(feature = "response-cache")]
@@ -50,7 +50,7 @@ use pingora_cache::{CacheKey, CacheMeta, CachePhase, NoCacheReason, RespCacheabl
 #[cfg(feature = "response-compression")]
 use pingora_core::protocols::http::compression::Algorithm;
 use pingora_core::{
-    Error, ErrorSource, HTTPStatus, InternalError, Result,
+    Error, ErrorSource, ErrorType, HTTPStatus, InternalError, Result,
     apps::ServerApp,
     protocols::{Digest, Stream},
     server::{ShutdownWatch, configuration::ServerConf},
@@ -58,7 +58,7 @@ use pingora_core::{
     upstreams::peer::HttpPeer,
 };
 use pingora_http::{RequestHeader, ResponseHeader};
-use pingora_proxy::{HttpProxy, ProxyHttp, Session, http_proxy};
+use pingora_proxy::{FailToProxy, HttpProxy, ProxyHttp, Session, http_proxy};
 use rustls::{
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
@@ -1741,6 +1741,78 @@ impl ProxyHttp for PingoraEdgeRequestService {
         )
     }
 
+    async fn fail_to_proxy(
+        &self,
+        session: &mut Session,
+        error: &Error,
+        ctx: &mut Self::CTX,
+    ) -> FailToProxy {
+        if let Some(response) = session.response_written() {
+            return FailToProxy {
+                error_code: response.status.as_u16(),
+                can_reuse_downstream: false,
+            };
+        }
+
+        if error.esource() == &ErrorSource::Downstream
+            && matches!(
+                error.etype(),
+                ErrorType::ReadError | ErrorType::WriteError | ErrorType::ConnectionClosed
+            )
+        {
+            return FailToProxy {
+                error_code: 0,
+                can_reuse_downstream: false,
+            };
+        }
+
+        if error.esource() != &ErrorSource::Downstream
+            && !matches!(error.etype(), ErrorType::HTTPStatus(_))
+        {
+            let classified = match ctx.terminal_classification.as_ref() {
+                Some(PingoraTerminalClassification::Error(proxy_error)) => {
+                    classify_upstream_proxy_error(proxy_error)
+                }
+                _ if error.esource() == &ErrorSource::Upstream => {
+                    let proxy_error =
+                        classify_pingora_proxy_error(error, PingoraUpstreamProtocol::Http1, false);
+                    classify_upstream_proxy_error(&proxy_error)
+                }
+                _ => None,
+            };
+            if let Some(classified) = classified {
+                let (status, body) = upstream_failure_response(classified.kind);
+                if let Err(write_error) =
+                    write_downstream_response(session, status, &[], body, None).await
+                {
+                    log::debug!(
+                        "failed to write canonical upstream failure response: {write_error}"
+                    );
+                }
+                return FailToProxy {
+                    error_code: status.as_u16(),
+                    can_reuse_downstream: false,
+                };
+            }
+        }
+
+        let code = match error.etype() {
+            ErrorType::HTTPStatus(code) => *code,
+            _ => match error.esource() {
+                ErrorSource::Upstream => 502,
+                ErrorSource::Downstream => 400,
+                ErrorSource::Internal | ErrorSource::Unset => 500,
+            },
+        };
+        if code > 0 {
+            let _ = session.respond_error(code).await;
+        }
+        FailToProxy {
+            error_code: code,
+            can_reuse_downstream: false,
+        }
+    }
+
     async fn upstream_request_filter(
         &self,
         session: &mut Session,
@@ -2408,11 +2480,9 @@ fn handle_pingora_proxy_failure(
     };
     let proxy_error = classify_pingora_proxy_error(&error, protocol, reused);
     if let Some(selected) = ctx.selected_backend.as_mut() {
-        selected.finish_status = Some(if matches!(proxy_error, ProxyError::Timeout) {
-            http::StatusCode::SERVICE_UNAVAILABLE.as_u16()
-        } else {
-            http::StatusCode::BAD_GATEWAY.as_u16()
-        });
+        selected.finish_status = classify_upstream_proxy_error(&proxy_error)
+            .map(|classified| upstream_failure_response(classified.kind).0.as_u16())
+            .or(Some(http::StatusCode::BAD_GATEWAY.as_u16()));
     }
     record_passive_health_failure_unless_downstream(
         &error,
