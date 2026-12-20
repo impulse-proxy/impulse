@@ -229,6 +229,11 @@ impl RuntimeQuotaWindow {
                 "{field_path}.window_secs must be greater than 0",
             )));
         }
+        if window.window_secs > (i64::MAX as u64) / 1_000 {
+            return Err(config_invalid(format!(
+                "{field_path}.window_secs is too large to represent in backend milliseconds",
+            )));
+        }
 
         Ok(Self {
             requests: window.requests,
@@ -684,6 +689,24 @@ mod tests {
         assert_config_invalid(
             err,
             "resilience.quota.policies['tenant-contract'].burst.window_secs must be less than sustained.window_secs",
+        );
+    }
+
+    #[test]
+    fn quota_window_normalization_rejects_millisecond_overflow() {
+        let window = DistributedQuotaWindow {
+            requests: 1,
+            window_secs: 2_305_843_009_213_693_952,
+        };
+        let err = RuntimeQuotaWindow::normalize(
+            &window,
+            "resilience.quota.policies['tenant-contract'].burst",
+        )
+        .expect_err("window milliseconds must fit backend representations");
+
+        assert_config_invalid(
+            err,
+            "resilience.quota.policies['tenant-contract'].burst.window_secs is too large to represent in backend milliseconds",
         );
     }
 
