@@ -440,33 +440,7 @@ pub(crate) fn is_valid_https_or_loopback_http_url(value: &str) -> bool {
 }
 
 pub(super) fn is_valid_connect_authority(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
-        return false;
-    }
-
-    if let Some(rest) = trimmed.strip_prefix('[') {
-        let Some(end) = rest.find(']') else {
-            return false;
-        };
-        let host = &rest[..end];
-        if host.is_empty() {
-            return false;
-        }
-        let suffix = &rest[end + 1..];
-        if !suffix.starts_with(':') || suffix.len() <= 1 {
-            return false;
-        }
-        return suffix[1..].parse::<u16>().ok().is_some_and(|port| port > 0);
-    }
-
-    let Some((host, port)) = trimmed.rsplit_once(':') else {
-        return false;
-    };
-    if host.is_empty() || host.contains(':') {
-        return false;
-    }
-    port.parse::<u16>().ok().is_some_and(|value| value > 0)
+    crate::backend_endpoint::is_valid_connect_authority(value)
 }
 
 pub(super) fn is_valid_request_key_spec(value: &str) -> bool {

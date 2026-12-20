@@ -682,6 +682,21 @@ fn rejects_invalid_performance_and_observability_values() {
     cfg.resilience.protocol.connect_allowed_ports = vec![443];
     assert!(validate(&cfg).is_ok());
 
+    for authority in ["[backend.example]:443", "[127.0.0.1]:443"] {
+        let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.resilience.protocol.allow_connect = true;
+        cfg.resilience.protocol.connect_allowed_authorities = vec![authority.to_string()];
+        assert!(
+            validate(&cfg).is_err(),
+            "accepted invalid authority {authority}"
+        );
+    }
+
+    let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+    cfg.resilience.protocol.allow_connect = true;
+    cfg.resilience.protocol.connect_allowed_authorities = vec!["[::1]:443".to_string()];
+    assert!(validate(&cfg).is_ok());
+
     cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
     cfg.resilience.protocol.allowed_methods = vec!["".to_string()];
     assert!(validate(&cfg).is_err());

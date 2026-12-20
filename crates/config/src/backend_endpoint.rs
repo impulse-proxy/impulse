@@ -1,4 +1,7 @@
-use std::{fmt, net::IpAddr};
+use std::{
+    fmt,
+    net::{IpAddr, Ipv6Addr},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendScheme {
@@ -217,8 +220,8 @@ fn validate_authority(authority: &str) -> Result<(), String> {
             .find(']')
             .ok_or_else(|| "invalid IPv6 authority; missing closing ']'".to_string())?;
         let host = &authority[1..bracket_end];
-        if host.is_empty() {
-            return Err("backend host is empty".to_string());
+        if host.parse::<Ipv6Addr>().is_err() {
+            return Err("bracketed backend host must be a valid IPv6 address".to_string());
         }
 
         let suffix = &authority[bracket_end + 1..];
@@ -261,9 +264,35 @@ fn validate_authority(authority: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn is_valid_connect_authority(value: &str) -> bool {
+    let authority = value.trim();
+    if authority.is_empty() || authority.chars().any(char::is_whitespace) {
+        return false;
+    }
+
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some(end) = rest.find(']') else {
+            return false;
+        };
+        if rest[..end].parse::<Ipv6Addr>().is_err() {
+            return false;
+        }
+        let suffix = &rest[end + 1..];
+        let Some(port) = suffix.strip_prefix(':') else {
+            return false;
+        };
+        return port.parse::<u16>().ok().is_some_and(|port| port > 0);
+    }
+
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty() && !host.contains(':') && port.parse::<u16>().ok().is_some_and(|port| port > 0)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BackendEndpoint, BackendScheme};
+    use super::{BackendEndpoint, BackendScheme, is_valid_connect_authority};
 
     #[test]
     fn display_formats_backend_scheme() {
@@ -291,6 +320,19 @@ mod tests {
         let endpoint = BackendEndpoint::parse("https://[::1]:8443").expect("endpoint");
         assert_eq!(endpoint.scheme(), BackendScheme::Https);
         assert_eq!(endpoint.authority(), "[::1]:8443");
+    }
+
+    #[test]
+    fn parse_rejects_bracketed_non_ipv6_hosts() {
+        assert!(BackendEndpoint::parse("https://[backend.example]:443").is_err());
+        assert!(BackendEndpoint::parse("https://[127.0.0.1]:443").is_err());
+    }
+
+    #[test]
+    fn connect_authority_accepts_bracketed_ipv6_only() {
+        assert!(is_valid_connect_authority("[::1]:443"));
+        assert!(!is_valid_connect_authority("[backend.example]:443"));
+        assert!(!is_valid_connect_authority("[127.0.0.1]:443"));
     }
 
     #[test]
