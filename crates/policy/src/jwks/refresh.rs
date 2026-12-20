@@ -352,15 +352,28 @@ async fn fetch_jwks_document(
         .uri(jwks_url)
         .body(BoxBody::new(Full::new(Bytes::new())))
         .map_err(|err| JwtJwksFetchFailure::request_failed(err.to_string()))?;
-    let response = tokio::time::timeout(timeout, JwtJwksHttpClient::shared().send(request))
+    with_jwks_request_timeout(timeout, async {
+        let response = JwtJwksHttpClient::shared().send(request).await?;
+        if !response.status().is_success() {
+            return Err(JwtJwksFetchFailure::http_status(response.status()));
+        }
+        let body = collect_jwks_body(response.into_body()).await?;
+        serde_json::from_slice::<Value>(&body)
+            .map_err(|err| JwtJwksFetchFailure::malformed_document(err.to_string()))
+    })
+    .await
+}
+
+async fn with_jwks_request_timeout<T, F>(
+    timeout: Duration,
+    request: F,
+) -> Result<T, JwtJwksFetchFailure>
+where
+    F: std::future::Future<Output = Result<T, JwtJwksFetchFailure>>,
+{
+    tokio::time::timeout(timeout, request)
         .await
-        .map_err(|_| JwtJwksFetchFailure::request_failed("jwks request timed out".to_string()))??;
-    if !response.status().is_success() {
-        return Err(JwtJwksFetchFailure::http_status(response.status()));
-    }
-    let body = collect_jwks_body(response.into_body()).await?;
-    serde_json::from_slice::<Value>(&body)
-        .map_err(|err| JwtJwksFetchFailure::malformed_document(err.to_string()))
+        .map_err(|_| JwtJwksFetchFailure::request_failed("jwks request timed out".to_string()))?
 }
 
 fn take_scripted_jwks_fetch_for_test(jwks_url: &str) -> Option<Result<Value, JwtJwksFetchFailure>> {
@@ -554,5 +567,50 @@ fn jwt_algorithm_name(algorithm: JwtAlgorithm) -> &'static str {
         JwtAlgorithm::Hs256 => "HS256",
         JwtAlgorithm::Rs256 => "RS256",
         JwtAlgorithm::Es256 => "ES256",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        convert::Infallible,
+        pin::Pin,
+        task::{Context, Poll},
+        time::Duration,
+    };
+
+    use bytes::Bytes;
+    use hyper::body::{Body, Frame};
+
+    use super::{JwtJwksFetchFailureReason, collect_jwks_body_bounded, with_jwks_request_timeout};
+
+    struct PendingBody;
+
+    impl Body for PendingBody {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn jwks_request_timeout_covers_response_body_collection() {
+        let result = with_jwks_request_timeout(Duration::from_millis(10), async {
+            let body = collect_jwks_body_bounded(PendingBody).await?;
+            let _ = serde_json::from_slice::<serde_json::Value>(&body).map_err(|error| {
+                super::JwtJwksFetchFailure::malformed_document(error.to_string())
+            })?;
+            Ok(())
+        })
+        .await;
+
+        let failure = result.expect_err("stalled JWKS response body should hit the total timeout");
+        assert_eq!(failure.reason, JwtJwksFetchFailureReason::RequestFailed);
+        assert!(failure.to_string().contains("jwks request timed out"));
     }
 }
