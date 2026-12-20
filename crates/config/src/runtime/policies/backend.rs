@@ -16,6 +16,8 @@ use crate::{
 };
 
 const MAX_CA_PEM_BYTES: u64 = 1024 * 1024;
+const MAX_CA_DIR_PEM_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_CA_DIR_ENTRIES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeBackendAddressKind {
@@ -385,6 +387,15 @@ fn load_optional_ca_dir(
     ca_dir: Option<&str>,
     field_name: &str,
 ) -> Result<(Option<String>, Vec<Vec<u8>>), RuntimeConfigError> {
+    load_optional_ca_dir_with_limits(ca_dir, field_name, MAX_CA_DIR_ENTRIES, MAX_CA_DIR_PEM_BYTES)
+}
+
+fn load_optional_ca_dir_with_limits(
+    ca_dir: Option<&str>,
+    field_name: &str,
+    max_entries: usize,
+    max_total_pem_bytes: u64,
+) -> Result<(Option<String>, Vec<Vec<u8>>), RuntimeConfigError> {
     let Some(ca_dir) = ca_dir.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok((None, Vec::new()));
     };
@@ -395,24 +406,35 @@ fn load_optional_ca_dir(
         ))
     })?;
 
-    let mut pem_files = entries
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|err| {
+    let mut pem_files = Vec::new();
+    let mut entry_count = 0usize;
+    for entry in entries {
+        let entry = entry.map_err(|err| {
             RuntimeConfigError::TlsMaterialInvalid(format!(
                 "failed to read entry in {field_name} '{ca_dir}': {err}"
             ))
-        })?
-        .into_iter()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && is_pem_like_path(path))
-        .collect::<Vec<_>>();
+        })?;
+        entry_count = entry_count.saturating_add(1);
+        if entry_count > max_entries {
+            return Err(RuntimeConfigError::TlsMaterialInvalid(format!(
+                "{field_name} '{ca_dir}' exceeds the maximum supported entry count ({max_entries})"
+            )));
+        }
+        let path = entry.path();
+        if path.is_file() && is_pem_like_path(&path) {
+            pem_files.push(path);
+        }
+    }
     pem_files.sort();
 
     let mut hasher = Sha256::new();
     let mut loaded = 0usize;
+    let mut loaded_bytes = 0u64;
     let mut pem_blobs = Vec::new();
     for path in pem_files {
-        let bytes = read_file_with_limit(&path, MAX_CA_PEM_BYTES).map_err(|err| match err {
+        let remaining_bytes = max_total_pem_bytes.saturating_sub(loaded_bytes);
+        let file_limit = MAX_CA_PEM_BYTES.min(remaining_bytes);
+        let bytes = read_file_with_limit(&path, file_limit).map_err(|err| match err {
             BoundedFileReadError::Io(io_err) => RuntimeConfigError::TlsMaterialInvalid(format!(
                 "failed to read {field_name} entry '{}': {io_err}",
                 path.display()
@@ -421,12 +443,19 @@ fn load_optional_ca_dir(
                 "{field_name} entry '{}' must be a file",
                 path.display()
             )),
+            BoundedFileReadError::TooLarge if remaining_bytes < MAX_CA_PEM_BYTES => {
+                RuntimeConfigError::TlsMaterialInvalid(format!(
+                    "{field_name} exceeds the maximum combined PEM size ({} bytes)",
+                    max_total_pem_bytes
+                ))
+            }
             BoundedFileReadError::TooLarge => RuntimeConfigError::TlsMaterialInvalid(format!(
                 "{field_name} entry '{}' exceeds the maximum supported PEM size ({} bytes)",
                 path.display(),
                 MAX_CA_PEM_BYTES
             )),
         })?;
+        loaded_bytes = loaded_bytes.saturating_add(bytes.len() as u64);
         let certs = CertificateDer::pem_slice_iter(&bytes)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|err| {
@@ -753,6 +782,53 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("exceeds the maximum supported PEM size"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn runtime_backend_tls_policy_rejects_ca_dir_combined_pem_size_over_limit() {
+        let dir = tempdir().expect("tempdir");
+        write_test_cert(dir.path(), "a.pem");
+        write_test_cert(dir.path(), "b.pem");
+        let first_file_len = std::fs::metadata(dir.path().join("a.pem"))
+            .expect("metadata")
+            .len();
+
+        let err = load_optional_ca_dir_with_limits(
+            Some(&dir.path().to_string_lossy()),
+            "upstream 'payments' tls.ca_dir",
+            MAX_CA_DIR_ENTRIES,
+            first_file_len,
+        )
+        .expect_err("combined CA directory PEM size must be limited");
+
+        assert_eq!(err.category(), "tls_material_invalid");
+        assert!(
+            err.to_string()
+                .contains("exceeds the maximum combined PEM size"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn runtime_backend_tls_policy_rejects_ca_dir_with_too_many_entries() {
+        let dir = tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("first.pem"), b"first").expect("write first entry");
+        std::fs::write(dir.path().join("second.pem"), b"second").expect("write second entry");
+
+        let err = load_optional_ca_dir_with_limits(
+            Some(&dir.path().to_string_lossy()),
+            "upstream 'payments' tls.ca_dir",
+            1,
+            MAX_CA_DIR_PEM_BYTES,
+        )
+        .expect_err("CA directory entry count must be limited");
+
+        assert_eq!(err.category(), "tls_material_invalid");
+        assert!(
+            err.to_string()
+                .contains("exceeds the maximum supported entry count (1)"),
             "{err}"
         );
     }
