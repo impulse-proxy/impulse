@@ -493,6 +493,9 @@ pub struct GenerationSelector<T> {
     strategy: LoadBalancingStrategy,
     request_key: Option<RequestKeyInput>,
     backend_metadata: Box<[GenerationBackendMetadata]>,
+    rebuilt_membership_generation: AtomicU64,
+    #[cfg(test)]
+    fail_next_rebuild: AtomicUsize,
 }
 
 struct GenerationBackendMetadata {
@@ -631,6 +634,9 @@ where
             strategy,
             request_key,
             backend_metadata: backend_metadata.into_boxed_slice(),
+            rebuilt_membership_generation: AtomicU64::new(1),
+            #[cfg(test)]
+            fail_next_rebuild: AtomicUsize::new(0),
         })
     }
 
@@ -766,7 +772,29 @@ where
         }
     }
 
+    async fn rebuild_for_membership(
+        &self,
+        membership_generation: u64,
+    ) -> Result<Option<Duration>, String> {
+        if membership_generation <= self.rebuilt_membership_generation.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        self.rebuild().await?;
+        self.rebuilt_membership_generation
+            .fetch_max(membership_generation, Ordering::AcqRel);
+        Ok(Some(started.elapsed()))
+    }
+
     async fn rebuild(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if self.fail_next_rebuild.swap(0, Ordering::AcqRel) > 0 {
+            return Err(format!(
+                "failed to rebuild Pingora selector for upstream '{}': injected test failure",
+                self.upstream_name()
+            ));
+        }
+
         let result = match &self.kind {
             GenerationSelectorKind::WeightedRoundRobin(selector) => selector.update().await,
             GenerationSelectorKind::WeightedRandom(selector) => selector.update().await,
@@ -786,6 +814,11 @@ where
             )
         })?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn fail_next_rebuild(&self) {
+        self.fail_next_rebuild.store(1, Ordering::Release);
     }
 }
 
@@ -1031,13 +1064,10 @@ where
             .ok_or_else(|| format!("upstream '{upstream_name}' has no Pingora selector"))?;
         let publication =
             discovery.publish_dns_result(self.generation, backend_index, resolved_addrs)?;
-        let rebuild_duration = if publication.membership_changed() {
-            let started = Instant::now();
-            selector.rebuild().await?;
-            started.elapsed()
-        } else {
-            Duration::ZERO
-        };
+        let rebuild_duration = selector
+            .rebuild_for_membership(publication.membership_generation())
+            .await?
+            .unwrap_or_default();
         Ok(PingoraDiscoveryUpdate {
             upstream_name: upstream_name.to_string(),
             membership_generation: publication.membership_generation(),
@@ -1620,6 +1650,30 @@ mod tests {
         assert!(update.membership_changed());
         assert_eq!(update.membership_generation(), 3);
         assert_eq!(selected_addresses(&runtime, 1), BTreeSet::from([rotated]));
+    }
+
+    #[test]
+    fn repeated_dns_result_retries_a_failed_selector_rebuild() {
+        let runtime = hostname_runtime();
+        let selector = runtime
+            .selector_by_id(UpstreamId::new(0))
+            .expect("api selector");
+        selector.fail_next_rebuild();
+        let resolved = SocketAddr::from(([10, 0, 0, 8], 8080));
+
+        assert!(
+            poll_ready(runtime.publish_dns_result(HOSTNAME_BACKEND, Ok(vec![resolved]))).is_err()
+        );
+        assert_eq!(
+            selected_addresses(&runtime, 1),
+            BTreeSet::from([SocketAddr::from(([0, 0, 0, 0], 8080))])
+        );
+
+        let retry = poll_ready(runtime.publish_dns_result(HOSTNAME_BACKEND, Ok(vec![resolved])))
+            .expect("identical DNS result retries selector rebuild");
+        assert!(!retry.membership_changed());
+        assert_eq!(retry.membership_generation(), 2);
+        assert_eq!(selected_addresses(&runtime, 1), BTreeSet::from([resolved]));
     }
 
     #[test]
