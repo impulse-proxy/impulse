@@ -255,7 +255,7 @@ mod tests {
         future::Future,
         net::{IpAddr, Ipv4Addr, SocketAddr},
         sync::atomic::{AtomicUsize, Ordering},
-        task::{Context, Poll, Wake, Waker},
+        task::{Context, Poll, Waker},
         time::Duration,
     };
 
@@ -265,14 +265,7 @@ mod tests {
     use crate::{ExternalAuthFailureModeInput, ExternalAuthInput, RouteExecutionClass};
 
     fn run_ready<F: Future>(future: F) -> F::Output {
-        struct NoopWake;
-
-        impl Wake for NoopWake {
-            fn wake(self: std::sync::Arc<Self>) {}
-        }
-
-        let waker = Waker::from(std::sync::Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let mut future = std::pin::pin!(future);
         match future.as_mut().poll(&mut context) {
             Poll::Ready(output) => output,

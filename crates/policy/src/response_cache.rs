@@ -77,11 +77,15 @@ pub fn evaluate_cache_request_eligibility(
     if input.is_tunnel {
         return Err(ResponseCacheBypassReason::Tunnel);
     }
-    if header_contains_directive(input.headers, header::CACHE_CONTROL, "no-cache")? {
+    if input.headers.contains_key(header::CACHE_CONTROL) {
+        if header_contains_directive(input.headers, header::CACHE_CONTROL, "no-cache")? {
+            return Err(ResponseCacheBypassReason::NoCache);
+        }
+        if header_contains_directive(input.headers, header::CACHE_CONTROL, "no-store")? {
+            return Err(ResponseCacheBypassReason::NoStore);
+        }
+    } else if header_contains_directive(input.headers, header::PRAGMA, "no-cache")? {
         return Err(ResponseCacheBypassReason::NoCache);
-    }
-    if header_contains_directive(input.headers, header::CACHE_CONTROL, "no-store")? {
-        return Err(ResponseCacheBypassReason::NoStore);
     }
     match input.method {
         method if method.eq_ignore_ascii_case("GET") => Ok(ResponseCacheRepresentation::Get),
@@ -490,6 +494,32 @@ mod tests {
             is_upgrade: false,
             is_tunnel: false,
         }
+    }
+
+    #[test]
+    fn pragma_no_cache_bypasses_cache_when_cache_control_is_absent() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::PRAGMA, http::HeaderValue::from_static("no-cache"));
+
+        assert_eq!(
+            evaluate_cache_request_eligibility(request_eligibility(policy(), "GET", &headers)),
+            Err(ResponseCacheBypassReason::NoCache)
+        );
+    }
+
+    #[test]
+    fn explicit_cache_control_takes_precedence_over_pragma_no_cache() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_static("max-age=60"),
+        );
+        headers.insert(header::PRAGMA, http::HeaderValue::from_static("no-cache"));
+
+        assert_eq!(
+            evaluate_cache_request_eligibility(request_eligibility(policy(), "GET", &headers)),
+            Ok(ResponseCacheRepresentation::Get)
+        );
     }
 
     #[test]
