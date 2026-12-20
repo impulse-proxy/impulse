@@ -97,6 +97,9 @@ impl CircuitBreakers {
             if state.half_open_inflight > 0 {
                 state.half_open_inflight -= 1;
             }
+            if state.half_open_inflight > 0 {
+                return;
+            }
         } else if state.half_open || state.open_until.is_some() {
             return;
         }
@@ -242,6 +245,41 @@ mod tests {
         );
 
         assert!(breakers.allow_request(backend).is_some());
+    }
+
+    #[test]
+    fn half_open_breaker_reopens_when_a_concurrent_probe_fails_after_success() {
+        let breakers = CircuitBreakers::new(true, 1, Duration::from_secs(30), 2, 1);
+        let backend = BackendId::new(0);
+        breakers
+            .allow_request(backend)
+            .expect("closed breaker request")
+            .record_failure();
+        {
+            let mut state = breakers.states[0].lock().expect("backend state");
+            state.open_until = Some(Instant::now() - Duration::from_millis(1));
+        }
+
+        let first_probe = breakers.allow_request(backend).expect("first probe");
+        let second_probe = breakers.allow_request(backend).expect("second probe");
+        first_probe.record_success();
+
+        {
+            let state = breakers.states[0].lock().expect("backend state");
+            assert!(state.half_open);
+            assert_eq!(state.half_open_inflight, 1);
+            assert!(state.open_until.is_none());
+        }
+
+        second_probe.record_failure();
+
+        {
+            let state = breakers.states[0].lock().expect("backend state");
+            assert!(!state.half_open);
+            assert_eq!(state.half_open_inflight, 0);
+            assert!(state.open_until.is_some());
+        }
+        assert!(breakers.allow_request(backend).is_none());
     }
 
     #[test]
