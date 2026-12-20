@@ -68,6 +68,6 @@ pingora-proxy = { version = "=0.9.1", default-features = false, features = ["rus
 serde_yaml = { path = "crates/serde-yaml-compat" }
 
 [workspace.package]
-version = "0.8.2"
+version = "0.8.3"
 edition = "2024"
 license = "Apache-2.0"

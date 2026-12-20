@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-20
+
+### Fixed
+
+- Backend timeouts and transport failures on HTTP/1.1 and HTTP/2 are now counted in `impulse_backend_timeouts`, `impulse_backend_errors`, the per-worker timeout counters and `impulse_route_backend_error_total`; before, only HTTP/3 incremented them. Client disconnects and local descriptor exhaustion are not counted, and each failure counts once.
+- A backend timeout returns the same response on HTTP/1.1, HTTP/2 and HTTP/3: `503` with the body `upstream timeout`. HTTP/1.1 and HTTP/2 used to return Pingora's default `502`, while the access log and metrics already recorded `503`. Other upstream failures share one mapping across protocols: protocol errors `502 upstream protocol error`, transport failures `502 upstream error`, upstream TLS failures `500 internal server error`.
+- An HTTP/2 upstream response whose stream is not closed at the end of the body, or whose body length does not match its `Content-Length`, is now reported as an upstream error instead of ending as a clean, shorter response. Once headers are out the HTTP/3 stream is reset with `H3_INTERNAL_ERROR`; before headers the client gets a `502`. The failure counts as a passive transport-health failure and the upstream connection is discarded. A missing response header while pumping the body also fails closed.
+- HTTP/3 resets the response stream with `H3_INTERNAL_ERROR` when the backend body times out after headers were sent, instead of finishing the stream cleanly with a truncated body. The response body total timeout is also enforced while the body keeps making progress.
+- `205 Reset Content` is treated as bodyless on every protocol: the body is dropped and the response ends at the headers, with `Content-Length: 0` when the upstream sent a length. The bodyless-status check is one shared function used by the bridge, the compression policy and the HTTP/2 transport.
+- HTTP/3 responses keep a valid upstream `Content-Length`, as HTTP/1.1 and HTTP/2 already did. `204` and `1xx` responses never carry it, `304` and `HEAD` keep it, and a `Content-Length` trailer is dropped on every protocol. Plugin and cache metadata now see the same declared length on all protocols.
+- JWT validation rejects a token whose protected header has a `crit` parameter: a well-formed list of unsupported extensions gives `unsupported_critical_header_parameter`, and a malformed list (empty, not an array, non-string or duplicate names, or names missing from the header) gives `malformed_header`.
+- JWKS refresh requests time out through response-body collection, not only until the headers arrive.
+- The response cache bypasses a request that carries `Pragma: no-cache` when no `Cache-Control` is present, and `Cache-Control` parsing ignores directive names inside quoted extension values.
+- Quota windows that cannot be represented in milliseconds are rejected at configuration time and by the in-memory and Redis backends.
+- A half-open circuit breaker no longer closes while another probe is still in flight, and reopens if a concurrent probe fails after one succeeded.
+- A failed DNS selector rebuild is retried the next time the same DNS result arrives, instead of staying stale.
+- IPv6 listener addresses are bracketed when binding, and request authorities with invalid ports are rejected.
+- The OTLP endpoint is no longer written to tracing startup and failure logs; only its source is logged.
+- Docker packaging: the development image no longer copies `certs/` and the smoke test generates its own temporary certificates, so both work from a clean checkout; the new `packaging/docker/scripts/generate-test-certs.sh` creates local test certificates. The image now has an `impulse` group with GID 10001 and Compose runs as that user instead of root, so certificate reload can read the files `fix-cert-perms.sh` installs. The smoke test checks the reload and its permission boundary.
+
+### Changed
+
+- Configuration validation is stricter. It rejects a non-zero `performance.inflight_acquire_wait_ms` (the value was accepted and ignored), several secret providers without a default provider (instead of falling back to an unrestricted filesystem provider), bracketed non-IPv6 hosts in authorities, and backend addresses that spell the same origin differently. Backend origins are canonicalized for comparison. CA directories are limited to 256 entries and 16 MiB of combined PEM.
+- `config/config.multi-upstream.yaml` uses 20 MiB and 10 MiB QUIC flow-control windows so the per-stream window matches the request body cap.
+- The `h3_client` benchmarking tool cancels streams it abandons on a timeout, enforces per-request deadlines and treats a full peer stream quota as backpressure.
+
+### Compatibility
+
+- Backend timeouts on HTTP/1.1 and HTTP/2 change from `502` to `503`, and upstream TLS failures on those protocols change from `502` to `500` (they now match HTTP/3). Update alerts or retry rules that matched the old status.
+- A client of an HTTP/2 backend that truncates responses now sees a stream reset or `502` where it used to see a normal short response.
+- HTTP/3 responses now include `Content-Length`, `204` responses no longer carry `Content-Length: 0`, and a `205` body that used to be forwarded is dropped.
+- Tokens that carry a `crit` header, previously accepted, are now rejected.
+- Configurations that set `performance.inflight_acquire_wait_ms` above 0, define several secret providers without a default, or list the same backend twice in different spellings now fail validation.
+- Docker: the Compose service runs as `impulse` (UID and GID 10001) instead of root with a privilege drop, and the image's `impulse` group changes from an automatically assigned ID to 10001. Re-run `fix-cert-perms.sh ./certs 10001` on existing certificates.
+
 ## [0.8.2] - 2026-12-19
 
 ### Fixed
