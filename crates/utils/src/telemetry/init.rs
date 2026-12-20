@@ -35,10 +35,10 @@ pub fn init_tracing(
         .build()
     {
         Ok(exporter) => exporter,
-        Err(err) => {
+        Err(_) => {
             warn!(
-                "OpenTelemetry tracing enabled but exporter initialization failed (endpoint={}): {}",
-                endpoint, err
+                "OpenTelemetry tracing enabled but exporter initialization failed (endpoint_source={:?})",
+                endpoint_source
             );
             return;
         }
@@ -72,8 +72,8 @@ pub fn init_tracing(
     }
 
     info!(
-        "OpenTelemetry tracing enabled (service_name={}, endpoint={}, endpoint_source={:?}, sample_ratio={})",
-        service_name, endpoint, endpoint_source, ratio
+        "OpenTelemetry tracing enabled (service_name={}, endpoint_source={:?}, sample_ratio={})",
+        service_name, endpoint_source, ratio
     );
 }
 
