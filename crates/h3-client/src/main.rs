@@ -18,6 +18,7 @@ const QUIC_INITIAL_STREAM_DATA: u64 = 1_000_000;
 const QUIC_INITIAL_MAX_STREAMS_BIDI: u64 = 100;
 const QUIC_INITIAL_MAX_STREAMS_UNI: u64 = 100;
 const IDLE_CONNECTIONS_PER_LOOPBACK_IP: usize = 10_000;
+const H3_REQUEST_CANCELLED: u64 = 0x10c;
 
 #[derive(Parser)]
 #[command(version, about = "Minimal HTTP/3 client using quiche")]
@@ -105,9 +106,13 @@ fn should_retry_request(attempts_started: usize, max_request_retries: usize) -> 
     attempts_started <= max_request_retries
 }
 
-fn effective_read_timeout(timeout: Option<Duration>) -> Duration {
+fn effective_read_timeout(
+    timeout: Option<Duration>,
+    request_timeout: Option<Duration>,
+) -> Duration {
     timeout
         .unwrap_or(Duration::from_millis(UDP_READ_TIMEOUT_MS))
+        .min(request_timeout.unwrap_or(Duration::MAX))
         .max(Duration::from_millis(1))
 }
 
@@ -348,6 +353,21 @@ fn retry_or_fail_request(
     emit_request_result(false, latency_ns, report_latency);
 }
 
+fn cancel_stream(conn: &mut quiche::Connection, stream_id: u64) -> Result<(), quiche::Error> {
+    let mut unexpected_error = None;
+    for direction in [quiche::Shutdown::Read, quiche::Shutdown::Write] {
+        let result = conn.stream_shutdown(stream_id, direction, H3_REQUEST_CANCELLED);
+        match result {
+            Ok(()) | Err(quiche::Error::Done | quiche::Error::InvalidStreamState(_)) => {}
+            Err(error) => {
+                unexpected_error.get_or_insert(error);
+            }
+        }
+    }
+
+    unexpected_error.map_or(Ok(()), Err)
+}
+
 fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let peer_addr: SocketAddr = cli.connect.parse()?;
     let bind_addr: SocketAddr = "0.0.0.0:0".parse()?;
@@ -441,7 +461,9 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
                             },
                         );
                     }
-                    Err(quiche::h3::Error::Done) | Err(quiche::h3::Error::StreamBlocked) => {
+                    Err(quiche::h3::Error::Done)
+                    | Err(quiche::h3::Error::StreamBlocked)
+                    | Err(quiche::h3::Error::TransportError(quiche::Error::StreamLimit)) => {
                         pending.push_front(request_id);
                         break;
                     }
@@ -470,7 +492,11 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             reconnect_requested = true;
         }
 
-        let timeout = effective_read_timeout(conn.timeout());
+        let request_timeout = inflight
+            .values()
+            .map(|state| per_request_timeout.saturating_sub(state.attempt_start.elapsed()))
+            .min();
+        let timeout = effective_read_timeout(conn.timeout(), request_timeout);
         socket.set_read_timeout(Some(timeout))?;
 
         match socket.recv_from(&mut buf) {
@@ -532,6 +558,17 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
                             Err(e) => {
                                 if let Some(state) = inflight.remove(&stream_id) {
                                     last_error = Some(format!("recv_body failed: {e:?}"));
+                                    if let Err(cancel_error) = cancel_stream(&mut conn, stream_id) {
+                                        last_error = Some(format!(
+                                            "recv_body failed: {e:?}; stream cancellation failed: {cancel_error:?}"
+                                        ));
+                                    }
+                                    if let Err(error) = flush_egress(&mut conn, &socket, &mut out) {
+                                        last_error = Some(format!(
+                                            "recv_body failed: {e:?}; stream cancellation send failed: {error:?}"
+                                        ));
+                                        reconnect_requested = true;
+                                    }
                                     retry_or_fail_request(
                                         state.request_id,
                                         &request_attempts,
@@ -598,6 +635,13 @@ fn run_client(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         for stream_id in timed_out {
             if let Some(state) = inflight.remove(&stream_id) {
+                if let Err(error) = cancel_stream(&mut conn, stream_id) {
+                    last_error = Some(format!("stream cancellation failed: {error:?}"));
+                }
+                if let Err(error) = flush_egress(&mut conn, &socket, &mut out) {
+                    last_error = Some(format!("stream cancellation send failed: {error:?}"));
+                    reconnect_requested = true;
+                }
                 retry_or_fail_request(
                     state.request_id,
                     &request_attempts,
@@ -712,7 +756,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        IDLE_CONNECTIONS_PER_LOOPBACK_IP, effective_read_timeout, idle_local_addr,
+        IDLE_CONNECTIONS_PER_LOOPBACK_IP, cancel_stream, effective_read_timeout, idle_local_addr,
         quic_timeout_due, should_retry_request,
     };
 
@@ -725,18 +769,46 @@ mod tests {
     }
 
     #[test]
+    fn cancel_stream_tolerates_a_stream_that_is_already_closed() {
+        let mut config = quiche::Config::new(quiche::PROTOCOL_VERSION).expect("QUIC config");
+        config
+            .set_application_protos(quiche::h3::APPLICATION_PROTOCOL)
+            .expect("HTTP/3 ALPN");
+        let scid = [0u8; quiche::MAX_CONN_ID_LEN];
+        let local = "127.0.0.1:10000".parse().expect("local address");
+        let peer = "127.0.0.1:10001".parse().expect("peer address");
+        let mut conn = quiche::connect(
+            Some("localhost"),
+            &quiche::ConnectionId::from_ref(&scid),
+            local,
+            peer,
+            &mut config,
+        )
+        .expect("create QUIC connection");
+
+        cancel_stream(&mut conn, 0).expect("closed streams are already cancelled");
+    }
+
+    #[test]
     fn socket_read_timeout_is_at_least_one_millisecond() {
         assert_eq!(
-            effective_read_timeout(Some(Duration::ZERO)),
+            effective_read_timeout(Some(Duration::ZERO), None),
             Duration::from_millis(1)
         );
         assert_eq!(
-            effective_read_timeout(Some(Duration::from_millis(2))),
+            effective_read_timeout(Some(Duration::from_millis(2)), None),
             Duration::from_millis(2)
         );
         assert_eq!(
-            effective_read_timeout(None),
+            effective_read_timeout(None, None),
             Duration::from_millis(super::UDP_READ_TIMEOUT_MS)
+        );
+        assert_eq!(
+            effective_read_timeout(
+                Some(Duration::from_secs(5)),
+                Some(Duration::from_millis(25))
+            ),
+            Duration::from_millis(25)
         );
     }
 

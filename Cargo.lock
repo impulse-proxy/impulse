@@ -1595,6 +1595,8 @@ dependencies = [
  "mio",
  "quiche",
  "rand",
+ "rcgen",
+ "tempfile",
 ]
 
 [[package]]
