@@ -435,6 +435,37 @@ fn quic_to_h1_success_path_normalizes_headers_and_keeps_get_bodyless() {
 
 #[test]
 #[serial]
+fn quic_to_h1_reset_content_drops_upstream_body() {
+    if !local_listener_bind_available() {
+        return;
+    }
+
+    let mut harness = QuicRequestPathHarness::new();
+    let backend_addr = harness.start_h1_backend(|_req: hyper::Request<Incoming>| async move {
+        let response = Response::builder()
+            .status(205)
+            .header("content-length", "12")
+            .body(Full::new(Bytes::from_static(b"discard body")))
+            .expect("205 response");
+        Ok::<_, Infallible>(response)
+    });
+    start_single_route_listener(
+        &mut harness,
+        "/reset-content",
+        "h1-reset-content",
+        format!("http://{backend_addr}"),
+        None,
+    );
+
+    let response = harness
+        .run_request(H3RequestSpec::get("localhost", "/reset-content"))
+        .expect("h3 request");
+    response.assert_status(205);
+    response.assert_body_bytes(b"");
+}
+
+#[test]
+#[serial]
 fn quic_to_h1_success_path_streams_response_body_to_completion() {
     if !local_listener_bind_available() {
         return;

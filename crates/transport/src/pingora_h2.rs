@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use hyper::http::{Method, StatusCode, Version};
+use impulse_contracts::response_status_forbids_body;
 use impulse_errors::{ProxyError, RequestFailure};
 use impulse_observability::Metrics;
 use pingora_core::{
@@ -477,11 +478,7 @@ fn response_body_length_matches(
     headers: &hyper::http::HeaderMap,
     bytes_received: usize,
 ) -> bool {
-    if request_method == Method::HEAD
-        || status.is_informational()
-        || status == StatusCode::NO_CONTENT
-        || status == StatusCode::NOT_MODIFIED
-    {
+    if request_method == Method::HEAD || response_status_forbids_body(status) {
         return true;
     }
 
@@ -577,6 +574,10 @@ mod tests {
             (
                 hyper::http::Method::GET,
                 hyper::http::StatusCode::NO_CONTENT,
+            ),
+            (
+                hyper::http::Method::GET,
+                hyper::http::StatusCode::RESET_CONTENT,
             ),
             (
                 hyper::http::Method::GET,

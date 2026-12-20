@@ -5,6 +5,7 @@
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 pub use impulse_contracts::IngressProtocol as ResponseNormalizationProtocol;
+use impulse_contracts::response_status_forbids_body;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResponseBodyMode {
@@ -54,12 +55,6 @@ pub struct ResponseEmissionPolicy {
 pub struct NormalizedResponse {
     pub headers: HeaderMap,
     pub emission: ResponseEmissionPolicy,
-}
-
-pub(crate) fn status_forbids_response_body(status: StatusCode) -> bool {
-    status.is_informational()
-        || status == StatusCode::NO_CONTENT
-        || status == StatusCode::NOT_MODIFIED
 }
 
 fn is_hop_by_hop_response_header(name: &HeaderName, preserve_upgrade: bool) -> bool {
@@ -127,6 +122,7 @@ pub fn normalize_response_trailers(
 pub fn normalize_upstream_response(input: ResponseNormalizationInput<'_>) -> NormalizedResponse {
     let constraints = input.constraints;
     let headers = input.upstream.headers;
+    let status = input.upstream.status;
     let mut normalized_headers = HeaderMap::with_capacity(headers.len());
     for (name, value) in headers {
         if should_strip_response_header(name, headers, constraints) {
@@ -134,12 +130,18 @@ pub fn normalize_upstream_response(input: ResponseNormalizationInput<'_>) -> Nor
         }
         normalized_headers.append(name.clone(), value.clone());
     }
+    if status == StatusCode::RESET_CONTENT
+        && !matches!(constraints.protocol, ResponseNormalizationProtocol::Http3)
+        && headers.contains_key(http::header::CONTENT_LENGTH)
+    {
+        normalized_headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    }
 
     let declared_content_length = headers
         .get(http::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<usize>().ok());
-    let body_forbidden = status_forbids_response_body(input.upstream.status);
+    let body_forbidden = response_status_forbids_body(status);
     let suppress_body = !matches!(input.body_mode, ResponseBodyMode::TunnelSuccess)
         && (matches!(input.body_mode, ResponseBodyMode::HeadRequest) || body_forbidden);
 
@@ -167,8 +169,8 @@ mod tests {
     use super::{
         NormalizedHeader, ResponseBodyMode, ResponseBodyPolicy, ResponseNormalizationInput,
         ResponseNormalizationProtocol, ResponseProtocolConstraints, UpstreamResponseView,
-        normalize_response_trailers, normalize_upstream_response, should_strip_response_header,
-        status_forbids_response_body,
+        normalize_response_trailers, normalize_upstream_response, response_status_forbids_body,
+        should_strip_response_header,
     };
 
     fn http3_constraints() -> ResponseProtocolConstraints {
@@ -199,10 +201,11 @@ mod tests {
 
     #[test]
     fn forbids_bodies_for_informational_and_empty_statuses() {
-        assert!(status_forbids_response_body(StatusCode::CONTINUE));
-        assert!(status_forbids_response_body(StatusCode::NO_CONTENT));
-        assert!(status_forbids_response_body(StatusCode::NOT_MODIFIED));
-        assert!(!status_forbids_response_body(StatusCode::OK));
+        assert!(response_status_forbids_body(StatusCode::CONTINUE));
+        assert!(response_status_forbids_body(StatusCode::NO_CONTENT));
+        assert!(response_status_forbids_body(StatusCode::RESET_CONTENT));
+        assert!(response_status_forbids_body(StatusCode::NOT_MODIFIED));
+        assert!(!response_status_forbids_body(StatusCode::OK));
     }
 
     #[test]
@@ -375,6 +378,55 @@ mod tests {
         assert_eq!(normalized.emission.body, ResponseBodyPolicy::Suppress);
         assert!(normalized.emission.emit_end_stream_on_headers);
         assert_eq!(header_value(&normalized.headers, "retry-after"), Some("3"));
+    }
+
+    #[test]
+    fn normalizes_reset_content_as_bodyless_for_every_protocol() {
+        let headers = HeaderMap::from_iter([
+            (http::header::CONTENT_LENGTH, HeaderValue::from_static("9")),
+            (
+                http::header::TRANSFER_ENCODING,
+                HeaderValue::from_static("chunked"),
+            ),
+            (http::header::ETAG, HeaderValue::from_static("\"reset\"")),
+        ]);
+
+        for protocol in [
+            ResponseNormalizationProtocol::Http1,
+            ResponseNormalizationProtocol::Http2,
+            ResponseNormalizationProtocol::Http3,
+        ] {
+            let normalized = normalize_upstream_response(ResponseNormalizationInput {
+                upstream: UpstreamResponseView {
+                    status: StatusCode::RESET_CONTENT,
+                    headers: &headers,
+                },
+                body_mode: ResponseBodyMode::Normal,
+                constraints: ResponseProtocolConstraints {
+                    protocol,
+                    preserve_upgrade: false,
+                },
+            });
+
+            assert_eq!(normalized.emission.body, ResponseBodyPolicy::Suppress);
+            assert!(normalized.emission.emit_end_stream_on_headers);
+            assert_eq!(header_value(&normalized.headers, "etag"), Some("\"reset\""));
+            assert!(
+                !normalized
+                    .headers
+                    .contains_key(http::header::TRANSFER_ENCODING)
+            );
+            assert_eq!(
+                header_value(&normalized.headers, "content-length"),
+                match protocol {
+                    ResponseNormalizationProtocol::Http1 | ResponseNormalizationProtocol::Http2 => {
+                        Some("0")
+                    }
+                    ResponseNormalizationProtocol::Http3 => None,
+                },
+                "content-length normalization for {protocol:?}",
+            );
+        }
     }
 
     #[test]
