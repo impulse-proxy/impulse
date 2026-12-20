@@ -257,14 +257,49 @@ fn cache_control_seconds(headers: &HeaderMap, expected: &str) -> Option<Option<u
             Ok(value) => value,
             Err(_) => return None,
         };
-        for directive in value.split(',').map(str::trim) {
-            let Some((name, value)) = directive.split_once('=') else {
+        let mut directive_start = 0;
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut found = None;
+        for (index, byte) in value.bytes().enumerate() {
+            if escaped {
+                escaped = false;
                 continue;
-            };
-            if name.trim().eq_ignore_ascii_case(expected) {
-                return value.trim().trim_matches('"').parse::<u64>().ok().map(Some);
+            }
+            match byte {
+                b'\\' if quoted => escaped = true,
+                b'"' => quoted = !quoted,
+                b',' if !quoted => {
+                    if found.is_none() {
+                        found = parse_cache_control_seconds(
+                            value[directive_start..index].trim(),
+                            expected,
+                        )?;
+                    }
+                    directive_start = index + 1;
+                }
+                _ => {}
             }
         }
+        if quoted || escaped {
+            return None;
+        }
+        if found.is_none() {
+            found = parse_cache_control_seconds(value[directive_start..].trim(), expected)?;
+        }
+        if let Some(seconds) = found {
+            return Some(Some(seconds));
+        }
+    }
+    Some(None)
+}
+
+fn parse_cache_control_seconds(directive: &str, expected: &str) -> Option<Option<u64>> {
+    let Some((name, value)) = directive.split_once('=') else {
+        return Some(None);
+    };
+    if name.trim().eq_ignore_ascii_case(expected) {
+        return value.trim().trim_matches('"').parse::<u64>().ok().map(Some);
     }
     Some(None)
 }
@@ -626,6 +661,26 @@ mod tests {
                 "date={date:?}, age={age:?}, cap={cap}"
             );
         }
+    }
+
+    #[test]
+    fn cache_freshness_ignores_directives_inside_quoted_extensions() {
+        let now = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").expect("fixed time");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_static("extension=\"note, max-age=60\""),
+        );
+        assert_eq!(response_cache_ttl(&headers, 120, now), None);
+
+        headers.insert(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_static("extension=\"note, max-age=60\", max-age=30"),
+        );
+        assert_eq!(
+            response_cache_ttl(&headers, 120, now),
+            Some(Duration::from_secs(30))
+        );
     }
 
     #[test]
