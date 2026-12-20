@@ -4,7 +4,6 @@ services:
       context: ../..
       dockerfile: packaging/docker/Dockerfile
     image: impulse:packaging
-    user: "0"
     container_name: impulse-packaging
     command: ["--config", "/etc/impulse/config.yaml"]
     volumes:

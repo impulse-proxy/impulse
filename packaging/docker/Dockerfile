@@ -24,7 +24,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-RUN useradd --system --uid 10001 --create-home --home-dir /var/lib/impulse impulse
+RUN groupadd --gid 10001 impulse \
+    && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /var/lib/impulse impulse
 
 WORKDIR /var/lib/impulse
 
