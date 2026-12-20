@@ -70,6 +70,13 @@ pub(super) fn validate_secret_source_exclusivity(
 }
 
 pub(super) fn validate_secrets_config(config: &Config) -> bool {
+    if config.secrets.default_provider.is_none() && config.secrets.providers.len() > 1 {
+        validation_error!(
+            "secrets.default_provider must be set when multiple secret providers are configured"
+        );
+        return false;
+    }
+
     if let Some(default_provider) = config.secrets.default_provider.as_deref() {
         if default_provider.trim().is_empty() {
             validation_error!("secrets.default_provider cannot be empty when provided");

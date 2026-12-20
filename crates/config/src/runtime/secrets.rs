@@ -423,16 +423,19 @@ impl RuntimeSecretResolver {
             filesystem_provider_from_config(secrets.providers.get(default_provider))
         } else if secrets.providers.len() == 1 {
             filesystem_provider_from_config(secrets.providers.values().next())
+        } else if secrets.providers.is_empty() {
+            Some(FilesystemSecretProvider::default())
         } else {
             None
         };
 
-        Self {
-            providers: vec![
-                Arc::new(LiteralSecretProvider),
-                Arc::new(file_provider.unwrap_or_default()),
-            ],
+        let mut providers: Vec<Arc<dyn RuntimeSecretProvider>> =
+            vec![Arc::new(LiteralSecretProvider)];
+        if let Some(file_provider) = file_provider {
+            providers.push(Arc::new(file_provider));
         }
+
+        Self { providers }
     }
 
     pub fn resolve(
@@ -798,6 +801,43 @@ mod tests {
             .expect("file secret");
 
         assert_eq!(secret.bytes(), b"base-dir-secret");
+    }
+
+    #[test]
+    fn ambiguous_file_providers_do_not_fall_back_to_unrestricted_filesystem() {
+        let resolver = RuntimeSecretResolver::from_secrets_config(&Secrets {
+            default_provider: None,
+            providers: [
+                (
+                    "first".to_string(),
+                    SecretProvider::File {
+                        base_dir: Some("/first".to_string()),
+                    },
+                ),
+                (
+                    "second".to_string(),
+                    SecretProvider::File {
+                        base_dir: Some("/second".to_string()),
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        });
+
+        let error = resolver
+            .resolve(
+                &SecretRef {
+                    reference: "file:///etc/hosts".to_string(),
+                },
+                "auth.jwt.secret_ref",
+            )
+            .expect_err("ambiguous providers must not resolve file references");
+
+        assert_eq!(
+            error.kind(),
+            RuntimeSecretResolutionErrorKind::UnsupportedScheme
+        );
     }
 
     #[test]
