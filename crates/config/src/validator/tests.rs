@@ -10,7 +10,7 @@ use crate::config::{
     ExternalAuthFailureMode, ExternalAuthRequestHeader, HealthCheck, JwtAlgorithm, JwtAuth,
     JwtVerificationKey, Listen, LoadBalancing, Log, LogFormat, MetricsEndpoint, Observability,
     Performance, Resilience, RouteAuth, RouteMatch, ScopedRateLimit, ScopedRateLimitScope,
-    SecretRef, Security, Tls, TlsCertificate, Tracing, Upstream, UpstreamTls,
+    SecretProvider, SecretRef, Security, Tls, TlsCertificate, Tracing, Upstream, UpstreamTls,
 };
 
 fn write_test_certs(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -1607,6 +1607,35 @@ fn validate_returns_actionable_error_message() {
 
     let err = validate(&cfg).expect_err("invalid config should return structured error");
     assert_eq!(err.message, "Invalid log level: debug-verbose");
+}
+
+#[test]
+fn rejects_multiple_secret_providers_without_default_provider() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+    let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+    cfg.secrets.providers = [
+        (
+            "first".to_string(),
+            SecretProvider::File {
+                base_dir: Some("/first".to_string()),
+            },
+        ),
+        (
+            "second".to_string(),
+            SecretProvider::File {
+                base_dir: Some("/second".to_string()),
+            },
+        ),
+    ]
+    .into_iter()
+    .collect();
+
+    let err = validate(&cfg).expect_err("ambiguous secret providers must fail validation");
+    assert_eq!(
+        err.message,
+        "secrets.default_provider must be set when multiple secret providers are configured"
+    );
 }
 
 #[test]
