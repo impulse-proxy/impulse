@@ -1097,6 +1097,38 @@ fn rejects_duplicate_backend_addresses_across_upstreams() {
 }
 
 #[test]
+fn rejects_equivalent_backend_addresses_with_different_textual_forms() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+
+    for (first_address, second_address) in [
+        ("http://EXAMPLE.com:8080", "http://example.com:8080"),
+        (
+            "https://[2001:db8::1]:443",
+            "https://[2001:0db8:0:0:0:0:0:1]:443",
+        ),
+    ] {
+        let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.upstream
+            .get_mut("test_upstream")
+            .expect("upstream")
+            .backends[0]
+            .address = first_address.to_string();
+        let mut duplicate = cfg.upstream.get("test_upstream").expect("upstream").clone();
+        duplicate.backends[0].id = "backend-2".to_string();
+        duplicate.backends[0].address = second_address.to_string();
+        duplicate.route.path_prefix = Some("/v2".to_string());
+        cfg.upstream
+            .insert("test_upstream_2".to_string(), duplicate);
+
+        assert!(
+            validate(&cfg).is_err(),
+            "accepted duplicate backend origins {first_address} and {second_address}"
+        );
+    }
+}
+
+#[test]
 fn rejects_non_loopback_control_api_without_auth_token() {
     let dir = tempdir().expect("tempdir");
     let (cert, key) = write_test_certs(dir.path());
