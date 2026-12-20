@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 COMPOSE_FILE="${ROOT_DIR}/packaging/docker/docker-compose.yml"
 CERT_GENERATOR="${ROOT_DIR}/packaging/docker/scripts/generate-test-certs.sh"
+CERT_PERMISSION_FIXER="${ROOT_DIR}/packaging/docker/scripts/fix-cert-perms.sh"
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "error: docker is required to run the packaging smoke test" >&2
@@ -31,7 +32,11 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Starting Impulse Docker packaging smoke test"
-"${CERT_GENERATOR}" "${IMPULSE_CERTS_DIR}" 10001
+"${CERT_GENERATOR}" "${IMPULSE_CERTS_DIR}" "$(id -g)"
+docker run --rm --user 0:0 \
+  --volume "${IMPULSE_CERTS_DIR}:/certs" \
+  --volume "${CERT_PERMISSION_FIXER}:/tmp/fix-cert-perms.sh:ro" \
+  --entrypoint /usr/bin/bash impulse:packaging /tmp/fix-cert-perms.sh /certs 10001
 docker compose -f "${COMPOSE_FILE}" up -d --build
 
 echo "Waiting for the container to remain running..."
