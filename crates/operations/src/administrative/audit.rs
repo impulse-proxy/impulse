@@ -139,9 +139,8 @@ impl ControlApiAdminAuditDelivery {
 }
 
 struct ControlApiBufferedAuditWriter {
-    sender: Option<SyncSender<String>>,
+    sender: SyncSender<String>,
     metrics: Arc<Metrics>,
-    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl ControlApiBufferedAuditWriter {
@@ -155,56 +154,49 @@ impl ControlApiBufferedAuditWriter {
         let thread_path = path.clone();
         let thread_metrics = Arc::clone(&metrics);
 
-        let thread = thread::Builder::new()
-            .name("control-api-audit-writer".to_string())
-            .spawn(move || {
-                let mut file = None;
-                while let Ok(serialized) = receiver.recv() {
-                    if file.is_none() {
-                        file = Self::open_sink(&thread_path, &thread_metrics);
+        // Detach the writer so a stuck filesystem write cannot hold up teardown.
+        drop(
+            thread::Builder::new()
+                .name("control-api-audit-writer".to_string())
+                .spawn(move || {
+                    let mut file = None;
+                    while let Ok(serialized) = receiver.recv() {
+                        if file.is_none() {
+                            file = Self::open_sink(&thread_path, &thread_metrics);
+                        }
+
+                        let Some(open_file) = file.as_mut() else {
+                            thread_metrics
+                                .ingress_observations()
+                                .inc_control_api_audit_event_drop();
+                            continue;
+                        };
+
+                        if let Err(err) =
+                            writeln!(open_file, "{}", serialized).and_then(|()| open_file.flush())
+                        {
+                            thread_metrics
+                                .ingress_observations()
+                                .inc_control_api_audit_write_failure();
+                            thread_metrics
+                                .ingress_observations()
+                                .inc_control_api_audit_event_drop();
+                            error!(
+                                "failed to write control API admin audit event to {}: {}",
+                                thread_path, err
+                            );
+                            file = None;
+                        }
                     }
+                })
+                .ok()?,
+        );
 
-                    let Some(open_file) = file.as_mut() else {
-                        thread_metrics
-                            .ingress_observations()
-                            .inc_control_api_audit_event_drop();
-                        continue;
-                    };
-
-                    if let Err(err) =
-                        writeln!(open_file, "{}", serialized).and_then(|()| open_file.flush())
-                    {
-                        thread_metrics
-                            .ingress_observations()
-                            .inc_control_api_audit_write_failure();
-                        thread_metrics
-                            .ingress_observations()
-                            .inc_control_api_audit_event_drop();
-                        error!(
-                            "failed to write control API admin audit event to {}: {}",
-                            thread_path, err
-                        );
-                        file = None;
-                    }
-                }
-            })
-            .ok()?;
-
-        Some(Self {
-            sender: Some(sender),
-            metrics,
-            thread: Some(thread),
-        })
+        Some(Self { sender, metrics })
     }
 
     fn emit(&self, serialized: String) {
-        let Some(sender) = self.sender.as_ref() else {
-            self.metrics
-                .ingress_observations()
-                .inc_control_api_audit_event_drop();
-            return;
-        };
-        match sender.try_send(serialized) {
+        match self.sender.try_send(serialized) {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(_)) => {
                 self.metrics
@@ -267,20 +259,6 @@ impl ControlApiBufferedAuditWriter {
                 );
                 None
             }
-        }
-    }
-}
-
-impl Drop for ControlApiBufferedAuditWriter {
-    fn drop(&mut self) {
-        // Closing the sender lets the writer drain every queued event before
-        // recv() returns Disconnected. Join the thread so process shutdown
-        // does not discard events that are still being written.
-        self.sender.take();
-        if let Some(thread) = self.thread.take()
-            && thread.thread().id() != thread::current().id()
-        {
-            let _ = thread.join();
         }
     }
 }
@@ -1014,6 +992,8 @@ mod tests {
 
     #[test]
     fn control_api_audit_buffered_writer_drains_queued_events_on_drop() {
+        use std::time::{Duration, Instant};
+
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("admin-audit.jsonl");
         let metrics = Arc::new(Metrics::default());
@@ -1026,8 +1006,55 @@ mod tests {
         writer.emit("{\"event\":\"queued\"}".to_string());
         drop(writer);
 
-        let contents = std::fs::read_to_string(&path).expect("read drained audit file");
-        assert_eq!(contents, "{\"event\":\"queued\"}\n");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if std::fs::read_to_string(&path)
+                .is_ok_and(|contents| contents == "{\"event\":\"queued\"}\n")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "writer did not drain its queue after drop"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn control_api_audit_buffered_writer_drop_does_not_wait_for_worker() {
+        use std::time::Duration;
+
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            receiver.recv().expect("receive audit event");
+            started_tx.send(()).expect("signal worker started");
+            let _ = release_rx.recv();
+        });
+
+        let writer = ControlApiBufferedAuditWriter {
+            sender,
+            metrics: Arc::new(Metrics::default()),
+        };
+        writer.emit("stalled write".to_string());
+        started_rx.recv().expect("worker started");
+
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        let dropper = thread::spawn(move || {
+            drop(writer);
+            dropped_tx.send(()).expect("signal writer owner dropped");
+        });
+        let returned_without_waiting = dropped_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+
+        release_tx.send(()).expect("release worker");
+        dropper.join().expect("dropper thread");
+        worker.join().expect("worker thread");
+        assert!(
+            returned_without_waiting,
+            "dropping the writer joined a stalled worker"
+        );
     }
 
     #[test]
@@ -1038,9 +1065,8 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(1);
         drop(receiver);
         let writer = ControlApiBufferedAuditWriter {
-            sender: Some(sender),
+            sender,
             metrics: Arc::clone(&metrics),
-            thread: None,
         };
 
         writer.emit("{\"event\":\"audit\"}".to_string());
@@ -1062,27 +1088,35 @@ mod tests {
 
     #[test]
     fn control_api_audit_buffered_writer_drops_event_when_queue_is_full() {
+        use std::time::Duration;
+
         let metrics = Arc::new(Metrics::default());
         let (sender, receiver) = mpsc::sync_channel(1);
         sender
             .send("already-buffered".to_string())
             .expect("fill buffer");
         let writer = ControlApiBufferedAuditWriter {
-            sender: Some(sender),
+            sender,
             metrics: Arc::clone(&metrics),
-            thread: None,
         };
 
-        writer.emit("{\"event\":\"audit\"}".to_string());
+        let (returned_tx, returned_rx) = mpsc::channel();
+        let emit_thread = thread::spawn(move || {
+            writer.emit("{\"event\":\"audit\"}".to_string());
+            returned_tx.send(()).expect("signal emit returned");
+        });
+        let returned_while_full = returned_rx.recv_timeout(Duration::from_millis(100)).is_ok();
 
         assert_eq!(
             receiver.recv().expect("receive buffered event"),
             "already-buffered"
         );
+        emit_thread.join().expect("emit thread");
         assert!(matches!(
             receiver.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
+            Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected)
         ));
+        assert!(returned_while_full, "full queue blocked the audit emitter");
         assert_eq!(
             metrics
                 .control_api_audit_event_drops
