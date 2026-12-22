@@ -1,4 +1,4 @@
-use std::{ffi::OsStr, fmt, fs, path::Path, time::Duration};
+use std::{fmt, path::Path, time::Duration};
 
 use rustls_pki_types::{CertificateDer, pem::PemObject};
 use sha2::{Digest, Sha256};
@@ -7,17 +7,20 @@ use x509_parser::parse_x509_certificate;
 use super::config_invalid;
 use crate::{
     backend_endpoint::BackendEndpoint,
-    bounded_file::{BoundedFileReadError, read_file_with_limit},
     config::{HealthCheck, Performance, UpstreamProtocol, UpstreamTls},
+    pem_directory::{
+        MAX_PEM_DIRECTORY_ENTRIES, MAX_PEM_DIRECTORY_FILE_BYTES, MAX_PEM_DIRECTORY_TOTAL_BYTES,
+        read_pem_directory_with_limits,
+    },
     runtime::{
         RuntimeConfigError, RuntimeResolvedSecretMetadata, RuntimeSecretResolver,
         resolve_file_secret_path,
     },
 };
 
-const MAX_CA_PEM_BYTES: u64 = 1024 * 1024;
-const MAX_CA_DIR_PEM_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_CA_DIR_ENTRIES: usize = 256;
+const MAX_CA_PEM_BYTES: u64 = MAX_PEM_DIRECTORY_FILE_BYTES;
+const MAX_CA_DIR_PEM_BYTES: u64 = MAX_PEM_DIRECTORY_TOTAL_BYTES;
+const MAX_CA_DIR_ENTRIES: usize = MAX_PEM_DIRECTORY_ENTRIES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeBackendAddressKind {
@@ -399,83 +402,39 @@ fn load_optional_ca_dir_with_limits(
     let Some(ca_dir) = ca_dir.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok((None, Vec::new()));
     };
-    let dir = Path::new(ca_dir);
-    let entries = fs::read_dir(dir).map_err(|err| {
-        RuntimeConfigError::TlsMaterialInvalid(format!(
-            "failed to read {field_name} '{ca_dir}': {err}"
-        ))
-    })?;
-
-    let mut pem_files = Vec::new();
-    let mut entry_count = 0usize;
-    for entry in entries {
-        let entry = entry.map_err(|err| {
-            RuntimeConfigError::TlsMaterialInvalid(format!(
-                "failed to read entry in {field_name} '{ca_dir}': {err}"
-            ))
-        })?;
-        entry_count = entry_count.saturating_add(1);
-        if entry_count > max_entries {
-            return Err(RuntimeConfigError::TlsMaterialInvalid(format!(
-                "{field_name} '{ca_dir}' exceeds the maximum supported entry count ({max_entries})"
-            )));
-        }
-        let path = entry.path();
-        if path.is_file() && is_pem_like_path(&path) {
-            pem_files.push(path);
-        }
-    }
-    pem_files.sort();
+    let pem_files = read_pem_directory_with_limits(
+        Path::new(ca_dir),
+        field_name,
+        max_entries,
+        max_total_pem_bytes,
+        MAX_CA_PEM_BYTES,
+    )
+    .map_err(RuntimeConfigError::TlsMaterialInvalid)?;
 
     let mut hasher = Sha256::new();
     let mut loaded = 0usize;
-    let mut loaded_bytes = 0u64;
     let mut pem_blobs = Vec::new();
-    for path in pem_files {
-        let remaining_bytes = max_total_pem_bytes.saturating_sub(loaded_bytes);
-        let file_limit = MAX_CA_PEM_BYTES.min(remaining_bytes);
-        let bytes = read_file_with_limit(&path, file_limit).map_err(|err| match err {
-            BoundedFileReadError::Io(io_err) => RuntimeConfigError::TlsMaterialInvalid(format!(
-                "failed to read {field_name} entry '{}': {io_err}",
-                path.display()
-            )),
-            BoundedFileReadError::NotAFile => RuntimeConfigError::TlsMaterialInvalid(format!(
-                "{field_name} entry '{}' must be a file",
-                path.display()
-            )),
-            BoundedFileReadError::TooLarge if remaining_bytes < MAX_CA_PEM_BYTES => {
-                RuntimeConfigError::TlsMaterialInvalid(format!(
-                    "{field_name} exceeds the maximum combined PEM size ({} bytes)",
-                    max_total_pem_bytes
-                ))
-            }
-            BoundedFileReadError::TooLarge => RuntimeConfigError::TlsMaterialInvalid(format!(
-                "{field_name} entry '{}' exceeds the maximum supported PEM size ({} bytes)",
-                path.display(),
-                MAX_CA_PEM_BYTES
-            )),
-        })?;
-        loaded_bytes = loaded_bytes.saturating_add(bytes.len() as u64);
-        let certs = CertificateDer::pem_slice_iter(&bytes)
+    for file in pem_files {
+        let certs = CertificateDer::pem_slice_iter(&file.bytes)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|err| {
                 RuntimeConfigError::TlsMaterialInvalid(format!(
                     "failed to parse PEM certificates from {field_name} entry '{}': {err}",
-                    path.display()
+                    file.path.display()
                 ))
             })?;
         if certs.is_empty() {
             return Err(RuntimeConfigError::TlsMaterialInvalid(format!(
                 "{field_name} entry '{}' does not contain any PEM certificates",
-                path.display()
+                file.path.display()
             )));
         }
         loaded = loaded.saturating_add(certs.len());
-        hasher.update(path.to_string_lossy().as_bytes());
+        hasher.update(file.path.to_string_lossy().as_bytes());
         hasher.update([0u8]);
-        hasher.update(&bytes);
+        hasher.update(&file.bytes);
         hasher.update([0u8]);
-        pem_blobs.push(bytes);
+        pem_blobs.push(file.bytes);
     }
 
     if loaded == 0 {
@@ -485,13 +444,6 @@ fn load_optional_ca_dir_with_limits(
     }
 
     Ok((Some(hex::encode(hasher.finalize())), pem_blobs))
-}
-
-fn is_pem_like_path(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(OsStr::to_str),
-        Some("pem" | "crt" | "cer" | "PEM" | "CRT" | "CER")
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
