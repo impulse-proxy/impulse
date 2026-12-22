@@ -572,6 +572,7 @@ impl DistributedQuotaSelectorSource {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct DistributedQuotaWindow {
+    /// Requests allowed per window; Redis quotas cap this at `MAX_REDIS_QUOTA_INTEGER`.
     pub requests: u64,
     pub window_secs: u64,
 }
