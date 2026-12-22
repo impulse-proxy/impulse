@@ -13,5 +13,6 @@ pub(crate) mod policy_helpers;
 pub mod backend_endpoint;
 pub mod config;
 pub mod loader;
+pub mod pem_directory;
 pub mod runtime;
 pub mod validator;
