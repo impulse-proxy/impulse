@@ -375,7 +375,7 @@ fn validate_registered_claims(
         .get("exp")
         .and_then(Value::as_u64)
         .ok_or_else(|| JwtValidationFailure::new(JwtValidationFailureReason::MissingExpiration))?;
-    if now_secs > exp.saturating_add(policy.clock_skew_seconds) {
+    if now_secs >= exp.saturating_add(policy.clock_skew_seconds) {
         return Err(JwtValidationFailure::new(
             JwtValidationFailureReason::TokenExpired,
         ));
