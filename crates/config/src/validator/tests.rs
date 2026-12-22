@@ -2078,6 +2078,7 @@ fn rejects_upstream_asymmetric_jwt_auth_with_jwks_url_user_info() {
 
     let error = validate(&cfg).expect_err("userinfo in JWKS URL must fail validation");
     assert!(error.to_string().contains("auth.jwt.jwks_url"));
+    assert!(error.to_string().contains("without credentials"));
 }
 
 #[test]

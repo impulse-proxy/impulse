@@ -456,13 +456,15 @@ fn secret_reference_debug_redacts_literal_values() {
 #[test]
 fn jwt_auth_debug_does_not_expose_jwks_url_credentials_or_query() {
     let jwt = JwtAuth {
-        jwks_url: Some("https://user:secret@issuer.example/keys?token=value".to_string()),
+        jwks_url: Some(
+            "https://user:jwks-url-password-sentinel@issuer.example/keys?token=value".to_string(),
+        ),
         ..JwtAuth::default()
     };
 
     let debug = format!("{jwt:?}");
 
-    assert!(!debug.contains("secret"));
+    assert!(!debug.contains("jwks-url-password-sentinel"));
     assert!(!debug.contains("token=value"));
 }
 

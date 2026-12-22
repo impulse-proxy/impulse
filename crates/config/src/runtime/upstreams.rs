@@ -594,7 +594,7 @@ fn validate_upstream_policy(
             let valid_jwks_url = crate::validator::is_valid_https_url(jwks_url);
             if !jwks_url.trim().is_empty() && !valid_jwks_url {
                 return Err(RuntimeConfigError::ConfigInvalid(format!(
-                    "upstream '{upstream_name}' auth.jwt.jwks_url must be an absolute https URL"
+                    "upstream '{upstream_name}' auth.jwt.jwks_url must be an absolute https URL without credentials"
                 )));
             }
         }
@@ -1017,7 +1017,8 @@ mod tests {
         assert_eq!(
             err,
             RuntimeConfigError::ConfigInvalid(
-                "upstream 'api' auth.jwt.jwks_url must be an absolute https URL".to_string()
+                "upstream 'api' auth.jwt.jwks_url must be an absolute https URL without credentials"
+                    .to_string()
             )
         );
     }

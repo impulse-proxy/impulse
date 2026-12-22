@@ -416,7 +416,7 @@ pub(super) fn validate_upstream_auth(
             && !is_valid_https_url(jwks_url)
         {
             validation_error!(
-                "upstream '{}' auth.jwt.jwks_url must be an absolute https URL",
+                "upstream '{}' auth.jwt.jwks_url must be an absolute https URL without credentials",
                 upstream_name
             );
             return false;
