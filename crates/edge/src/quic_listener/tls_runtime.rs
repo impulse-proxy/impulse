@@ -1418,6 +1418,75 @@ mod tests {
     }
 
     #[test]
+    fn control_api_client_auth_ca_dir_rejects_too_many_entries() {
+        let dir = tempdir().expect("tempdir");
+        let ca_dir = dir.path().join("ca.d");
+        std::fs::create_dir_all(&ca_dir).expect("create ca dir");
+        for index in 0..257 {
+            std::fs::write(ca_dir.join(format!("root-{index:03}.pem")), b"pem")
+                .expect("write ca entry");
+        }
+
+        let err = Http3Service::load_control_api_client_auth_roots(
+            &control_api_client_auth_policy(None, Some(ca_dir.to_string_lossy().to_string())),
+        )
+        .expect_err("too many control API CA entries must fail");
+
+        assert!(
+            err.to_string()
+                .contains("exceeds the maximum supported entry count (256)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn control_api_client_auth_ca_dir_rejects_aggregate_pem_byte_limit() {
+        let dir = tempdir().expect("tempdir");
+        let ca_dir = dir.path().join("ca.d");
+        std::fs::create_dir_all(&ca_dir).expect("create ca dir");
+        for index in 0..17 {
+            std::fs::write(
+                ca_dir.join(format!("root-{index:02}.pem")),
+                vec![b'A'; MAX_TLS_PEM_BYTES as usize],
+            )
+            .expect("write ca entry");
+        }
+
+        let err = Http3Service::load_control_api_client_auth_roots(
+            &control_api_client_auth_policy(None, Some(ca_dir.to_string_lossy().to_string())),
+        )
+        .expect_err("aggregate control API CA PEM bytes must be limited");
+
+        assert!(
+            err.to_string()
+                .contains("exceeds the maximum combined PEM size (16777216 bytes)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn control_api_client_auth_ca_dir_counts_non_pem_entries_toward_limit() {
+        let dir = tempdir().expect("tempdir");
+        let ca_dir = dir.path().join("ca.d");
+        std::fs::create_dir_all(&ca_dir).expect("create ca dir");
+        for index in 0..257 {
+            std::fs::write(ca_dir.join(format!("note-{index:03}.txt")), b"note")
+                .expect("write non-pem entry");
+        }
+
+        let err = Http3Service::load_control_api_client_auth_roots(
+            &control_api_client_auth_policy(None, Some(ca_dir.to_string_lossy().to_string())),
+        )
+        .expect_err("non-PEM entries must still be bounded");
+
+        assert!(
+            err.to_string()
+                .contains("exceeds the maximum supported entry count (256)"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn control_api_client_auth_ca_dir_ignores_non_pem_entries() {
         let dir = tempdir().expect("tempdir");
         let ca_dir = dir.path().join("ca.d");

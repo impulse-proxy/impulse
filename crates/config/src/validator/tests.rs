@@ -1407,6 +1407,59 @@ fn rejects_control_api_client_auth_oversized_ca_dir_entry() {
 }
 
 #[test]
+fn rejects_control_api_client_auth_ca_dir_with_too_many_entries() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+    let ca_dir = dir.path().join("ca.d");
+    std::fs::create_dir_all(&ca_dir).expect("create ca dir");
+    for index in 0..257 {
+        std::fs::write(ca_dir.join(format!("root-{index:03}.pem")), b"pem")
+            .expect("write ca entry");
+    }
+
+    let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+    cfg.observability.control_api.enabled = true;
+    cfg.observability.control_api.tls.client_auth.mode = ControlApiClientAuthMode::Required;
+    cfg.observability.control_api.tls.client_auth.ca_dir =
+        Some(ca_dir.to_string_lossy().to_string());
+
+    let err = validate(&cfg).expect_err("too many control API CA entries must fail");
+    assert!(
+        err.to_string()
+            .contains("exceeds the maximum supported entry count (256)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn rejects_control_api_client_auth_ca_dir_over_aggregate_pem_byte_limit() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+    let ca_dir = dir.path().join("ca.d");
+    std::fs::create_dir_all(&ca_dir).expect("create ca dir");
+    for index in 0..17 {
+        std::fs::write(
+            ca_dir.join(format!("root-{index:02}.pem")),
+            vec![b'A'; 1024 * 1024],
+        )
+        .expect("write ca entry");
+    }
+
+    let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+    cfg.observability.control_api.enabled = true;
+    cfg.observability.control_api.tls.client_auth.mode = ControlApiClientAuthMode::Required;
+    cfg.observability.control_api.tls.client_auth.ca_dir =
+        Some(ca_dir.to_string_lossy().to_string());
+
+    let err = validate(&cfg).expect_err("aggregate control API CA PEM bytes must be limited");
+    assert!(
+        err.to_string()
+            .contains("exceeds the maximum combined PEM size (16777216 bytes)"),
+        "{err}"
+    );
+}
+
+#[test]
 fn rejects_control_api_invalid_role_ordering() {
     let dir = tempdir().expect("tempdir");
     let (cert, key) = write_test_certs(dir.path());
