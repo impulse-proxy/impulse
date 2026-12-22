@@ -3,6 +3,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use impulse_config::config::MAX_REDIS_QUOTA_INTEGER;
 use redis::{ErrorKind as RedisErrorKind, RedisError, aio::MultiplexedConnection};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -39,6 +40,9 @@ local window_argv_width = 6
 local decision = "allow"
 local deny_reason = ""
 local windows = {}
+local function integer_string(value)
+    return string.format("%.0f", value)
+end
 
 for index = 1, window_count do
     local arg_index = first_window_offset + ((index - 1) * window_argv_width)
@@ -50,6 +54,9 @@ for index = 1, window_count do
     local ttl_ms = tonumber(ARGV[arg_index + 5])
     local key = KEYS[index]
     local current = tonumber(redis.call("GET", key) or "0")
+    if current > 9007199254740991 then
+        return redis.error_reply("quota counter exceeds exact integer range")
+    end
     local projected = current + cost
     local remaining = limit - current
 
@@ -90,12 +97,12 @@ if decision == "allow" then
         local ttl_ms = tonumber(window[11])
 
         if current == 0 then
-            redis.call("PSETEX", key, ttl_ms, projected)
+            redis.call("PSETEX", key, integer_string(ttl_ms), integer_string(projected))
         else
-            redis.call("INCRBY", key, cost)
+            redis.call("INCRBY", key, integer_string(cost))
             local existing_ttl_ms = redis.call("PTTL", key)
             if existing_ttl_ms < ttl_ms then
-                redis.call("PEXPIRE", key, ttl_ms)
+                redis.call("PEXPIRE", key, integer_string(ttl_ms))
             end
         end
 
@@ -108,14 +115,18 @@ local response = {
     expected_protocol,
     decision,
     deny_reason,
-    tostring(now_ms),
-    tostring(window_count),
+    integer_string(now_ms),
+    integer_string(window_count),
 }
 
 for index = 1, window_count do
     local window = windows[index]
     for field = 1, 9 do
-        table.insert(response, tostring(window[field]))
+        local value = window[field]
+        if type(value) == "number" then
+            value = integer_string(value)
+        end
+        table.insert(response, value)
     end
 end
 
@@ -183,6 +194,20 @@ impl RedisDistributedQuotaCounterStore {
         let _permit = self
             .acquire_inflight_permit(&policy_name, &composite_key)
             .await?;
+        let cost = checked_redis_integer(request.cost, "cost", &policy_name, &composite_key)?;
+        for (window_kind, window) in [
+            (REDIS_WINDOW_KIND_BURST, request.burst.as_ref()),
+            (REDIS_WINDOW_KIND_SUSTAINED, request.sustained.as_ref()),
+        ] {
+            if let Some(window) = window {
+                checked_redis_integer(
+                    window.requests,
+                    &format!("{window_kind} requests"),
+                    &policy_name,
+                    &composite_key,
+                )?;
+            }
+        }
         let now_ms = unix_now_ms();
         let windows = build_window_specs(&self.key_prefix, &request, now_ms).ok_or_else(|| {
             QuotaCounterBackendError {
@@ -217,17 +242,54 @@ impl RedisDistributedQuotaCounterStore {
         }
 
         command.arg(REDIS_QUOTA_PROTOCOL_VERSION);
-        command.arg(now_ms as i64);
-        command.arg(request.cost as i64);
-        command.arg(windows.len() as i64);
+        command.arg(checked_redis_integer(
+            now_ms,
+            "now_ms",
+            &policy_name,
+            &composite_key,
+        )?);
+        command.arg(cost);
+        command.arg(
+            i64::try_from(windows.len()).map_err(|_| QuotaCounterBackendError {
+                policy_name: Some(policy_name.clone()),
+                composite_key: Some(composite_key.clone()),
+                kind: QuotaCounterBackendErrorKind::Error,
+                detail: Some("redis quota window count does not fit signed integer".to_string()),
+            })?,
+        );
 
         for window in &windows {
             command.arg(window.kind);
-            command.arg(window.limit as i64);
-            command.arg(window.window_ms as i64);
-            command.arg(window.bucket_started_at_unix_ms as i64);
-            command.arg(window.reset_at_unix_ms as i64);
-            command.arg(window.ttl_ms as i64);
+            command.arg(checked_redis_integer(
+                window.limit,
+                "limit",
+                &policy_name,
+                &composite_key,
+            )?);
+            command.arg(checked_redis_integer(
+                window.window_ms,
+                "window_ms",
+                &policy_name,
+                &composite_key,
+            )?);
+            command.arg(checked_redis_integer(
+                window.bucket_started_at_unix_ms,
+                "bucket_started_at_unix_ms",
+                &policy_name,
+                &composite_key,
+            )?);
+            command.arg(checked_redis_integer(
+                window.reset_at_unix_ms,
+                "reset_at_unix_ms",
+                &policy_name,
+                &composite_key,
+            )?);
+            command.arg(checked_redis_integer(
+                window.ttl_ms,
+                "ttl_ms",
+                &policy_name,
+                &composite_key,
+            )?);
         }
 
         let response: Vec<String> =
@@ -314,6 +376,25 @@ impl DistributedQuotaCounterBackend for RedisDistributedQuotaCounterStore {
     }
 }
 
+fn checked_redis_integer(
+    value: u64,
+    field: &str,
+    policy_name: &str,
+    composite_key: &str,
+) -> Result<i64, QuotaCounterBackendError> {
+    i64::try_from(value)
+        .ok()
+        .filter(|_| value <= MAX_REDIS_QUOTA_INTEGER)
+        .ok_or_else(|| QuotaCounterBackendError {
+            policy_name: Some(policy_name.to_string()),
+            composite_key: Some(composite_key.to_string()),
+            kind: QuotaCounterBackendErrorKind::Error,
+            detail: Some(format!(
+                "redis quota {field} must be at most {MAX_REDIS_QUOTA_INTEGER}"
+            )),
+        })
+}
+
 fn build_window_specs(
     key_prefix: &str,
     request: &QuotaCounterEvaluationRequest,
@@ -350,14 +431,24 @@ fn build_window_spec(
     window: &QuotaWindowPolicy,
     now_ms: u64,
 ) -> Option<RedisQuotaWindowSpec> {
+    if window.requests > MAX_REDIS_QUOTA_INTEGER {
+        return None;
+    }
+
     let window_ms = u64::try_from(window.window.as_millis()).ok()?.max(1);
-    if window_ms > i64::MAX as u64 {
+    if window_ms > MAX_REDIS_QUOTA_INTEGER {
         return None;
     }
     let bucket_started_at_unix_ms = now_ms - (now_ms % window_ms);
     let reset_at_unix_ms = bucket_started_at_unix_ms.saturating_add(window_ms);
     let reset_after_ms = reset_at_unix_ms.saturating_sub(now_ms);
     let ttl_ms = reset_after_ms.max(1).saturating_add(REDIS_KEY_TTL_GRACE_MS);
+    if bucket_started_at_unix_ms > MAX_REDIS_QUOTA_INTEGER
+        || reset_at_unix_ms > MAX_REDIS_QUOTA_INTEGER
+        || ttl_ms > MAX_REDIS_QUOTA_INTEGER
+    {
+        return None;
+    }
     let digest = composite_key_digest(&request.composite_key.key);
     let storage_key = format!(
         "{}:{}:{}:{}:{}:{}:{}",
@@ -717,6 +808,33 @@ mod tests {
     }
 
     #[test]
+    fn redis_backend_rejects_quota_limits_outside_lua_exact_integer_range() {
+        let mut request = sample_request();
+        request.burst.as_mut().expect("burst window").requests = MAX_REDIS_QUOTA_INTEGER + 1;
+
+        assert!(build_window_specs("impulse:quota", &request, 1_700_000_000_125).is_none());
+    }
+
+    #[test]
+    fn checked_redis_integer_rejects_values_that_could_wrap_or_lose_precision() {
+        assert_eq!(
+            checked_redis_integer(MAX_REDIS_QUOTA_INTEGER, "limit", "policy", "key"),
+            Ok(MAX_REDIS_QUOTA_INTEGER as i64)
+        );
+        for value in [i64::MAX as u64 + 1, u64::MAX] {
+            let error = checked_redis_integer(value, "cost", "policy", "key")
+                .expect_err("out-of-range values must be rejected before Redis");
+            assert_eq!(error.kind, QuotaCounterBackendErrorKind::Error);
+            assert!(
+                error
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| { detail.contains("must be at most 9007199254740991") })
+            );
+        }
+    }
+
+    #[test]
     fn redis_eval_response_parses_operator_metadata() {
         let request = sample_request();
         let response = vec![
@@ -823,6 +941,43 @@ mod tests {
                 .map(|window| window.consumed),
             Some(129)
         );
+    }
+
+    #[test]
+    fn redis_eval_response_parses_large_exact_integer_strings() {
+        for limit in [100_000_000_000_000, MAX_REDIS_QUOTA_INTEGER] {
+            let response = vec![
+                REDIS_QUOTA_PROTOCOL_VERSION.to_string(),
+                "allow".to_string(),
+                String::new(),
+                "1700000000125".to_string(),
+                "1".to_string(),
+                "burst".to_string(),
+                limit.to_string(),
+                "1".to_string(),
+                (limit - 1).to_string(),
+                "1000".to_string(),
+                "875".to_string(),
+                "1700000000000".to_string(),
+                "1700000001000".to_string(),
+                "impulse:quota:qv1:12:tenant-quota:burst:1000:1700000000000:abc".to_string(),
+            ];
+
+            let outcome = parse_eval_response(sample_request(), &response)
+                .expect("exact integer strings should parse without loss");
+            assert_eq!(
+                outcome.counter.burst.as_ref().map(|window| window.limit),
+                Some(limit)
+            );
+            assert_eq!(
+                outcome
+                    .counter
+                    .burst
+                    .as_ref()
+                    .map(|window| window.remaining),
+                Some(limit - 1)
+            );
+        }
     }
 
     #[test]
