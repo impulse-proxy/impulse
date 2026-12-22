@@ -744,6 +744,19 @@ pub fn jwt_jwks_public_endpoint(jwks_url: &str) -> String {
         .to_string()
 }
 
+#[cfg(test)]
+mod endpoint_tests {
+    use super::jwt_jwks_public_endpoint;
+
+    #[test]
+    fn public_endpoint_removes_user_info_query_and_fragment() {
+        assert_eq!(
+            jwt_jwks_public_endpoint("https://user:secret@issuer.example/keys?token=value#frag"),
+            "https://issuer.example/keys"
+        );
+    }
+}
+
 pub(super) fn merge_jwks_source_config(
     existing: &mut JwtJwksSourceConfig,
     incoming: &JwtJwksSourceConfig,

@@ -575,6 +575,7 @@ mod tests {
     use std::{
         convert::Infallible,
         pin::Pin,
+        sync::Mutex,
         task::{Context, Poll},
         time::Duration,
     };
@@ -582,7 +583,58 @@ mod tests {
     use bytes::Bytes;
     use hyper::body::{Body, Frame};
 
-    use super::{JwtJwksFetchFailureReason, collect_jwks_body_bounded, with_jwks_request_timeout};
+    use super::{
+        JwtJwksFetchFailureReason, collect_jwks_body_bounded, normalize_jwks_document,
+        with_jwks_request_timeout,
+    };
+
+    static CAPTURED_LOGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static TEST_LOGGER: TestLogger = TestLogger;
+
+    struct TestLogger;
+
+    impl log::Log for TestLogger {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() <= log::Level::Debug
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata()) {
+                CAPTURED_LOGS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(format!("{}", record.args()));
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn jwks_refresh_log_does_not_include_url_credentials_or_query() {
+        log::set_logger(&TEST_LOGGER).expect("install capture logger");
+        log::set_max_level(log::LevelFilter::Debug);
+        CAPTURED_LOGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+
+        let url = "https://user:secret@issuer.example/keys?token=value#frag";
+        normalize_jwks_document(
+            &crate::jwks::jwt_jwks_public_endpoint(url),
+            &serde_json::json!({"keys": []}),
+            &[],
+        )
+        .expect("empty key set is valid for normalization");
+
+        let logs = CAPTURED_LOGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .join("\n");
+        assert!(logs.contains("https://issuer.example/keys"));
+        assert!(!logs.contains("secret"));
+        assert!(!logs.contains("token=value"));
+    }
 
     struct PendingBody;
 

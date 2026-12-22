@@ -2060,6 +2060,27 @@ fn rejects_upstream_asymmetric_jwt_auth_with_non_https_jwks_url() {
 }
 
 #[test]
+fn rejects_upstream_asymmetric_jwt_auth_with_jwks_url_user_info() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+
+    let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+    cfg.upstream
+        .get_mut("test_upstream")
+        .expect("upstream")
+        .auth
+        .jwt = Some(JwtAuth {
+        secret: String::new(),
+        allowed_algorithms: vec![JwtAlgorithm::Rs256],
+        jwks_url: Some("https://user:secret@issuer.example/keys".to_string()),
+        ..JwtAuth::default()
+    });
+
+    let error = validate(&cfg).expect_err("userinfo in JWKS URL must fail validation");
+    assert!(error.to_string().contains("auth.jwt.jwks_url"));
+}
+
+#[test]
 fn rejects_upstream_jwt_auth_with_secret_and_no_hs256_algorithm() {
     let dir = tempdir().expect("tempdir");
     let (cert, key) = write_test_certs(dir.path());

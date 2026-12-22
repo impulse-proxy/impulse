@@ -454,6 +454,19 @@ fn secret_reference_debug_redacts_literal_values() {
 }
 
 #[test]
+fn jwt_auth_debug_does_not_expose_jwks_url_credentials_or_query() {
+    let jwt = JwtAuth {
+        jwks_url: Some("https://user:secret@issuer.example/keys?token=value".to_string()),
+        ..JwtAuth::default()
+    };
+
+    let debug = format!("{jwt:?}");
+
+    assert!(!debug.contains("secret"));
+    assert!(!debug.contains("token=value"));
+}
+
+#[test]
 fn partial_secret_reference_inputs_parse_into_compatibility_fields() {
     let jwt: JwtAuth = serde_yaml::from_str(
         r#"

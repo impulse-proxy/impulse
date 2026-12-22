@@ -859,6 +859,7 @@ mod tests {
         };
         let jwt = RuntimeJwtAuth {
             secret: secret.to_string(),
+            jwks_url: Some("https://user:secret@issuer.example/keys?token=value".to_string()),
             static_keys: vec![RuntimeJwtVerificationKey::Jwk {
                 kid: Some("test-key".to_string()),
                 alg: Some(crate::config::JwtAlgorithm::Rs256),
@@ -890,6 +891,9 @@ mod tests {
             assert!(debug.contains("<redacted>"));
             assert!(!debug.contains(secret));
         }
+        let jwt_debug = format!("{jwt:?}");
+        assert!(!jwt_debug.contains("issuer.example"));
+        assert!(!jwt_debug.contains("token=value"));
     }
 
     #[test]
