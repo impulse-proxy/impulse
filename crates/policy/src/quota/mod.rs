@@ -954,6 +954,56 @@ mod tests {
         assert_eq!(denial.policy_name, "narrow");
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn redis_permit_wait_timeout_obeys_fail_open_and_fail_closed_policy() {
+        let context = identity_context_with_headers(
+            Some("api"),
+            "GET",
+            "/v1/items",
+            Some("api.example.com"),
+            None,
+            Some("203.0.113.10:443".parse().expect("client addr")),
+            HashMap::new(),
+        );
+
+        for (failure_policy, expected_open) in [
+            (QuotaBackendFailurePolicy::FailOpen, true),
+            (QuotaBackendFailurePolicy::FailClosed, false),
+        ] {
+            let mut runtime = runtime_policy_set_with(
+                RuntimeQuotaEnforcementMode::Enforce,
+                vec![route_only_policy("tenant-quota", 10)],
+            );
+            runtime.backend_failure_policy = failure_policy;
+            let backend = UnavailableDistributedQuotaCounterStore::new(QuotaCounterBackendError {
+                policy_name: None,
+                composite_key: None,
+                kind: QuotaCounterBackendErrorKind::Timeout,
+                detail: Some("redis quota permit wait timed out".to_string()),
+            });
+
+            let decision =
+                evaluate_admission_quota(&runtime, &backend, RouteId::new(0), &context).await;
+            if expected_open {
+                assert!(matches!(
+                    decision,
+                    QuotaDecision::FailedOpen(QuotaBackendFailure {
+                        reason: QuotaDenyReason::BackendTimeout,
+                        ..
+                    })
+                ));
+            } else {
+                assert!(matches!(
+                    decision,
+                    QuotaDecision::FailedClosed(QuotaBackendFailure {
+                        reason: QuotaDenyReason::BackendTimeout,
+                        ..
+                    })
+                ));
+            }
+        }
+    }
+
     #[test]
     fn quota_decision_reports_terminal_denials() {
         let denied = QuotaDecision::Denied(QuotaDenial {
