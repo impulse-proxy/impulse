@@ -413,8 +413,10 @@ pub enum QuotaCounterBackend {
         key_prefix: String,
         #[serde(default = "QuotaPolicyConfig::default_connect_timeout_ms")]
         connect_timeout_ms: u64,
+        /// Bounds each Redis quota permit wait and command; permit waits that expire follow `backend_failure_policy`.
         #[serde(default = "QuotaPolicyConfig::default_command_timeout_ms")]
         command_timeout_ms: u64,
+        /// Maximum concurrent Redis quota evaluations; additional evaluations wait up to `command_timeout_ms`.
         #[serde(default = "QuotaPolicyConfig::default_max_inflight")]
         max_inflight: usize,
     },
