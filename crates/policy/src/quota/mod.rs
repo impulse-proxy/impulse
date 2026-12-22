@@ -412,6 +412,7 @@ pub struct QuotaCounterEvaluationOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuotaCounterBackendErrorKind {
     Timeout,
+    PermitWaitTimeout,
     Unavailable,
     Error,
 }
@@ -727,8 +728,8 @@ mod tests {
             QuotaCounterBackendError {
                 policy_name: None,
                 composite_key: None,
-                kind: QuotaCounterBackendErrorKind::Timeout,
-                detail: Some("redis timed out".to_string()),
+                kind: QuotaCounterBackendErrorKind::PermitWaitTimeout,
+                detail: Some("redis quota permit wait timed out".to_string()),
             },
         )) as SharedDistributedQuotaCounterBackend;
         let fallback = Arc::new(InMemoryDistributedQuotaCounterStore::bounded(
@@ -978,7 +979,7 @@ mod tests {
             let backend = UnavailableDistributedQuotaCounterStore::new(QuotaCounterBackendError {
                 policy_name: None,
                 composite_key: None,
-                kind: QuotaCounterBackendErrorKind::Timeout,
+                kind: QuotaCounterBackendErrorKind::PermitWaitTimeout,
                 detail: Some("redis quota permit wait timed out".to_string()),
             });
 

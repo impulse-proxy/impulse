@@ -42,7 +42,8 @@ pub(super) fn local_fallback_backend_mode(
 impl QuotaCounterBackendError {
     pub fn deny_reason(&self) -> QuotaDenyReason {
         match self.kind {
-            QuotaCounterBackendErrorKind::Timeout => QuotaDenyReason::BackendTimeout,
+            QuotaCounterBackendErrorKind::Timeout
+            | QuotaCounterBackendErrorKind::PermitWaitTimeout => QuotaDenyReason::BackendTimeout,
             QuotaCounterBackendErrorKind::Unavailable => QuotaDenyReason::BackendUnavailable,
             QuotaCounterBackendErrorKind::Error => QuotaDenyReason::BackendError,
         }
@@ -52,7 +53,9 @@ impl QuotaCounterBackendError {
 pub(super) fn should_attempt_local_fallback(error: &QuotaCounterBackendError) -> bool {
     matches!(
         error.kind,
-        QuotaCounterBackendErrorKind::Timeout | QuotaCounterBackendErrorKind::Unavailable
+        QuotaCounterBackendErrorKind::Timeout
+            | QuotaCounterBackendErrorKind::PermitWaitTimeout
+            | QuotaCounterBackendErrorKind::Unavailable
     )
 }
 

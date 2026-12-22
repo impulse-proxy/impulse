@@ -254,16 +254,23 @@ impl RedisDistributedQuotaCounterStore {
         policy_name: &str,
         composite_key: &str,
     ) -> Result<OwnedSemaphorePermit, QuotaCounterBackendError> {
-        self.max_inflight
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| QuotaCounterBackendError {
-                policy_name: Some(policy_name.to_string()),
-                composite_key: Some(composite_key.to_string()),
-                kind: QuotaCounterBackendErrorKind::Unavailable,
-                detail: Some("redis quota inflight limiter is closed".to_string()),
-            })
+        timeout(
+            self.command_timeout,
+            self.max_inflight.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| QuotaCounterBackendError {
+            policy_name: Some(policy_name.to_string()),
+            composite_key: Some(composite_key.to_string()),
+            kind: QuotaCounterBackendErrorKind::PermitWaitTimeout,
+            detail: Some("redis quota permit wait timed out".to_string()),
+        })?
+        .map_err(|_| QuotaCounterBackendError {
+            policy_name: Some(policy_name.to_string()),
+            composite_key: Some(composite_key.to_string()),
+            kind: QuotaCounterBackendErrorKind::Unavailable,
+            detail: Some("redis quota inflight limiter is closed".to_string()),
+        })
     }
 
     async fn connection(
@@ -635,7 +642,7 @@ mod tests {
         .await
         .expect("permit acquisition should honor its configured timeout")
         .expect_err("saturated permit queue should time out");
-        assert_eq!(error.kind, QuotaCounterBackendErrorKind::Timeout);
+        assert_eq!(error.kind, QuotaCounterBackendErrorKind::PermitWaitTimeout);
         assert_eq!(
             error.detail.as_deref(),
             Some("redis quota permit wait timed out")
