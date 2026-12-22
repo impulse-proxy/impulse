@@ -819,7 +819,7 @@ mod tests {
     fn checked_redis_integer_rejects_values_that_could_wrap_or_lose_precision() {
         assert_eq!(
             checked_redis_integer(MAX_REDIS_QUOTA_INTEGER, "limit", "policy", "key"),
-            Ok(MAX_REDIS_QUOTA_INTEGER as i64)
+            Ok(i64::try_from(MAX_REDIS_QUOTA_INTEGER).expect("exact limit fits i64"))
         );
         for value in [i64::MAX as u64 + 1, u64::MAX] {
             let error = checked_redis_integer(value, "cost", "policy", "key")
