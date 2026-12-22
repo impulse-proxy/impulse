@@ -148,6 +148,7 @@ fn record_quota_backend_observation(
     backend_mode: &str,
     decision: &QuotaDecision,
     detail: Option<String>,
+    error_kind: Option<QuotaCounterBackendErrorKind>,
     observed_at_unix_ms: u64,
 ) {
     let degraded_reason = degraded_backend_health_reason(backend_mode);
@@ -164,7 +165,7 @@ fn record_quota_backend_observation(
             QuotaDecision::NotApplied => return,
         }
     };
-    let health_reason = quota_backend_health_reason(decision, backend_mode);
+    let health_reason = quota_backend_health_reason(decision, backend_mode, error_kind);
 
     if let Ok(mut state) = quota_introspection_state().write() {
         state.backend_mode = Some(backend_mode.to_string());
@@ -231,6 +232,7 @@ pub(super) fn observe_quota_policy_outcome(
     backend_observed: bool,
     backend_mode: Option<&str>,
     backend_error_detail: Option<String>,
+    backend_error_kind: Option<QuotaCounterBackendErrorKind>,
 ) {
     let policy_name = policy
         .map(|value| value.name.as_str())
@@ -259,12 +261,14 @@ pub(super) fn observe_quota_policy_outcome(
     let decision_kind = quota_policy_decision_kind(decision);
     let reason = quota_policy_reason(decision);
     let degraded_health_reason = degraded_backend_health_reason(backend_mode);
+    let health_reason = quota_backend_health_reason(decision, backend_mode, backend_error_kind);
 
     if backend_observed {
         record_quota_backend_observation(
             backend_mode,
             decision,
             backend_error_detail,
+            backend_error_kind,
             unix_now_ms(),
         );
     }
@@ -277,9 +281,7 @@ pub(super) fn observe_quota_policy_outcome(
             &selector_dimensions,
             backend_mode,
         );
-        if backend_observed
-            && let Some(health_reason) = quota_backend_health_reason(decision, backend_mode)
-        {
+        if backend_observed && let Some(health_reason) = health_reason {
             metrics
                 .policy_observations()
                 .record_quota_backend_health(backend_mode, health_reason);
@@ -352,7 +354,12 @@ fn quota_policy_reason_from_deny_reason(reason: QuotaDenyReason) -> QuotaPolicyR
 fn quota_backend_health_reason(
     decision: &QuotaDecision,
     backend_mode: &str,
+    backend_error_kind: Option<QuotaCounterBackendErrorKind>,
 ) -> Option<QuotaBackendHealthReason> {
+    if backend_error_kind == Some(QuotaCounterBackendErrorKind::PermitWaitTimeout) {
+        return Some(QuotaBackendHealthReason::PermitWaitTimeout);
+    }
+
     if let Some(reason) = degraded_backend_health_reason(backend_mode) {
         return Some(reason);
     }
@@ -423,4 +430,26 @@ fn unix_now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::ZERO)
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redis_permit_wait_timeout_has_a_distinct_health_reason() {
+        let decision = QuotaDecision::FailedClosed(QuotaBackendFailure {
+            policy_name: Some("tenant-quota".to_string()),
+            reason: QuotaDenyReason::BackendTimeout,
+        });
+
+        assert_eq!(
+            quota_backend_health_reason(
+                &decision,
+                "redis",
+                Some(QuotaCounterBackendErrorKind::PermitWaitTimeout),
+            ),
+            Some(QuotaBackendHealthReason::PermitWaitTimeout)
+        );
+    }
 }

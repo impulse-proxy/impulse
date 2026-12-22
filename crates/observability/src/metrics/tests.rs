@@ -169,6 +169,7 @@ fn prometheus_render_includes_quota_observability_series() {
     );
     metrics.record_quota_backend_health("redis", QuotaBackendHealthReason::Available);
     metrics.record_quota_backend_health("redis", QuotaBackendHealthReason::Timeout);
+    metrics.record_quota_backend_health("redis", QuotaBackendHealthReason::PermitWaitTimeout);
 
     let rendered = metrics.render_prometheus();
 
@@ -180,6 +181,9 @@ fn prometheus_render_includes_quota_observability_series() {
     ));
     assert!(rendered.contains(
         "impulse_quota_backend_health_total{backend_mode=\"redis\",reason=\"timeout\"} 1"
+    ));
+    assert!(rendered.contains(
+        "impulse_quota_backend_health_total{backend_mode=\"redis\",reason=\"permit_wait_timeout\"} 1"
     ));
 }
 
