@@ -10,7 +10,7 @@ pub enum JwtJwksCacheState {
     EmptyUnusable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct JwtJwksSourceConfig {
     pub generation: u64,
     pub source_identity: String,
@@ -21,6 +21,23 @@ pub struct JwtJwksSourceConfig {
     pub cache_ttl: Duration,
     pub stale_if_error: Duration,
     pub startup_behavior: JwksStartupBehavior,
+}
+
+impl std::fmt::Debug for JwtJwksSourceConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("JwtJwksSourceConfig")
+            .field("generation", &self.generation)
+            .field("source_identity", &self.source_identity)
+            .field("jwks_url", &self.public_endpoint())
+            .field("allowed_algorithms", &self.allowed_algorithms)
+            .field("refresh_interval", &self.refresh_interval)
+            .field("request_timeout", &self.request_timeout)
+            .field("cache_ttl", &self.cache_ttl)
+            .field("stale_if_error", &self.stale_if_error)
+            .field("startup_behavior", &self.startup_behavior)
+            .finish()
+    }
 }
 
 impl JwtJwksSourceConfig {
@@ -737,15 +754,34 @@ pub fn jwt_jwks_source_identity(jwks_url: &str, allowed_algorithms: &[JwtAlgorit
 }
 
 pub fn jwt_jwks_public_endpoint(jwks_url: &str) -> String {
-    jwks_url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(jwks_url)
-        .to_string()
+    let base = jwks_url.split(['?', '#']).next().unwrap_or_default();
+    let Ok(uri) = base.parse::<http::Uri>() else {
+        return "<invalid-jwks-endpoint>".to_string();
+    };
+    let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
+        return "<invalid-jwks-endpoint>".to_string();
+    };
+    let host = authority.host();
+    if host.is_empty() {
+        return "<invalid-jwks-endpoint>".to_string();
+    }
+
+    let host = if host.starts_with('[') || !host.contains(':') {
+        host.to_string()
+    } else {
+        format!("[{host}]")
+    };
+    let port = authority
+        .port_u16()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    format!("{scheme}://{host}{port}{}", uri.path())
 }
 
 #[cfg(test)]
 mod endpoint_tests {
+    use std::time::Duration;
+
     use super::jwt_jwks_public_endpoint;
 
     #[test]
@@ -754,6 +790,43 @@ mod endpoint_tests {
             jwt_jwks_public_endpoint("https://user:secret@issuer.example/keys?token=value#frag"),
             "https://issuer.example/keys"
         );
+    }
+
+    #[test]
+    fn public_endpoint_preserves_ipv6_host_and_port() {
+        assert_eq!(
+            jwt_jwks_public_endpoint("https://[2001:db8::1]:8443/keys?token=value"),
+            "https://[2001:db8::1]:8443/keys"
+        );
+    }
+
+    #[test]
+    fn public_endpoint_uses_safe_placeholder_for_invalid_urls() {
+        assert_eq!(
+            jwt_jwks_public_endpoint("https://user:secret@bad host/keys?token=value"),
+            "<invalid-jwks-endpoint>"
+        );
+    }
+
+    #[test]
+    fn source_debug_uses_the_sanitized_public_endpoint() {
+        let source = super::JwtJwksSourceConfig {
+            generation: 0,
+            source_identity: "jwks:test-source".to_string(),
+            jwks_url: "https://user:debug-password-sentinel@issuer.example/keys?token=value#frag"
+                .to_string(),
+            allowed_algorithms: Vec::new(),
+            refresh_interval: Duration::from_secs(60),
+            request_timeout: Duration::from_secs(5),
+            cache_ttl: Duration::from_secs(300),
+            stale_if_error: Duration::from_secs(60),
+            startup_behavior: impulse_config::config::JwksStartupBehavior::AllowDegraded,
+        };
+
+        let debug = format!("{source:?}");
+        assert!(debug.contains("https://issuer.example/keys"));
+        assert!(!debug.contains("debug-password-sentinel"));
+        assert!(!debug.contains("token=value"));
     }
 }
 
