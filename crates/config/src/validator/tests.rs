@@ -1440,7 +1440,7 @@ fn rejects_control_api_client_auth_ca_dir_over_aggregate_pem_byte_limit() {
     for index in 0..17 {
         std::fs::write(
             ca_dir.join(format!("root-{index:02}.pem")),
-            vec![b'A'; 1024 * 1024],
+            vec![b'A'; (1024 * 1024) - 1],
         )
         .expect("write ca entry");
     }
