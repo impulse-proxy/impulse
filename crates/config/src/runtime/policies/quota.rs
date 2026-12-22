@@ -4,7 +4,7 @@ use super::{RuntimeRequestKeySpec, config_invalid, normalize_optional_string};
 use crate::{
     config::{
         DistributedQuotaPolicy, DistributedQuotaSelector, DistributedQuotaSelectorSource,
-        DistributedQuotaWindow, QuotaCounterBackend, QuotaEnforcementMode,
+        DistributedQuotaWindow, MAX_REDIS_QUOTA_INTEGER, QuotaCounterBackend, QuotaEnforcementMode,
         QuotaLocalFallbackConfig, QuotaPolicyConfig, Resilience,
     },
     runtime::RuntimeConfigError,
@@ -385,6 +385,21 @@ impl RuntimeQuotaPolicySet {
 
         for policy in &config.policies {
             let normalized = RuntimeQuotaPolicy::normalize(policy)?;
+            if matches!(&backend, RuntimeQuotaCounterBackend::Redis { .. }) {
+                for (window_name, window) in [
+                    ("burst", normalized.burst.as_ref()),
+                    ("sustained", normalized.sustained.as_ref()),
+                ] {
+                    if let Some(window) = window
+                        && window.requests > MAX_REDIS_QUOTA_INTEGER
+                    {
+                        return Err(config_invalid(format!(
+                            "resilience.quota.policies['{}'].{window_name}.requests must be at most {MAX_REDIS_QUOTA_INTEGER} for kind=redis",
+                            normalized.name
+                        )));
+                    }
+                }
+            }
             if !seen_names.insert(normalized.name.clone()) {
                 return Err(config_invalid(format!(
                     "resilience.quota.policies contains duplicate policy name '{}'",
@@ -617,6 +632,43 @@ mod tests {
             policy.sustained.as_ref().map(|window| window.window),
             Some(Duration::from_secs(60))
         );
+    }
+
+    #[test]
+    fn quota_policy_runtime_limits_large_request_counts_only_for_redis() {
+        let mut resilience = Resilience {
+            quota: QuotaPolicyConfig {
+                enabled: true,
+                backend: QuotaCounterBackend::Redis {
+                    url: "redis://127.0.0.1:6379/0".to_string(),
+                    key_prefix: "impulse:quota".to_string(),
+                    connect_timeout_ms: 250,
+                    command_timeout_ms: 100,
+                    max_inflight: 128,
+                },
+                policies: vec![valid_quota_policy()],
+                ..QuotaPolicyConfig::default()
+            },
+            ..Resilience::default()
+        };
+        resilience.quota.policies[0]
+            .burst
+            .as_mut()
+            .expect("burst window")
+            .requests = MAX_REDIS_QUOTA_INTEGER + 1;
+
+        let error = RuntimeQuotaPolicySet::normalize(&resilience)
+            .expect_err("Redis request counts must fit Lua's exact integer range");
+        assert_config_invalid(
+            error,
+            "resilience.quota.policies['tenant-contract'].burst.requests must be at most 9007199254740991 for kind=redis",
+        );
+
+        resilience.quota.backend = QuotaCounterBackend::InMemory {
+            key_prefix: "impulse:quota".to_string(),
+        };
+        RuntimeQuotaPolicySet::normalize(&resilience)
+            .expect("in-memory quota keeps the full u64 request range");
     }
 
     #[test]
