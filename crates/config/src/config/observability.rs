@@ -89,6 +89,7 @@ pub struct ControlApiTls {
 pub struct ControlApiTlsClientAuth {
     pub mode: ControlApiClientAuthMode,
     pub ca_file: Option<String>,
+    /// PEM-like files are limited to 1 MiB each, 256 directory entries, and 16 MiB total.
     pub ca_dir: Option<String>,
 }
 
