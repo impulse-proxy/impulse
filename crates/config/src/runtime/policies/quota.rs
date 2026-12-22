@@ -655,7 +655,14 @@ mod tests {
             .burst
             .as_mut()
             .expect("burst window")
-            .requests = MAX_REDIS_QUOTA_INTEGER + 1;
+            .requests = MAX_REDIS_QUOTA_INTEGER;
+        RuntimeQuotaPolicySet::normalize(&resilience)
+            .expect("Redis accepts the largest exact Lua integer limit");
+        resilience.quota.policies[0]
+            .burst
+            .as_mut()
+            .expect("burst window")
+            .requests += 1;
 
         let error = RuntimeQuotaPolicySet::normalize(&resilience)
             .expect_err("Redis request counts must fit Lua's exact integer range");

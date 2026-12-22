@@ -591,11 +591,19 @@ fn resilience_validate_limits_redis_quota_requests_to_lua_exact_integer_range() 
             client: None,
         },
         burst: Some(DistributedQuotaWindow {
-            requests: 9_007_199_254_740_992,
+            requests: 9_007_199_254_740_991,
             window_secs: 1,
         }),
         sustained: None,
     }];
+    resilience
+        .validate()
+        .expect("Redis accepts the largest exact Lua integer limit");
+    resilience.quota.policies[0]
+        .burst
+        .as_mut()
+        .expect("burst window")
+        .requests += 1;
 
     assert_eq!(
         resilience
