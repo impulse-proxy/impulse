@@ -224,6 +224,7 @@ fn default_quota_backend_availability(backend: &QuotaCounterBackend) -> QuotaBac
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn observe_quota_policy_outcome(
     runtime: &QuotaRuntime,
     policy: Option<&QuotaPolicyRuntime>,
