@@ -1353,10 +1353,11 @@ mod tests {
                 .expect("api upstream");
             api.auth.api_key = None;
             api.auth.external_auth = Some(ExternalAuth::Http {
-                endpoint: "https://auth-before.example.com/check".to_string(),
+                endpoint: "https://auth-before.example.com/check?api_key=old-url-secret-sentinel"
+                    .to_string(),
                 request_headers: vec![ExternalAuthRequestHeader {
                     name: "x-service-token".to_string(),
-                    value: "old-header-secret-sentinel".to_string(),
+                    value: "stable-header-token".to_string(),
                 }],
                 response_header_allowlist: Vec::new(),
                 timeout_ms: 1_000,
@@ -1369,10 +1370,11 @@ mod tests {
                 .expect("api upstream")
                 .auth
                 .external_auth = Some(ExternalAuth::Http {
-                endpoint: "https://auth-after.example.com/check".to_string(),
+                endpoint: "https://auth-after.example.com/check?api_key=new-url-secret-sentinel"
+                    .to_string(),
                 request_headers: vec![ExternalAuthRequestHeader {
                     name: "x-service-token".to_string(),
-                    value: "new-header-secret-sentinel".to_string(),
+                    value: "stable-header-token".to_string(),
                 }],
                 response_header_allowlist: Vec::new(),
                 timeout_ms: 1_000,
@@ -1395,11 +1397,19 @@ mod tests {
                 external_auth.change,
                 crate::runtime::activation::ReloadChangeKind::Modified
             );
-            assert!(external_auth.summary.contains("auth-before.example.com"));
-            assert!(external_auth.summary.contains("auth-after.example.com"));
+            assert!(
+                external_auth
+                    .summary
+                    .contains("auth-before.example.com/check")
+            );
+            assert!(
+                external_auth
+                    .summary
+                    .contains("auth-after.example.com/check")
+            );
             assert!(external_auth.summary.contains("sensitive_values=changed"));
-            assert!(!external_auth.summary.contains("old-header-secret-sentinel"));
-            assert!(!external_auth.summary.contains("new-header-secret-sentinel"));
+            assert!(!external_auth.summary.contains("old-url-secret-sentinel"));
+            assert!(!external_auth.summary.contains("new-url-secret-sentinel"));
         }
 
         #[test]

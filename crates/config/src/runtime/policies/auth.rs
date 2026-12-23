@@ -897,6 +897,40 @@ mod tests {
     }
 
     #[test]
+    fn external_auth_debug_redacts_url_userinfo_query_and_fragment() {
+        let url = "https://user:secret@issuer.example/path?token=abc#frag";
+        let http = RuntimeExternalAuth::Http {
+            endpoint: url.to_string(),
+            request_headers: Vec::new(),
+            response_header_allowlist: Vec::new(),
+            timeout: Duration::from_secs(1),
+            failure_mode: RuntimeExternalAuthFailureMode::FailClosed,
+        };
+        let oidc = RuntimeExternalAuth::Oidc {
+            discovery_url: Some(url.to_string()),
+            issuer_url: Some(url.to_string()),
+            client_id: "client-1".to_string(),
+            client_secret: None,
+            audience: None,
+            scopes: Vec::new(),
+            request_headers: Vec::new(),
+            response_header_allowlist: Vec::new(),
+            timeout: Duration::from_secs(1),
+            failure_mode: RuntimeExternalAuthFailureMode::FailClosed,
+        };
+
+        for debug in [format!("{http:?}"), format!("{oidc:?}")] {
+            assert!(debug.contains("https://issuer.example/path"));
+            for sensitive in ["user:", "secret", "token=abc", "#frag"] {
+                assert!(
+                    !debug.contains(sensitive),
+                    "debug leaked {sensitive}: {debug}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn api_key_auth_normalization_trims_header_and_keys() {
         let api_key = ApiKeyAuth {
             header_name: "  x-api-key  ".to_string(),

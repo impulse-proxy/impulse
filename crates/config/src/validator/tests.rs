@@ -2392,6 +2392,26 @@ fn accepts_loopback_plaintext_http_external_auth() {
 }
 
 #[test]
+fn rejects_external_auth_http_endpoint_with_userinfo() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+    let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+    cfg.upstream
+        .get_mut("test_upstream")
+        .expect("upstream")
+        .auth
+        .external_auth = Some(ExternalAuth::Http {
+        endpoint: "https://user:secret@auth.example/check".to_string(),
+        request_headers: Vec::new(),
+        response_header_allowlist: Vec::new(),
+        timeout_ms: 1_000,
+        failure_mode: ExternalAuthFailureMode::FailClosed,
+    });
+
+    assert!(validate(&cfg).is_err());
+}
+
+#[test]
 fn accepts_oidc_external_auth() {
     let dir = tempdir().expect("tempdir");
     let (cert, key) = write_test_certs(dir.path());
@@ -2445,6 +2465,43 @@ fn accepts_oidc_external_auth_with_loopback_http_urls() {
     });
 
     assert!(validate(&cfg).is_ok());
+}
+
+#[test]
+fn rejects_oidc_urls_with_userinfo() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+    for (discovery_url, issuer_url) in [
+        (
+            Some("https://user:secret@issuer.example/discovery".to_string()),
+            None,
+        ),
+        (
+            Some("https://issuer.example/discovery".to_string()),
+            Some("https://user:secret@issuer.example".to_string()),
+        ),
+    ] {
+        let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.upstream
+            .get_mut("test_upstream")
+            .expect("upstream")
+            .auth
+            .external_auth = Some(ExternalAuth::Oidc {
+            discovery_url,
+            issuer_url,
+            client_id: "edge-gateway".to_string(),
+            client_secret: None,
+            client_secret_ref: None,
+            audience: None,
+            scopes: vec!["openid".to_string()],
+            request_headers: Vec::new(),
+            response_header_allowlist: Vec::new(),
+            timeout_ms: 1_000,
+            failure_mode: ExternalAuthFailureMode::FailClosed,
+        });
+
+        assert!(validate(&cfg).is_err());
+    }
 }
 
 #[test]
