@@ -1,5 +1,4 @@
 use std::{
-    ffi::OsStr,
     fs::File,
     io::Read,
     path::Path,
@@ -11,6 +10,7 @@ use crate::quic_listener::control_api::security::{
     AdminClientAuthMode, ControlApiClientAuthPolicy, ControlApiClientVerifierState,
     control_api_security_policy_from_config,
 };
+use impulse_config::pem_directory::read_pem_directory;
 
 const MAX_TLS_PEM_BYTES: u64 = 1024 * 1024;
 
@@ -722,6 +722,33 @@ impl Http3Service {
         Ok(count)
     }
 
+    fn load_root_store_from_pem_bytes(
+        pem: &[u8],
+        path: &Path,
+        field_name: &str,
+        roots: &mut RootCertStore,
+    ) -> Result<usize, ProxyError> {
+        let certs = CertificateDer::pem_slice_iter(pem)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| {
+                ProxyError::Tls(format!(
+                    "failed to parse {field_name} PEM from '{}': {err}",
+                    path.display()
+                ))
+            })?;
+        let mut count = 0usize;
+        for cert in certs {
+            roots.add(cert).map_err(|err| {
+                ProxyError::Tls(format!(
+                    "failed to add certificate from {field_name} '{}': {err}",
+                    path.display()
+                ))
+            })?;
+            count = count.saturating_add(1);
+        }
+        Ok(count)
+    }
+
     fn load_control_api_client_auth_roots(
         client_auth: &ControlApiClientAuthPolicy,
     ) -> Result<Option<Arc<RootCertStore>>, ProxyError> {
@@ -741,34 +768,16 @@ impl Http3Service {
         }
 
         if let Some(ca_dir) = material.ca_dir.as_deref() {
-            let entries = std::fs::read_dir(ca_dir).map_err(|err| {
-                ProxyError::Tls(format!(
-                    "failed to read observability.control_api.tls.client_auth.ca_dir '{}': {}",
-                    ca_dir, err
-                ))
-            })?;
-            let mut pem_files = entries
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|err| {
-                    ProxyError::Tls(format!(
-                        "failed to read entry in observability.control_api.tls.client_auth.ca_dir '{}': {}",
-                        ca_dir, err
-                    ))
-                })?
-                .into_iter()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_file() && Self::is_pem_like_path(path))
-                .collect::<Vec<_>>();
-            pem_files.sort();
-
-            for path in pem_files {
-                let path_str = path.to_string_lossy().into_owned();
-                Self::load_root_store_from_pem_file(
-                    &path_str,
-                    "observability.control_api.tls.client_auth.ca_dir",
+            let field_name = "observability.control_api.tls.client_auth.ca_dir";
+            let pem_files = read_pem_directory(ca_dir, field_name).map_err(ProxyError::Tls)?;
+            for file in pem_files {
+                let loaded = Self::load_root_store_from_pem_bytes(
+                    &file.bytes,
+                    &file.path,
+                    field_name,
                     &mut roots,
                 )?;
-                loaded_any = true;
+                loaded_any |= loaded > 0;
             }
         }
 
@@ -779,13 +788,6 @@ impl Http3Service {
         }
 
         Ok(Some(Arc::new(roots)))
-    }
-
-    fn is_pem_like_path(path: &Path) -> bool {
-        matches!(
-            path.extension().and_then(OsStr::to_str),
-            Some("pem" | "crt" | "cer" | "PEM" | "CRT" | "CER")
-        )
     }
 
     pub(super) fn load_listener_tls_material(
@@ -1414,6 +1416,75 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("exceeds the maximum supported PEM size")
+        );
+    }
+
+    #[test]
+    fn control_api_client_auth_ca_dir_rejects_too_many_entries() {
+        let dir = tempdir().expect("tempdir");
+        let ca_dir = dir.path().join("ca.d");
+        std::fs::create_dir_all(&ca_dir).expect("create ca dir");
+        for index in 0..257 {
+            std::fs::write(ca_dir.join(format!("root-{index:03}.pem")), b"pem")
+                .expect("write ca entry");
+        }
+
+        let err = Http3Service::load_control_api_client_auth_roots(
+            &control_api_client_auth_policy(None, Some(ca_dir.to_string_lossy().to_string())),
+        )
+        .expect_err("too many control API CA entries must fail");
+
+        assert!(
+            err.to_string()
+                .contains("exceeds the maximum supported entry count (256)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn control_api_client_auth_ca_dir_rejects_aggregate_pem_byte_limit() {
+        let dir = tempdir().expect("tempdir");
+        let ca_dir = dir.path().join("ca.d");
+        std::fs::create_dir_all(&ca_dir).expect("create ca dir");
+        for index in 0..17 {
+            std::fs::write(
+                ca_dir.join(format!("root-{index:02}.pem")),
+                vec![b'A'; (MAX_TLS_PEM_BYTES as usize) - 1],
+            )
+            .expect("write ca entry");
+        }
+
+        let err = Http3Service::load_control_api_client_auth_roots(
+            &control_api_client_auth_policy(None, Some(ca_dir.to_string_lossy().to_string())),
+        )
+        .expect_err("aggregate control API CA PEM bytes must be limited");
+
+        assert!(
+            err.to_string()
+                .contains("exceeds the maximum combined PEM size (16777216 bytes)"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn control_api_client_auth_ca_dir_counts_non_pem_entries_toward_limit() {
+        let dir = tempdir().expect("tempdir");
+        let ca_dir = dir.path().join("ca.d");
+        std::fs::create_dir_all(&ca_dir).expect("create ca dir");
+        for index in 0..257 {
+            std::fs::write(ca_dir.join(format!("note-{index:03}.txt")), b"note")
+                .expect("write non-pem entry");
+        }
+
+        let err = Http3Service::load_control_api_client_auth_roots(
+            &control_api_client_auth_policy(None, Some(ca_dir.to_string_lossy().to_string())),
+        )
+        .expect_err("non-PEM entries must still be bounded");
+
+        assert!(
+            err.to_string()
+                .contains("exceeds the maximum supported entry count (256)"),
+            "{err}"
         );
     }
 
