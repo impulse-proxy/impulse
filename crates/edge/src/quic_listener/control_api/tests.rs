@@ -8,8 +8,8 @@ use impulse_config::{
         ApiKeyAuth, Backend, ClientAuth, Config as ImpulseConfigConfig, ControlApiAuditSink,
         ControlApiBearerToken, ControlApiClientAuthMode, ControlApiRole, DistributedQuotaPolicy,
         DistributedQuotaSelector, DistributedQuotaSelectorSource, DistributedQuotaWindow,
-        JwksStartupBehavior, JwtAlgorithm, JwtAuth, Listen, LoadBalancing, Log, LogFormat,
-        Observability, Performance, QuotaBackendFailurePolicy, QuotaCounterBackend,
+        ExternalAuth, JwksStartupBehavior, JwtAlgorithm, JwtAuth, Listen, LoadBalancing, Log,
+        LogFormat, Observability, Performance, QuotaBackendFailurePolicy, QuotaCounterBackend,
         QuotaEnforcementMode, Resilience, RouteAuth, RouteMatch, SecretProvider, Security, Tls,
         Upstream, UpstreamTls,
     },
@@ -181,6 +181,11 @@ log:
 /// anything not emitted here is silently dropped on the round-trip through disk.
 fn render_test_auth_yaml(auth: &impulse_config::config::RouteAuth) -> String {
     let Some(jwt) = auth.jwt.as_ref() else {
+        if let Some(ExternalAuth::Http { endpoint, .. }) = auth.external_auth.as_ref() {
+            return format!(
+                "    auth:\n      external_auth:\n        kind: http\n        endpoint: \"{endpoint}\"\n"
+            );
+        }
         return String::new();
     };
     let mut yaml = String::from("    auth:\n      jwt:\n");
@@ -3213,6 +3218,50 @@ async fn control_api_runtime_history_renders_recorded_generation_changes() {
         payload["observability"]["recent_admin_actions"][0]["requested_by"],
         "test"
     );
+}
+
+#[tokio::test]
+async fn reload_plan_and_control_api_history_redact_external_auth_url_queries() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_cert_for_name(dir.path(), "server", "api.example.com");
+    let config_path = dir.path().join("runtime.yaml");
+    let current_config = test_config(cert.clone(), key.clone());
+    write_config_file(&config_path, &current_config);
+
+    let bundle =
+        runtime_bundle_from_config(config_path.to_string_lossy().as_ref(), &current_config);
+    let (state, runtime_handle) = runtime_bundle_control_api_state(bundle);
+    let mut next_config = test_config(cert, key);
+    next_config
+        .upstream
+        .get_mut("api")
+        .expect("api upstream")
+        .auth
+        .external_auth = Some(ExternalAuth::Http {
+        endpoint: "https://auth.example/check?api_key=reload-url-secret-sentinel".to_string(),
+        request_headers: Vec::new(),
+        response_header_allowlist: Vec::new(),
+        timeout_ms: 1_000,
+        failure_mode: Default::default(),
+    });
+    write_config_file(&config_path, &next_config);
+    let input = ReloadConfigInput::Path {
+        path: config_path.to_string_lossy().to_string(),
+    };
+
+    let plan = RuntimeActivationService::preview_reload(
+        runtime_handle.as_ref(),
+        planner_request(runtime_handle.current_generation()),
+        input,
+    );
+    let plan_output = serde_json::to_string(&plan).expect("serialize reload plan response");
+    assert!(plan_output.contains("sensitive_values=changed"));
+    assert!(!plan_output.contains("reload-url-secret-sentinel"));
+
+    let history_output = json_body(Http3Service::render_control_api_runtime_history(&state)).await;
+    let history_output = history_output.to_string();
+    assert!(history_output.contains("sensitive_values=changed"));
+    assert!(!history_output.contains("reload-url-secret-sentinel"));
 }
 
 #[tokio::test]
