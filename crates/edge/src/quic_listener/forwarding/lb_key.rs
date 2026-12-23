@@ -440,6 +440,41 @@ mod tests {
     }
 
     #[test]
+    fn query_key_extraction_skips_valueless_components() {
+        for path in [
+            "/orders?flag&tenant=west",
+            "/orders?a&b&c&tenant=west",
+            "/orders?tenant&tenant=west",
+            "/orders?tenant=west&flag",
+        ] {
+            assert_eq!(super::extract_query_param(path, "tenant"), Some("west"));
+        }
+        assert_eq!(
+            super::extract_query_param("/orders?tenant=&tenant=west", "tenant"),
+            None
+        );
+    }
+
+    #[test]
+    fn cookie_key_extraction_skips_valueless_components() {
+        for cookie_header in [
+            "flag; tenant=west",
+            "a; b; tenant=west",
+            "tenant; tenant=west",
+            "tenant=west; flag",
+        ] {
+            assert_eq!(
+                super::extract_cookie_value(cookie_header, "tenant"),
+                Some("west")
+            );
+        }
+        assert_eq!(
+            super::extract_cookie_value("tenant=; tenant=west", "tenant"),
+            None
+        );
+    }
+
+    #[test]
     fn missing_hash_inputs_fall_back_to_authority_path_or_method_as_intended() {
         let header_request = request_parts_with_headers(
             "POST",
