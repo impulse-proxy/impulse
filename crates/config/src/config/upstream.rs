@@ -327,7 +327,7 @@ impl fmt::Debug for JwtAuth {
             .field("allowed_algorithms", allowed_algorithms)
             .field("require_kid", require_kid)
             .field("static_keys", static_keys)
-            .field("jwks_url", jwks_url)
+            .field("jwks_url", &jwks_url.as_ref().map(|_| "<configured>"))
             .field("jwks_refresh_interval_secs", jwks_refresh_interval_secs)
             .field("jwks_request_timeout_ms", jwks_request_timeout_ms)
             .field("jwks_cache_ttl_secs", jwks_cache_ttl_secs)

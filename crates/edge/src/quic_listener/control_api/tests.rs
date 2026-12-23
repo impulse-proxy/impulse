@@ -2248,7 +2248,8 @@ async fn control_api_runtime_snapshot_includes_jwks_cache_visibility() {
 async fn control_api_runtime_snapshot_omits_jwks_endpoint_details() {
     let dir = tempdir().expect("tempdir");
     let (cert, key) = write_test_cert_for_name(dir.path(), "server", "api.example.com");
-    let jwks_url = "https://user:secret@issuer.internal.example.com/reload-require-ready.json?token=secret#fragment";
+    let jwks_url =
+        "https://issuer.internal.example.com/reload-require-ready.json?token=secret#fragment";
     let mut startup = test_config(cert, key);
     startup
         .upstream

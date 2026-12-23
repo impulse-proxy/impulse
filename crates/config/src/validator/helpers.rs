@@ -419,7 +419,10 @@ pub(crate) fn is_valid_https_url(value: &str) -> bool {
         return false;
     };
 
-    uri.scheme_str() == Some("https") && uri.authority().is_some()
+    uri.scheme_str() == Some("https")
+        && uri
+            .authority()
+            .is_some_and(|authority| !authority.as_str().contains('@'))
 }
 
 pub(crate) fn is_valid_https_or_loopback_http_url(value: &str) -> bool {

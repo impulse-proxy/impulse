@@ -126,7 +126,7 @@ impl std::fmt::Debug for RuntimeJwtAuth {
             .field("allowed_algorithms", allowed_algorithms)
             .field("require_kid", require_kid)
             .field("static_keys", &"<redacted>")
-            .field("jwks_url", jwks_url)
+            .field("jwks_url", &jwks_url.as_ref().map(|_| "<configured>"))
             .field("jwks_refresh_interval", jwks_refresh_interval)
             .field("jwks_request_timeout", jwks_request_timeout)
             .field("jwks_cache_ttl", jwks_cache_ttl)
@@ -218,7 +218,7 @@ impl RuntimeJwtAuth {
             && !is_valid_https_url(jwks_url)
         {
             return Err(config_invalid(format!(
-                "upstream '{upstream_name}' auth.jwt.jwks_url must be an absolute https URL"
+                "upstream '{upstream_name}' auth.jwt.jwks_url must be an absolute https URL without credentials"
             )));
         }
 
@@ -859,6 +859,7 @@ mod tests {
         };
         let jwt = RuntimeJwtAuth {
             secret: secret.to_string(),
+            jwks_url: Some("https://user:secret@issuer.example/keys?token=value".to_string()),
             static_keys: vec![RuntimeJwtVerificationKey::Jwk {
                 kid: Some("test-key".to_string()),
                 alg: Some(crate::config::JwtAlgorithm::Rs256),
@@ -890,6 +891,9 @@ mod tests {
             assert!(debug.contains("<redacted>"));
             assert!(!debug.contains(secret));
         }
+        let jwt_debug = format!("{jwt:?}");
+        assert!(!jwt_debug.contains("issuer.example"));
+        assert!(!jwt_debug.contains("token=value"));
     }
 
     #[test]
@@ -937,7 +941,7 @@ mod tests {
 
         assert_config_invalid(
             err,
-            "upstream 'payments' auth.jwt.jwks_url must be an absolute https URL",
+            "upstream 'payments' auth.jwt.jwks_url must be an absolute https URL without credentials",
         );
     }
 
