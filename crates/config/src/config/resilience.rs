@@ -1,5 +1,8 @@
 use super::*;
 
+/// Highest integer Redis Lua can represent exactly as a double.
+pub const MAX_REDIS_QUOTA_INTEGER: u64 = (1 << 53) - 1;
+
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 #[serde(default)]
 #[serde(deny_unknown_fields)]
@@ -317,6 +320,22 @@ impl QuotaPolicyConfig {
                 command_timeout_ms,
                 max_inflight,
             } => {
+                for policy in &self.policies {
+                    for (window_name, window) in [
+                        ("burst", policy.burst.as_ref()),
+                        ("sustained", policy.sustained.as_ref()),
+                    ] {
+                        if let Some(window) = window
+                            && window.requests > MAX_REDIS_QUOTA_INTEGER
+                        {
+                            return Err(format!(
+                                "resilience.quota.policies['{}'].{window_name}.requests must be at most {MAX_REDIS_QUOTA_INTEGER} for kind=redis",
+                                policy.name.trim()
+                            ));
+                        }
+                    }
+                }
+
                 if url.trim().is_empty() {
                     return Err(
                         "resilience.quota.backend.url must be non-empty for kind=redis".into(),
@@ -553,6 +572,7 @@ impl DistributedQuotaSelectorSource {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct DistributedQuotaWindow {
+    /// Requests allowed per window; Redis quotas cap this at `MAX_REDIS_QUOTA_INTEGER`.
     pub requests: u64,
     pub window_secs: u64,
 }

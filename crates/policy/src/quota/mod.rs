@@ -375,6 +375,7 @@ pub struct QuotaCounterResult {
 pub struct QuotaCounterEvaluationRequest {
     pub policy_name: String,
     pub composite_key: QuotaCompositeKey,
+    /// Number of quota units to charge; Redis accepts at most 9,007,199,254,740,991.
     pub cost: u64,
     pub burst: Option<QuotaWindowPolicy>,
     pub sustained: Option<QuotaWindowPolicy>,

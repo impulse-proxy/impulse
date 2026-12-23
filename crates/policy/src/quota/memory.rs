@@ -731,6 +731,31 @@ mod tests {
     }
 
     #[test]
+    fn in_memory_backend_preserves_large_limits_in_the_redis_shared_range() {
+        let mut request = sample_request();
+        let limit = 100_000_000_000_000;
+        request.burst.as_mut().expect("burst window").requests = limit;
+
+        let outcome = InMemoryDistributedQuotaCounterStore::new("impulse:quota")
+            .evaluate_request(request)
+            .expect("large in-memory limit should be supported");
+
+        assert_eq!(outcome.decision, QuotaCounterEvaluationDecision::Allowed);
+        assert_eq!(
+            outcome.counter.burst.as_ref().map(|window| window.limit),
+            Some(limit)
+        );
+        assert_eq!(
+            outcome
+                .counter
+                .burst
+                .as_ref()
+                .map(|window| window.remaining),
+            Some(limit - 1)
+        );
+    }
+
+    #[test]
     fn in_memory_backend_enforces_sustained_window_after_burst_resets() {
         let now_ms = Arc::new(AtomicU64::new(10_250));
         let store =

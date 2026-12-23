@@ -572,6 +572,55 @@ fn resilience_validate_accepts_well_formed_quota_policy() {
 }
 
 #[test]
+fn resilience_validate_limits_redis_quota_requests_to_lua_exact_integer_range() {
+    let mut resilience = Resilience::default();
+    resilience.quota.backend = QuotaCounterBackend::Redis {
+        url: "redis://127.0.0.1:6379/0".to_string(),
+        key_prefix: "impulse:quota".to_string(),
+        connect_timeout_ms: 250,
+        command_timeout_ms: 100,
+        max_inflight: 128,
+    };
+    resilience.quota.policies = vec![DistributedQuotaPolicy {
+        name: "large-limit".to_string(),
+        route_allowlist: vec!["api".to_string()],
+        selector: DistributedQuotaSelector {
+            route: true,
+            tenant: None,
+            token: None,
+            client: None,
+        },
+        burst: Some(DistributedQuotaWindow {
+            requests: 9_007_199_254_740_991,
+            window_secs: 1,
+        }),
+        sustained: None,
+    }];
+    resilience
+        .validate()
+        .expect("Redis accepts the largest exact Lua integer limit");
+    resilience.quota.policies[0]
+        .burst
+        .as_mut()
+        .expect("burst window")
+        .requests += 1;
+
+    assert_eq!(
+        resilience
+            .validate()
+            .expect_err("Redis cannot represent this limit exactly"),
+        "resilience.quota.policies['large-limit'].burst.requests must be at most 9007199254740991 for kind=redis"
+    );
+
+    resilience.quota.backend = QuotaCounterBackend::InMemory {
+        key_prefix: "impulse:quota".to_string(),
+    };
+    resilience
+        .validate()
+        .expect("in-memory quota keeps the full u64 limit range");
+}
+
+#[test]
 fn resilience_validate_rejects_invalid_quota_local_fallback_settings() {
     let unsupported_backend = Resilience {
         quota: QuotaPolicyConfig {
