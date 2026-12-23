@@ -75,7 +75,9 @@ fn extract_cookie_value<'a>(cookie_header: &'a str, cookie_name: &str) -> Option
         if part.is_empty() {
             continue;
         }
-        let (name, value) = part.split_once('=')?;
+        let Some((name, value)) = part.split_once('=') else {
+            continue;
+        };
         if name.trim() == cookie_name {
             let value = value.trim();
             if value.is_empty() {
@@ -94,7 +96,9 @@ fn extract_query_param<'a>(path: &'a str, param: &str) -> Option<&'a str> {
         if entry.is_empty() {
             continue;
         }
-        let (name, value) = entry.split_once('=')?;
+        let Some((name, value)) = entry.split_once('=') else {
+            continue;
+        };
         if name == param && !value.is_empty() {
             return Some(value);
         }
@@ -435,6 +439,37 @@ mod tests {
         }
         assert_eq!(
             super::extract_query_param("/api?tenant=lower", "Tenant"),
+            None
+        );
+    }
+
+    #[test]
+    fn query_key_extraction_skips_valueless_components() {
+        for path in [
+            "/orders?flag&tenant=west",
+            "/orders?a&b&c&tenant=west",
+            "/orders?tenant&tenant=west",
+            "/orders?tenant=west&flag",
+        ] {
+            assert_eq!(super::extract_query_param(path, "tenant"), Some("west"));
+        }
+    }
+
+    #[test]
+    fn cookie_key_extraction_skips_valueless_components() {
+        for cookie_header in [
+            "flag; tenant=west",
+            "a; b; tenant=west",
+            "tenant; tenant=west",
+            "tenant=west; flag",
+        ] {
+            assert_eq!(
+                super::extract_cookie_value(cookie_header, "tenant"),
+                Some("west")
+            );
+        }
+        assert_eq!(
+            super::extract_cookie_value("tenant=; tenant=west", "tenant"),
             None
         );
     }
