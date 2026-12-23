@@ -254,16 +254,23 @@ impl RedisDistributedQuotaCounterStore {
         policy_name: &str,
         composite_key: &str,
     ) -> Result<OwnedSemaphorePermit, QuotaCounterBackendError> {
-        self.max_inflight
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| QuotaCounterBackendError {
-                policy_name: Some(policy_name.to_string()),
-                composite_key: Some(composite_key.to_string()),
-                kind: QuotaCounterBackendErrorKind::Unavailable,
-                detail: Some("redis quota inflight limiter is closed".to_string()),
-            })
+        timeout(
+            self.command_timeout,
+            self.max_inflight.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| QuotaCounterBackendError {
+            policy_name: Some(policy_name.to_string()),
+            composite_key: Some(composite_key.to_string()),
+            kind: QuotaCounterBackendErrorKind::PermitWaitTimeout,
+            detail: Some("redis quota permit wait timed out".to_string()),
+        })?
+        .map_err(|_| QuotaCounterBackendError {
+            policy_name: Some(policy_name.to_string()),
+            composite_key: Some(composite_key.to_string()),
+            kind: QuotaCounterBackendErrorKind::Unavailable,
+            detail: Some("redis quota inflight limiter is closed".to_string()),
+        })
     }
 
     async fn connection(
@@ -558,7 +565,7 @@ fn classify_redis_error(error: &RedisError) -> QuotaCounterBackendErrorKind {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, time::Duration};
+    use std::{collections::HashSet, sync::Arc, time::Duration};
 
     use impulse_contracts::RouteId;
 
@@ -606,6 +613,77 @@ mod tests {
         };
 
         policy.counter_request(composite_key)
+    }
+
+    fn test_store(command_timeout: Duration) -> RedisDistributedQuotaCounterStore {
+        RedisDistributedQuotaCounterStore::new(
+            "redis://127.0.0.1/",
+            "impulse:quota:test",
+            Duration::from_millis(20),
+            command_timeout,
+            1,
+        )
+        .expect("Redis URL should parse without connecting")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn redis_permit_wait_times_out_and_released_capacity_is_reusable() {
+        let store = test_store(Duration::from_millis(20));
+        let held = store
+            .acquire_inflight_permit("tenant-quota", "key")
+            .await
+            .expect("first permit should be available");
+
+        let started = tokio::time::Instant::now();
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            store.acquire_inflight_permit("tenant-quota", "key"),
+        )
+        .await
+        .expect("permit acquisition should honor its configured timeout")
+        .expect_err("saturated permit queue should time out");
+        assert_eq!(error.kind, QuotaCounterBackendErrorKind::PermitWaitTimeout);
+        assert_eq!(
+            error.detail.as_deref(),
+            Some("redis quota permit wait timed out")
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        drop(held);
+        assert!(
+            store
+                .acquire_inflight_permit("tenant-quota", "key")
+                .await
+                .is_ok(),
+            "a released permit should be immediately reusable"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_redis_permit_waiter_does_not_leak_capacity() {
+        let store = Arc::new(test_store(Duration::from_secs(1)));
+        let held = store
+            .acquire_inflight_permit("tenant-quota", "key")
+            .await
+            .expect("first permit should be available");
+        let waiting_store = Arc::clone(&store);
+        let waiter = tokio::spawn(async move {
+            waiting_store
+                .acquire_inflight_permit("tenant-quota", "key")
+                .await
+        });
+        tokio::task::yield_now().await;
+        waiter.abort();
+        let _ = waiter.await;
+
+        drop(held);
+        assert!(
+            store
+                .acquire_inflight_permit("tenant-quota", "key")
+                .await
+                .is_ok(),
+            "cancelling a queued waiter should not consume the released permit"
+        );
     }
 
     #[test]

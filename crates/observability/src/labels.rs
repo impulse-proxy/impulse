@@ -246,6 +246,7 @@ impl QuotaPolicyReason {
 pub enum QuotaBackendHealthReason {
     Available,
     Timeout,
+    PermitWaitTimeout,
     Unavailable,
     Error,
 }
@@ -256,6 +257,7 @@ impl QuotaBackendHealthReason {
         match self {
             Self::Available => "available",
             Self::Timeout => "timeout",
+            Self::PermitWaitTimeout => "permit_wait_timeout",
             Self::Unavailable => "unavailable",
             Self::Error => "error",
         }

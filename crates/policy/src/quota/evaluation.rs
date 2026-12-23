@@ -67,13 +67,14 @@ async fn evaluate_quota_policy(
                 false,
                 None,
                 None,
+                None,
             );
             return decision;
         }
     };
 
     let backend_mode = runtime.backend.backend_kind();
-    let (decision, backend_observed, backend_mode, backend_error_detail) = match backend
+    let outcome = match backend
         .evaluate(policy.counter_request(composite_key))
         .await
     {
@@ -85,6 +86,7 @@ async fn evaluate_quota_policy(
                 }),
                 true,
                 outcome.backend_metadata.backend_kind,
+                None,
                 None,
             ),
             QuotaCounterEvaluationDecision::Denied(reason) => (
@@ -100,11 +102,13 @@ async fn evaluate_quota_policy(
                 true,
                 outcome.backend_metadata.backend_kind,
                 None,
+                None,
             ),
         },
         Err(error) => {
             let deny_reason = error.deny_reason();
             let error_detail = error.detail.clone();
+            let error_kind = Some(error.kind);
             let decision = match runtime.backend_failure_policy {
                 QuotaBackendFailurePolicy::FailOpen => {
                     QuotaDecision::FailedOpen(QuotaBackendFailure {
@@ -119,10 +123,18 @@ async fn evaluate_quota_policy(
                     })
                 }
             };
-            (decision, true, backend_mode.to_string(), error_detail)
+            (
+                decision,
+                true,
+                backend_mode.to_string(),
+                error_detail,
+                error_kind,
+            )
         }
     };
 
+    let (decision, backend_observed, backend_mode, backend_error_detail, backend_error_kind) =
+        outcome;
     observe_quota_policy_outcome(
         runtime,
         Some(policy),
@@ -131,6 +143,7 @@ async fn evaluate_quota_policy(
         backend_observed,
         Some(backend_mode.as_str()),
         backend_error_detail,
+        backend_error_kind,
     );
     decision
 }
