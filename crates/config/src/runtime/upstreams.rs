@@ -181,10 +181,10 @@ impl RuntimeBackend {
                 "upstream '{upstream_name}' contains an empty backend id"
             )));
         }
-        if backend.address.trim().is_empty() {
+        if let Some(reason) = crate::policy_helpers::address_text_error(&backend.address) {
             return Err(RuntimeConfigError::ConfigInvalid(format!(
-                "backend '{}' in upstream '{}' has an empty address",
-                backend.id, upstream_name
+                "backend '{}' in upstream '{}' address {reason}",
+                backend.id, upstream_name,
             )));
         }
 
@@ -786,7 +786,7 @@ pub(super) fn normalize_sni_server_name(raw: &str) -> Option<String> {
 mod tests {
     use std::collections::HashMap;
 
-    use super::normalize_upstreams;
+    use super::{RuntimeBackend, normalize_upstreams};
     use crate::{
         config::{
             ApiKeyAuth, Backend, Config, ExternalAuth, ExternalAuthFailureMode,
@@ -846,6 +846,23 @@ mod tests {
             resilience: Resilience::default(),
             security: Default::default(),
         }
+    }
+
+    #[test]
+    fn runtime_backend_rejects_surrounding_address_whitespace() {
+        let mut api = upstream(None, "/", None);
+        api.backends[0].address = " http://127.0.0.1:7001".to_string();
+
+        let err = RuntimeBackend::normalize("api", &api.backends[0])
+            .expect_err("padded backend address must fail");
+
+        assert_eq!(
+            err,
+            RuntimeConfigError::ConfigInvalid(
+                "backend 'b1' in upstream 'api' address must not have leading or trailing whitespace"
+                    .to_string()
+            )
+        );
     }
 
     #[test]

@@ -7,6 +7,11 @@ impl RuntimeListener {
         listen: Listen,
         label: &str,
     ) -> Result<Self, RuntimeConfigError> {
+        if let Some(reason) = crate::policy_helpers::address_text_error(&listen.address) {
+            return Err(RuntimeConfigError::ConfigInvalid(format!(
+                "{label}.address {reason}"
+            )));
+        }
         let tls = RuntimeListenerTls::normalize(&listen, label)?;
         Ok(Self {
             index,

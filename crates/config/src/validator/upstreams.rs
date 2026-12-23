@@ -5,7 +5,7 @@ use crate::validator::{
     auth::validate_upstream_auth,
     helpers::{
         normalize_route_host, normalized_route_method, valid_route_host_pattern,
-        valid_static_host_header, validate_upstream_tls,
+        valid_static_host_header, validate_address_text, validate_upstream_tls,
     },
 };
 
@@ -176,12 +176,13 @@ pub(super) fn validate_upstreams(config: &Config) -> bool {
                 validation_error!("Backend ID is empty in upstream '{}'", upstream_name);
                 return false;
             }
-            if backend.address.is_empty() {
-                validation_error!(
-                    "Backend address is empty for backend '{}' in upstream '{}'",
-                    backend.id,
-                    upstream_name
-                );
+            if !validate_address_text(
+                &backend.address,
+                &format!(
+                    "Backend address for backend '{}' in upstream '{}'",
+                    backend.id, upstream_name
+                ),
+            ) {
                 return false;
             }
 

@@ -1021,7 +1021,7 @@ mod tests {
             Listen {
                 protocol: "http3".to_string(),
                 port: 8443,
-                address: " localhost ".to_string(),
+                address: "localhost".to_string(),
                 tls: Tls {
                     cert: "/tmp/tls/dup-2.pem".to_string(),
                     key: "/tmp/tls/dup-2.key".to_string(),
@@ -1035,7 +1035,21 @@ mod tests {
         assert_eq!(err.category(), "listener_bind_conflict");
         assert_eq!(
             err.to_string(),
-            "listener_bind_conflict:  localhost :8443 (listener #1) duplicates LOCALHOST:8443 (listener #0) on  localhost :8443"
+            "listener_bind_conflict: localhost:8443 (listener #1) duplicates LOCALHOST:8443 (listener #0) on localhost:8443"
+        );
+    }
+
+    #[test]
+    fn runtime_listener_rejects_surrounding_address_whitespace() {
+        let mut config = sample_config();
+        config.listen.address = " 127.0.0.1".to_string();
+
+        let err = runtime_listeners(&config).expect_err("padded listener address must fail");
+
+        assert_eq!(err.category(), "config_invalid");
+        assert!(
+            err.to_string()
+                .contains("listen.address must not have leading or trailing whitespace")
         );
     }
 
