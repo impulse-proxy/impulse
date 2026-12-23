@@ -375,7 +375,7 @@ fn validate_registered_claims(
         .get("exp")
         .and_then(Value::as_u64)
         .ok_or_else(|| JwtValidationFailure::new(JwtValidationFailureReason::MissingExpiration))?;
-    if now_secs > exp.saturating_add(policy.clock_skew_seconds) {
+    if now_secs >= exp.saturating_add(policy.clock_skew_seconds) {
         return Err(JwtValidationFailure::new(
             JwtValidationFailureReason::TokenExpired,
         ));
@@ -518,6 +518,21 @@ mod tests {
         }
     }
 
+    fn claim_policy(clock_skew_seconds: u64) -> JwtPolicyInput<'static> {
+        JwtPolicyInput {
+            allowed_algorithms: hs256_allowed(),
+            issuer: None,
+            issuers: &[],
+            audience: None,
+            audiences: &[],
+            clock_skew_seconds,
+        }
+    }
+
+    fn claims(exp: u64) -> Value {
+        serde_json::json!({"exp": exp})
+    }
+
     #[test]
     fn parse_jose_header_accepts_headers_without_critical_parameters() {
         let parsed =
@@ -585,5 +600,43 @@ mod tests {
                 .reason,
             JwtValidationFailureReason::UnsupportedCriticalHeaderParameter
         );
+    }
+
+    #[test]
+    fn registered_claims_expiration_boundary_respects_clock_skew() {
+        let claims = claims(100);
+        let at_99 = UNIX_EPOCH + std::time::Duration::from_secs(99);
+        let at_100 = UNIX_EPOCH + std::time::Duration::from_secs(100);
+
+        assert!(validate_registered_claims(claim_policy(0), &claims, at_99).is_ok());
+        assert_eq!(
+            validate_registered_claims(claim_policy(0), &claims, at_100)
+                .expect_err("token expires at exp")
+                .reason,
+            JwtValidationFailureReason::TokenExpired
+        );
+    }
+
+    #[test]
+    fn registered_claims_expiration_boundary_includes_clock_skew() {
+        let claims = claims(100);
+        let at_104 = UNIX_EPOCH + std::time::Duration::from_secs(104);
+        let at_105 = UNIX_EPOCH + std::time::Duration::from_secs(105);
+
+        assert!(validate_registered_claims(claim_policy(5), &claims, at_104).is_ok());
+        assert_eq!(
+            validate_registered_claims(claim_policy(5), &claims, at_105)
+                .expect_err("token expires at exp plus skew")
+                .reason,
+            JwtValidationFailureReason::TokenExpired
+        );
+    }
+
+    #[test]
+    fn registered_claims_not_before_and_issued_at_accept_their_skew_boundary() {
+        let claims = serde_json::json!({"exp": 200, "nbf": 105, "iat": 105});
+        let now = UNIX_EPOCH + std::time::Duration::from_secs(100);
+
+        assert!(validate_registered_claims(claim_policy(5), &claims, now).is_ok());
     }
 }
