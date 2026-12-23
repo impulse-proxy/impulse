@@ -239,8 +239,7 @@ pub(super) fn validate_listen_config(listen: &Listen, field_prefix: &str) -> boo
         return false;
     }
 
-    if listen.address.is_empty() {
-        validation_error!("{} address is empty", field_prefix);
+    if !validate_address_text(&listen.address, &format!("{field_prefix}.address")) {
         return false;
     }
 
@@ -354,6 +353,14 @@ pub(super) fn validate_listen_config(listen: &Listen, field_prefix: &str) -> boo
         }
     }
 
+    true
+}
+
+pub(super) fn validate_address_text(address: &str, field_name: &str) -> bool {
+    if let Some(reason) = crate::policy_helpers::address_text_error(address) {
+        validation_error!("{} {}", field_name, reason);
+        return false;
+    }
     true
 }
 

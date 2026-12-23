@@ -5,7 +5,7 @@ use crate::validator::{
     control_plane::validate_control_api_security,
     helpers::{
         is_loopback_bind_address, is_valid_connect_authority, is_valid_http_token,
-        is_valid_request_key_spec, validate_listen_config,
+        is_valid_request_key_spec, validate_address_text, validate_listen_config,
     },
 };
 
@@ -739,10 +739,10 @@ fn validate_resilience(config: &Config) -> bool {
 
 fn validate_observability(config: &Config) -> bool {
     if config.observability.metrics.enabled {
-        if config.observability.metrics.address.is_empty() {
-            validation_error!(
-                "observability.metrics.address cannot be empty when metrics are enabled"
-            );
+        if !validate_address_text(
+            &config.observability.metrics.address,
+            "observability.metrics.address",
+        ) {
             return false;
         }
         if config.observability.metrics.port == 0 {
@@ -784,10 +784,10 @@ fn validate_observability(config: &Config) -> bool {
     }
 
     if config.observability.control_api.enabled {
-        if config.observability.control_api.address.is_empty() {
-            validation_error!(
-                "observability.control_api.address cannot be empty when control_api is enabled"
-            );
+        if !validate_address_text(
+            &config.observability.control_api.address,
+            "observability.control_api.address",
+        ) {
             return false;
         }
         if config.observability.control_api.port == 0 {
