@@ -428,9 +428,14 @@ pub(crate) fn is_valid_https_or_loopback_http_url(value: &str) -> bool {
         return false;
     };
 
+    let authority_has_no_userinfo = uri
+        .authority()
+        .is_some_and(|authority| !authority.as_str().contains('@'));
     match uri.scheme_str() {
-        Some("https") => uri.authority().is_some(),
-        Some("http") => uri.host().is_some_and(is_loopback_bind_address),
+        Some("https") => authority_has_no_userinfo,
+        Some("http") => {
+            authority_has_no_userinfo && uri.host().is_some_and(is_loopback_bind_address)
+        }
         _ => false,
     }
 }

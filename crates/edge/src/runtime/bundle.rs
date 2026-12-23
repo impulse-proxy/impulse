@@ -1397,16 +1397,7 @@ mod tests {
                 external_auth.change,
                 crate::runtime::activation::ReloadChangeKind::Modified
             );
-            assert!(
-                external_auth
-                    .summary
-                    .contains("auth-before.example.com/check")
-            );
-            assert!(
-                external_auth
-                    .summary
-                    .contains("auth-after.example.com/check")
-            );
+            assert!(external_auth.summary.contains("external=http("));
             assert!(external_auth.summary.contains("sensitive_values=changed"));
             assert!(!external_auth.summary.contains("old-url-secret-sentinel"));
             assert!(!external_auth.summary.contains("new-url-secret-sentinel"));

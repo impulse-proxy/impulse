@@ -347,13 +347,22 @@ fn auth_secret_material_changed(current: &RuntimeBundle, next: &RuntimeBundle) -
         if let Some(external_auth) = &auth.external_auth {
             match external_auth {
                 impulse_config::runtime::RuntimeExternalAuth::Http {
-                    request_headers, ..
-                } => secrets.extend(request_headers.iter().map(|header| header.value.clone())),
+                    endpoint,
+                    request_headers,
+                    ..
+                } => {
+                    secrets.push(endpoint.clone());
+                    secrets.extend(request_headers.iter().map(|header| header.value.clone()));
+                }
                 impulse_config::runtime::RuntimeExternalAuth::Oidc {
+                    discovery_url,
+                    issuer_url,
                     client_secret,
                     request_headers,
                     ..
                 } => {
+                    secrets.extend(discovery_url.iter().cloned());
+                    secrets.extend(issuer_url.iter().cloned());
                     secrets.extend(client_secret.iter().cloned());
                     secrets.extend(request_headers.iter().map(|header| header.value.clone()));
                 }
@@ -573,18 +582,36 @@ fn summarize_auth_admission_resilience(bundle: &RuntimeBundle) -> String {
                 .jwt
                 .as_ref()
                 .is_some_and(|jwt| jwt.jwks_url.is_some());
+            let external_auth_summary = match upstream.policy.upstream_auth.external_auth.as_ref() {
+                Some(impulse_config::runtime::RuntimeExternalAuth::Http {
+                    timeout,
+                    failure_mode,
+                    ..
+                }) => format!(
+                    "http(timeout_ms={},failure_mode={failure_mode:?})",
+                    timeout.as_millis()
+                ),
+                Some(impulse_config::runtime::RuntimeExternalAuth::Oidc {
+                    timeout,
+                    failure_mode,
+                    ..
+                }) => format!(
+                    "oidc(timeout_ms={},failure_mode={failure_mode:?})",
+                    timeout.as_millis()
+                ),
+                None => "none".to_string(),
+            };
             format!(
-                "{}:api_key={}:jwt={}:jwt_mode={}:jwt_algs={}:jwks_configured={}:external={}:scopes={}:roles={}:auth={:?}",
+                "{}:api_key={}:jwt={}:jwt_mode={}:jwt_algs={}:jwks_configured={}:external={}:scopes={}:roles={}",
                 name,
                 upstream.policy.upstream_auth.api_key.is_some(),
                 upstream.policy.upstream_auth.jwt.is_some(),
                 jwt_mode,
                 jwt_algorithms,
                 jwks_configured,
-                upstream.policy.upstream_auth.external_auth.is_some(),
+                external_auth_summary,
                 upstream.policy.upstream_auth.required_scopes.join(","),
                 upstream.policy.upstream_auth.required_roles.join(","),
-                upstream.policy.upstream_auth,
             )
         })
         .collect::<Vec<_>>();

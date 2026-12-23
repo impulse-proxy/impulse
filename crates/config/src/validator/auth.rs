@@ -161,7 +161,7 @@ pub(super) fn validate_upstream_auth(
             } => {
                 if !is_valid_https_or_loopback_http_url(endpoint) {
                     validation_error!(
-                        "upstream '{}' auth.external_auth.http.endpoint must be an absolute https URL or loopback http URL",
+                        "upstream '{}' auth.external_auth.http.endpoint must be an absolute https URL or loopback http URL without user information",
                         upstream_name
                     );
                     return false;
@@ -213,7 +213,7 @@ pub(super) fn validate_upstream_auth(
                     && !is_valid_https_or_loopback_http_url(discovery_url)
                 {
                     validation_error!(
-                        "upstream '{}' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL",
+                        "upstream '{}' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL without user information",
                         upstream_name
                     );
                     return false;
@@ -223,7 +223,7 @@ pub(super) fn validate_upstream_auth(
                     && !is_valid_https_or_loopback_http_url(issuer_url)
                 {
                     validation_error!(
-                        "upstream '{}' auth.external_auth.oidc.issuer_url must be an absolute https URL or loopback http URL",
+                        "upstream '{}' auth.external_auth.oidc.issuer_url must be an absolute https URL or loopback http URL without user information",
                         upstream_name
                     );
                     return false;
