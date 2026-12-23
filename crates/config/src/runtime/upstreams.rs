@@ -417,7 +417,7 @@ fn validate_upstream_policy(
                 let valid_endpoint = is_valid_https_or_loopback_http_url(endpoint);
                 if !valid_endpoint {
                     return Err(RuntimeConfigError::ConfigInvalid(format!(
-                        "upstream '{upstream_name}' auth.external_auth.http.endpoint must be an absolute https URL or loopback http URL"
+                        "upstream '{upstream_name}' auth.external_auth.http.endpoint must be an absolute https URL or loopback http URL without user information"
                     )));
                 }
                 validate_runtime_external_auth_headers(
@@ -459,7 +459,7 @@ fn validate_upstream_policy(
                     let valid_discovery_url = is_valid_https_or_loopback_http_url(discovery_url);
                     if !discovery_url.trim().is_empty() && !valid_discovery_url {
                         return Err(RuntimeConfigError::ConfigInvalid(format!(
-                            "upstream '{upstream_name}' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL"
+                            "upstream '{upstream_name}' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL without user information"
                         )));
                     }
                 }
@@ -467,7 +467,7 @@ fn validate_upstream_policy(
                     let valid_issuer_url = is_valid_https_or_loopback_http_url(issuer_url);
                     if !issuer_url.trim().is_empty() && !valid_issuer_url {
                         return Err(RuntimeConfigError::ConfigInvalid(format!(
-                            "upstream '{upstream_name}' auth.external_auth.oidc.issuer_url must be an absolute https URL or loopback http URL"
+                            "upstream '{upstream_name}' auth.external_auth.oidc.issuer_url must be an absolute https URL or loopback http URL without user information"
                         )));
                     }
                 }
@@ -1015,7 +1015,7 @@ mod tests {
         assert_eq!(
             err,
             RuntimeConfigError::ConfigInvalid(
-                "upstream 'api' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL"
+                "upstream 'api' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL without user information"
                     .to_string()
             )
         );

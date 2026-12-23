@@ -28,6 +28,30 @@ fn normalize_nonempty_string_vec(
     Ok(normalized)
 }
 
+fn safe_auth_url(value: &str) -> String {
+    let base = value.split(['?', '#']).next().unwrap_or_default();
+    let Ok(uri) = base.parse::<http::Uri>() else {
+        return "<invalid-url>".to_string();
+    };
+    let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
+        return "<invalid-url>".to_string();
+    };
+    let host = authority.host();
+    if host.is_empty() {
+        return "<invalid-url>".to_string();
+    }
+    let host = if host.starts_with('[') || !host.contains(':') {
+        host.to_string()
+    } else {
+        format!("[{host}]")
+    };
+    let port = authority
+        .port_u16()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    format!("{scheme}://{host}{port}{}", uri.path())
+}
+
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct RuntimeApiKeyAuth {
     pub header_name: String,
@@ -585,7 +609,7 @@ impl std::fmt::Debug for RuntimeExternalAuth {
                 failure_mode,
             } => formatter
                 .debug_struct("RuntimeExternalAuth::Http")
-                .field("endpoint", endpoint)
+                .field("endpoint", &safe_auth_url(endpoint))
                 .field("request_headers", request_headers)
                 .field("response_header_allowlist", response_header_allowlist)
                 .field("timeout", timeout)
@@ -604,8 +628,11 @@ impl std::fmt::Debug for RuntimeExternalAuth {
                 failure_mode,
             } => formatter
                 .debug_struct("RuntimeExternalAuth::Oidc")
-                .field("discovery_url", discovery_url)
-                .field("issuer_url", issuer_url)
+                .field(
+                    "discovery_url",
+                    &discovery_url.as_deref().map(safe_auth_url),
+                )
+                .field("issuer_url", &issuer_url.as_deref().map(safe_auth_url))
                 .field("client_id", client_id)
                 .field("client_secret", &"<redacted>")
                 .field("audience", audience)
@@ -634,7 +661,7 @@ impl RuntimeExternalAuth {
             } => {
                 if !is_valid_https_or_loopback_http_url(endpoint) {
                     return Err(config_invalid(format!(
-                        "upstream '{upstream_name}' auth.external_auth.http.endpoint must be an absolute https URL or loopback http URL"
+                        "upstream '{upstream_name}' auth.external_auth.http.endpoint must be an absolute https URL or loopback http URL without user information"
                     )));
                 }
                 if *timeout_ms == 0 {
@@ -683,7 +710,7 @@ impl RuntimeExternalAuth {
                     && !is_valid_https_or_loopback_http_url(discovery_url)
                 {
                     return Err(config_invalid(format!(
-                        "upstream '{upstream_name}' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL"
+                        "upstream '{upstream_name}' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL without user information"
                     )));
                 }
                 if let Some(issuer_url) = issuer_url.as_deref()
@@ -691,7 +718,7 @@ impl RuntimeExternalAuth {
                     && !is_valid_https_or_loopback_http_url(issuer_url)
                 {
                     return Err(config_invalid(format!(
-                        "upstream '{upstream_name}' auth.external_auth.oidc.issuer_url must be an absolute https URL or loopback http URL"
+                        "upstream '{upstream_name}' auth.external_auth.oidc.issuer_url must be an absolute https URL or loopback http URL without user information"
                     )));
                 }
                 let client_id = client_id.trim();
@@ -897,6 +924,40 @@ mod tests {
     }
 
     #[test]
+    fn external_auth_debug_redacts_url_userinfo_query_and_fragment() {
+        let url = "https://user:password-sentinel@issuer.example/path?token=abc#frag";
+        let http = RuntimeExternalAuth::Http {
+            endpoint: url.to_string(),
+            request_headers: Vec::new(),
+            response_header_allowlist: Vec::new(),
+            timeout: Duration::from_secs(1),
+            failure_mode: RuntimeExternalAuthFailureMode::FailClosed,
+        };
+        let oidc = RuntimeExternalAuth::Oidc {
+            discovery_url: Some(url.to_string()),
+            issuer_url: Some(url.to_string()),
+            client_id: "client-1".to_string(),
+            client_secret: None,
+            audience: None,
+            scopes: Vec::new(),
+            request_headers: Vec::new(),
+            response_header_allowlist: Vec::new(),
+            timeout: Duration::from_secs(1),
+            failure_mode: RuntimeExternalAuthFailureMode::FailClosed,
+        };
+
+        for debug in [format!("{http:?}"), format!("{oidc:?}")] {
+            assert!(debug.contains("https://issuer.example/path"));
+            for sensitive in ["user:", "password-sentinel", "token=abc", "#frag"] {
+                assert!(
+                    !debug.contains(sensitive),
+                    "debug leaked {sensitive}: {debug}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn api_key_auth_normalization_trims_header_and_keys() {
         let api_key = ApiKeyAuth {
             header_name: "  x-api-key  ".to_string(),
@@ -1080,7 +1141,7 @@ mod tests {
 
         assert_config_invalid(
             err,
-            "upstream 'payments' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL",
+            "upstream 'payments' auth.external_auth.oidc.discovery_url must be an absolute https URL or loopback http URL without user information",
         );
     }
 
