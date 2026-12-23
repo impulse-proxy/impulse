@@ -296,6 +296,151 @@ fn accepts_ipv6_listener_bind_address() {
 }
 
 #[test]
+fn rejects_empty_or_whitespace_listener_addresses_and_padded_addresses() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+
+    for address in ["", "   ", "\t", " 127.0.0.1", "127.0.0.1 "] {
+        let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.listen.address = address.to_string();
+
+        let err = validate(&cfg).expect_err("invalid listener address must fail");
+        assert!(err.to_string().contains("listen.address"), "{err}");
+        if address.trim().is_empty() {
+            assert!(
+                err.to_string().contains("must not be empty or whitespace"),
+                "{err}"
+            );
+        } else {
+            assert!(
+                err.to_string()
+                    .contains("must not have leading or trailing whitespace"),
+                "{err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_empty_or_whitespace_metrics_addresses_and_padded_addresses() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+
+    for address in ["", "   ", "\t", " 127.0.0.1", "127.0.0.1 "] {
+        let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.observability.metrics.enabled = true;
+        cfg.observability.metrics.address = address.to_string();
+
+        let err = validate(&cfg).expect_err("invalid metrics address must fail");
+        assert!(
+            err.to_string().contains("observability.metrics.address"),
+            "{err}"
+        );
+        if address.trim().is_empty() {
+            assert!(
+                err.to_string().contains("must not be empty or whitespace"),
+                "{err}"
+            );
+        } else {
+            assert!(
+                err.to_string()
+                    .contains("must not have leading or trailing whitespace"),
+                "{err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_empty_or_whitespace_control_api_addresses_and_padded_addresses() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+
+    for address in ["", "   ", "\t", " 127.0.0.1", "127.0.0.1 "] {
+        let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.observability.control_api.enabled = true;
+        cfg.observability.control_api.auth_token = Some("test-token".to_string());
+        cfg.observability.control_api.address = address.to_string();
+
+        let err = validate(&cfg).expect_err("invalid control API address must fail");
+        assert!(
+            err.to_string()
+                .contains("observability.control_api.address"),
+            "{err}"
+        );
+        if address.trim().is_empty() {
+            assert!(
+                err.to_string().contains("must not be empty or whitespace"),
+                "{err}"
+            );
+        } else {
+            assert!(
+                err.to_string()
+                    .contains("must not have leading or trailing whitespace"),
+                "{err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn accepts_normal_listener_metrics_and_control_api_addresses() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+
+    for address in ["127.0.0.1", "::1", "localhost"] {
+        let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.listen.address = address.to_string();
+        assert!(validate(&cfg).is_ok(), "listener address {address:?}");
+
+        cfg.observability.metrics.enabled = true;
+        cfg.observability.metrics.address = address.to_string();
+        assert!(validate(&cfg).is_ok(), "metrics address {address:?}");
+
+        cfg.observability.control_api.enabled = true;
+        cfg.observability.control_api.address = address.to_string();
+        cfg.observability.control_api.auth_token = Some("test-token".to_string());
+        assert!(validate(&cfg).is_ok(), "control API address {address:?}");
+    }
+}
+
+#[test]
+fn rejects_empty_or_whitespace_and_padded_backend_addresses_during_validation() {
+    let dir = tempdir().expect("tempdir");
+    let (cert, key) = write_test_certs(dir.path());
+
+    for address in [
+        "",
+        "   ",
+        "\t",
+        " http://127.0.0.1:8080",
+        "http://127.0.0.1:8080 ",
+    ] {
+        let mut cfg = base_config(&cert.to_string_lossy(), &key.to_string_lossy());
+        cfg.upstream
+            .get_mut("test_upstream")
+            .expect("upstream")
+            .backends[0]
+            .address = address.to_string();
+
+        let err = validate(&cfg).expect_err("invalid backend address must fail");
+        assert!(err.to_string().contains("Backend address"), "{err}");
+        if address.trim().is_empty() {
+            assert!(
+                err.to_string().contains("must not be empty or whitespace"),
+                "{err}"
+            );
+        } else {
+            assert!(
+                err.to_string()
+                    .contains("must not have leading or trailing whitespace"),
+                "{err}"
+            );
+        }
+    }
+}
+
+#[test]
 fn yaml_parse_applies_external_auth_defaults() {
     let dir = tempdir().expect("tempdir");
     let (cert, key) = write_test_certs(dir.path());
