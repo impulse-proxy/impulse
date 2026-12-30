@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-30
+
+### Fixed
+
+- Control API audit events written to the application Log target no longer block request workers. When the 1,024-entry audit queue is full the record is dropped and counted in `impulse_control_api_audit_event_drops`, and dropping the writer during runtime teardown no longer waits for a stalled file write.
+- JWT validation rejects a token at its expiration second. A token is now expired when the current time is at or past `exp` plus the configured clock skew; before, it was still accepted during that second. `nbf` and `iat` behave as before.
+- Redis quota evaluations wait at most `command_timeout_ms` for an in-flight permit. When `max_inflight` is saturated, the request now follows the policy's `fail_open` or `fail_closed` setting, with the deny reason `backend_timeout`, instead of waiting without a bound. The quota backend health metric has a new `permit_wait_timeout` reason to tell saturation from a slow command.
+- Redis quota limits keep exact integers. `requests` above 9,007,199,254,740,991 (2^53 - 1) is rejected for `kind: redis` when the configuration loads; before, values above `i64::MAX` wrapped negative and denied every request, and values from 100000000000000 upward made the evaluation fail on a parse error. The Lua script formats numbers exactly and refuses a counter beyond the exact range. The in-memory backend still accepts the full `u64` range.
+- Credentials in URLs no longer reach logs or reload summaries. A `jwks_url` with user information is rejected at validation, the JWKS endpoint in logs is rebuilt as `scheme://host[:port]/path`, and the debug output of the JWT and external-auth settings hides the URLs. External-auth and OIDC URLs with user information are rejected, and reload previews and history list the external-auth mode, timeout and failure mode instead of the URL, while still marking that sensitive values changed.
+- The control API client-auth CA directory is bounded, like the backend CA directory already was: at most 256 directory entries, 16 MiB of PEM in total and 1 MiB per file, enforced while enumerating and in both validation and TLS setup. All three CA directory loaders now share one reader. A directory whose files contain no certificate blocks now fails with "no CA certificates were loaded".
+- Listener, metrics, control API and backend addresses that are empty, whitespace only or padded with leading or trailing whitespace are rejected at validation with the field name in the message. Before, a whitespace-only value passed validation and failed later at bind time.
+- Load-balancing keys of the form `query:<name>` and `cookie:<name>` skip components without `=` (for example `/orders?flag&tenant=west` or `flag; tenant=west`) and keep looking, instead of giving up and falling back to the default key.
+
+### Compatibility
+
+- Configurations that set a Redis quota `requests` above 9007199254740991, put user information in `jwks_url` or in an external-auth or OIDC URL, use a client-auth CA directory with more than 256 entries or 16 MiB of PEM, or pad a listener, metrics, control API or backend address with whitespace now fail validation at startup. Existing YAML without these cases loads as before.
+- A JWT whose `exp` equals the current second is rejected one second earlier than before.
+- Control API audit events can now be dropped when the audit queue is full. Alert on `impulse_control_api_audit_event_drops` if you rely on the audit log.
+- Requests keyed on a query or cookie parameter that follows a valueless component now resolve to their real key, so some traffic may move to a different backend than the fallback key chose before.
+- Redis quota saturation now yields fail-open or fail-closed decisions after at most `command_timeout_ms` of waiting.
+
 ## [0.8.3] - 2026-12-20
 
 ### Fixed
