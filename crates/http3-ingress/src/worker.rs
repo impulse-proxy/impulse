@@ -55,6 +55,7 @@ impl ShutdownSignal {
 pub struct ListenerWorkerGroupConfig {
     pub worker_count: usize,
     pub shard_count: usize,
+    pub reuseport: bool,
     pub shard_queue_capacity: usize,
     pub shard_queue_max_bytes: usize,
     pub pin_http3_workers: bool,
@@ -237,6 +238,7 @@ struct PacketRouteTarget {
 }
 
 fn packet_route_targets() -> &'static RwLock<HashMap<PacketRouteId, PacketRouteTarget>> {
+    // Process-wide routing keeps CIDs valid across reuseport sockets and overlapping reloads.
     static TARGETS: OnceLock<RwLock<HashMap<PacketRouteId, PacketRouteTarget>>> = OnceLock::new();
     TARGETS.get_or_init(|| RwLock::new(HashMap::new()))
 }
@@ -266,7 +268,7 @@ where
     O: PacketWorkerObserver,
 {
     let shard_count = config.shard_count.max(1);
-    if sockets.len() > 1 || shard_count > 1 {
+    if config.reuseport || sockets.len() > 1 || shard_count > 1 {
         return spawn_routed_packet_worker_group(
             config,
             sockets,
@@ -901,7 +903,7 @@ mod tests {
         not(target_os = "cygwin")
     ))]
     #[test]
-    fn reuseport_dispatch_routes_rebound_peer_to_original_worker_and_shard() {
+    fn reuseport_dispatch_routes_rebound_peer_across_groups_and_shards() {
         let bind = |address| {
             crate::bind_udp_socket(crate::UdpSocketConfig {
                 bind_address: address,
@@ -936,30 +938,34 @@ mod tests {
         };
         let (received_tx, received_rx) = mpsc::channel();
         let shutdown = ShutdownSignal::new();
-        let handles = spawn_packet_worker_group(
-            &ListenerWorkerGroupConfig {
-                worker_count: 2,
-                shard_count: 2,
-                shard_queue_capacity: 16,
-                shard_queue_max_bytes: 4096,
-                pin_http3_workers: false,
-                worker_slot_base: 0,
-            },
-            vec![first_socket, second_socket],
-            WorkerAffinity::from_topology(&topology, 8),
-            {
-                let received = received_tx.clone();
-                move |_| {
-                    Ok(RouteRecordingWorker {
-                        route_id: None,
-                        received: received.clone(),
-                    })
-                }
-            },
-            Arc::new(NoopObserver),
-            shutdown.clone(),
-        )
-        .expect("spawn reuseport packet workers");
+        let spawn_group = |socket, worker_slot_base| {
+            spawn_packet_worker_group(
+                &ListenerWorkerGroupConfig {
+                    worker_count: 1,
+                    shard_count: 2,
+                    reuseport: true,
+                    shard_queue_capacity: 16,
+                    shard_queue_max_bytes: 4096,
+                    pin_http3_workers: false,
+                    worker_slot_base,
+                },
+                vec![socket],
+                WorkerAffinity::from_topology(&topology, 8),
+                {
+                    let received = received_tx.clone();
+                    move |_| {
+                        Ok(RouteRecordingWorker {
+                            route_id: None,
+                            received: received.clone(),
+                        })
+                    }
+                },
+                Arc::new(NoopObserver),
+                shutdown.clone(),
+            )
+        };
+        let mut handles = spawn_group(first_socket, 0).expect("spawn first reuseport group");
+        handles.extend(spawn_group(second_socket, 4).expect("spawn replacement reuseport group"));
 
         let mut initial = vec![0xc0, 0, 0, 0, 1, 8];
         initial.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
@@ -1222,6 +1228,7 @@ mod tests {
             &ListenerWorkerGroupConfig {
                 worker_count: 1,
                 shard_count: 2,
+                reuseport: false,
                 shard_queue_capacity: 8,
                 shard_queue_max_bytes: 4096,
                 pin_http3_workers: false,

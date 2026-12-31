@@ -197,6 +197,7 @@ pub(crate) async fn start_ingress_service_handles(
         &ListenerWorkerGroupConfig {
             worker_count: signature.worker_count,
             shard_count: signature.shard_count,
+            reuseport: signature.reuseport,
             shard_queue_capacity: signature.shard_queue_capacity,
             shard_queue_max_bytes: signature.shard_queue_max_bytes,
             pin_http3_workers: signature.pin_http3_workers,
