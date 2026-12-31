@@ -488,17 +488,17 @@ where
         let handle = thread::Builder::new()
             .name(format!("impulse-data-plane-{worker_idx}-dispatcher"))
             .spawn(move || {
-                run_packet_dispatcher(
+                run_packet_dispatcher(PacketDispatcher {
                     worker_idx,
                     worker_slot_base,
                     socket,
                     local_addr,
                     local_targets,
                     observer,
-                    thread_shutdown,
+                    shutdown: thread_shutdown,
                     pin_http3_workers,
-                    &worker_affinity,
-                )
+                    worker_affinity,
+                })
             })
             .map_err(|error| {
                 spawn_failure_shutdown.store(true, Ordering::Relaxed);
@@ -510,7 +510,7 @@ where
     Ok(handles)
 }
 
-fn run_packet_dispatcher<O: PacketWorkerObserver>(
+struct PacketDispatcher<O> {
     worker_idx: usize,
     worker_slot_base: usize,
     socket: UdpSocket,
@@ -519,9 +519,24 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
     observer: Arc<O>,
     shutdown: ShutdownSignal,
     pin_http3_workers: bool,
-    worker_affinity: &WorkerAffinity,
+    worker_affinity: WorkerAffinity,
+}
+
+fn run_packet_dispatcher<O: PacketWorkerObserver>(
+    dispatcher: PacketDispatcher<O>,
 ) -> Result<(), String> {
-    maybe_pin_worker(worker_slot_base, pin_http3_workers, worker_affinity);
+    let PacketDispatcher {
+        worker_idx,
+        worker_slot_base,
+        socket,
+        local_addr,
+        local_targets,
+        observer,
+        shutdown,
+        pin_http3_workers,
+        worker_affinity,
+    } = dispatcher;
+    maybe_pin_worker(worker_slot_base, pin_http3_workers, &worker_affinity);
     observer.bind_worker_slot(worker_slot_base);
     let mut receive_buffer = [0; MAX_DATAGRAM_SIZE_BYTES];
     while !shutdown.load(Ordering::Relaxed) {
