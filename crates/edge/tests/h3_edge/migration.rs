@@ -145,55 +145,119 @@ fn migrate_quic_client(server_addr: SocketAddr) -> Result<(), String> {
         }
     }
 
+    let sockets = [(local_a, &client_a), (local_b, &client_b)];
+
+    // Migration needs spare connection IDs on both sides. The client supplies its own, and the
+    // server issues one after enough post-handshake packets, so keep sending ack-eliciting
+    // packets until it has.
+    let mut spare_cid = [0u8; quiche::MAX_CONN_ID_LEN];
+    rand::thread_rng().fill_bytes(&mut spare_cid);
+    connection
+        .new_scid(&quiche::ConnectionId::from_ref(&spare_cid), 7, true)
+        .map_err(|error| format!("client new_scid: {error:?}"))?;
+    let spare_cid_deadline = Instant::now() + Duration::from_secs(5);
+    while connection.available_dcids() == 0 {
+        if Instant::now() >= spare_cid_deadline {
+            return Err("server did not issue a spare connection ID".to_string());
+        }
+        connection
+            .send_ack_eliciting()
+            .map_err(|error| format!("send ping: {error:?}"))?;
+        exchange(&mut connection, &sockets, &mut out, &mut input)?;
+    }
+
+    // The server must answer a PATH_CHALLENGE that arrives from the new source address, which
+    // only happens if that packet is routed to the worker that owns the connection.
+    connection
+        .probe_path(local_b, server_addr)
+        .map_err(|error| format!("probe new path: {error:?}"))?;
+    let probe_deadline = Instant::now() + Duration::from_secs(5);
+    let mut path_validated = false;
+    while !path_validated {
+        if Instant::now() >= probe_deadline {
+            return Err("QUIC path validation timed out for the new source address".to_string());
+        }
+        exchange(&mut connection, &sockets, &mut out, &mut input)?;
+        while let Some(event) = connection.path_event_next() {
+            if matches!(event, quiche::PathEvent::Validated(local, _) if local == local_b) {
+                path_validated = true;
+            }
+        }
+    }
+
     connection
         .migrate_source(local_b)
         .map_err(|error| format!("request source migration: {error:?}"))?;
-    let migration_deadline = Instant::now() + Duration::from_secs(5);
-    let mut path_validated = false;
-    while !path_validated {
-        loop {
-            match connection.send(&mut out) {
-                Ok((length, info)) => {
-                    let socket = if info.from == local_b {
-                        &client_b
-                    } else {
-                        &client_a
-                    };
-                    socket
-                        .send_to(&out[..length], info.to)
-                        .map_err(|error| format!("send migration packet: {error}"))?;
-                }
-                Err(quiche::Error::Done) => break,
-                Err(error) => return Err(format!("send migration packet: {error:?}")),
-            }
+    let received_before = packets_received_on(&connection, local_b);
+    let traffic_deadline = Instant::now() + Duration::from_secs(5);
+    while packets_received_on(&connection, local_b) <= received_before {
+        if Instant::now() >= traffic_deadline {
+            return Err("no server traffic arrived on the migrated path".to_string());
         }
-        match client_b.recv_from(&mut input) {
+        connection
+            .send_ack_eliciting()
+            .map_err(|error| format!("send ping on migrated path: {error:?}"))?;
+        exchange(&mut connection, &sockets, &mut out, &mut input)?;
+    }
+    if !connection.is_established() || connection.is_closed() {
+        return Err("QUIC connection did not survive migration".to_string());
+    }
+    Ok(())
+}
+
+fn packets_received_on(connection: &quiche::Connection, local: SocketAddr) -> usize {
+    connection
+        .path_stats()
+        .filter(|stats| stats.local_addr == local)
+        .map(|stats| stats.recv)
+        .sum()
+}
+
+/// Flushes pending client packets from the socket matching each packet's source address, then
+/// reads at most one datagram from each socket (or fires the connection timer if none arrive).
+fn exchange(
+    connection: &mut quiche::Connection,
+    sockets: &[(SocketAddr, &UdpSocket); 2],
+    out: &mut [u8],
+    input: &mut [u8],
+) -> Result<(), String> {
+    loop {
+        match connection.send(out) {
+            Ok((length, info)) => {
+                let socket = sockets
+                    .iter()
+                    .find(|(local, _)| *local == info.from)
+                    .map_or(sockets[0].1, |(_, socket)| *socket);
+                socket
+                    .send_to(&out[..length], info.to)
+                    .map_err(|error| format!("send packet: {error}"))?;
+            }
+            Err(quiche::Error::Done) => break,
+            Err(error) => return Err(format!("send packet: {error:?}")),
+        }
+    }
+    let mut received = false;
+    for (local, socket) in sockets {
+        match socket.recv_from(input) {
             Ok((length, from)) => {
                 connection
-                    .recv(&mut input[..length], quiche::RecvInfo { from, to: local_b })
-                    .map_err(|error| format!("receive migrated packet: {error:?}"))?;
-                while let Some(event) = connection.path_event_next() {
-                    if matches!(event, quiche::PathEvent::Validated(local, _) if local == local_b) {
-                        path_validated = true;
-                    }
-                }
+                    .recv(&mut input[..length], quiche::RecvInfo { from, to: *local })
+                    .map_err(|error| format!("receive packet: {error:?}"))?;
+                received = true;
             }
             Err(error)
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                connection.on_timeout()
-            }
-            Err(error) => return Err(format!("receive migrated packet: {error}")),
+                ) => {}
+            Err(error) => return Err(format!("receive packet: {error}")),
         }
-        if connection.is_closed() {
-            return Err("QUIC connection closed during migration".to_string());
-        }
-        if Instant::now() >= migration_deadline {
-            return Err("QUIC path validation timed out after source migration".to_string());
-        }
+    }
+    if !received {
+        connection.on_timeout();
+    }
+    if connection.is_closed() {
+        return Err("QUIC connection closed".to_string());
     }
     Ok(())
 }
