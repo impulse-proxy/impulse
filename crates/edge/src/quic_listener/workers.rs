@@ -12,6 +12,10 @@ use crate::{
 };
 
 impl PacketWorker for Http3Service {
+    fn set_packet_route_id(&mut self, route_id: impulse_http3_ingress::PacketRouteId) {
+        self.packet_route_id = Some(route_id);
+    }
+
     fn set_shard_wake_signal(&mut self, signal: impulse_http3_ingress::ShardWakeSignal) {
         self.shard_wake_signal = Some(signal);
     }

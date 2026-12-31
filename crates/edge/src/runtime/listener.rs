@@ -6,7 +6,7 @@ use std::{
 
 use bytes::Bytes;
 use impulse_config::runtime::{ListenerRuntimeConfig, RuntimeUpstreamPolicy};
-pub use impulse_http3_ingress::{ShardWakeSignal, ShutdownSignal};
+pub use impulse_http3_ingress::{PacketRouteId, ShardWakeSignal, ShutdownSignal};
 use impulse_operations::watchdog::WatchdogCoordinator;
 use tokio::sync::Semaphore;
 
@@ -80,6 +80,7 @@ pub struct Http3Service {
     pub watchdog: Arc<WatchdogCoordinator>,
     pub shutdown: ShutdownSignal,
     pub(crate) shard_wake_signal: Option<ShardWakeSignal>,
+    pub(crate) packet_route_id: Option<PacketRouteId>,
     pub draining: bool,
     pub drain_start: Option<Instant>,
     pub watchdog_worker_drained: bool,

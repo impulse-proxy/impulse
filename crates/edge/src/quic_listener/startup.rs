@@ -257,6 +257,7 @@ impl Http3Service {
             watchdog: Arc::clone(&shared_services.watchdog),
             shutdown,
             shard_wake_signal: None,
+            packet_route_id: None,
             draining: false,
             drain_start: None,
             watchdog_worker_drained: false,

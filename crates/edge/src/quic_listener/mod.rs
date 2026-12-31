@@ -170,7 +170,11 @@ impl Http3Service {
         u128::from_be_bytes(token)
     }
 
-    fn maybe_rotate_scid(connection: &mut QuicConnection, metrics: &Metrics) {
+    fn maybe_rotate_scid(
+        connection: &mut QuicConnection,
+        metrics: &Metrics,
+        packet_route_id: Option<impulse_http3_ingress::PacketRouteId>,
+    ) {
         if !connection.quic.is_established() {
             return;
         }
@@ -195,6 +199,9 @@ impl Http3Service {
             .max(MIN_SCID_LEN_BYTES);
         let mut cid_bytes = vec![0u8; cid_len];
         rand::thread_rng().fill_bytes(&mut cid_bytes);
+        if let Some(route_id) = packet_route_id {
+            route_id.encode_into_cid(&mut cid_bytes);
+        }
 
         let new_scid = quiche::ConnectionId::from_ref(&cid_bytes);
         let reset_token = Self::random_reset_token();
@@ -517,7 +524,7 @@ impl Http3Service {
             );
         }
 
-        Self::maybe_rotate_scid(&mut connection, &self.metrics);
+        Self::maybe_rotate_scid(&mut connection, &self.metrics, self.packet_route_id);
 
         Self::flush_send(
             &self.socket,

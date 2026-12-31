@@ -67,6 +67,7 @@ pub trait PacketWorker: 'static {
     fn poll_idle(&mut self);
     fn drain_with_active_polls(&mut self);
     fn drain_with_idle_polls(&mut self);
+    fn set_packet_route_id(&mut self, _route_id: PacketRouteId) {}
     fn set_shard_wake_signal(&mut self, _signal: ShardWakeSignal) {}
     fn has_in_flight_requests(&self) -> bool {
         false
@@ -510,6 +511,7 @@ where
         let wake_signal = ShardWakeSignal::with_poll_waker(&poll)
             .map_err(|error| format!("worker {} wake setup failed: {error}", runtime.worker_idx))?;
         let mut worker = (runtime.factory)(runtime.socket)?;
+        worker.set_packet_route_id(PacketRouteId::next());
         worker.set_shard_wake_signal(wake_signal);
         while !runtime.shutdown.load(Ordering::Relaxed) {
             let timeout = poll_timeout(worker.has_in_flight_requests());
@@ -543,6 +545,7 @@ where
     #[cfg(not(unix))]
     let mut worker = {
         let mut worker = (runtime.factory)(runtime.socket)?;
+        worker.set_packet_route_id(PacketRouteId::next());
         worker.set_shard_wake_signal(ShardWakeSignal::current());
         while !runtime.shutdown.load(Ordering::Relaxed) {
             worker.poll();
