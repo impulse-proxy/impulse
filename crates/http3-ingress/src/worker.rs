@@ -871,7 +871,8 @@ mod tests {
 
     struct RouteRecordingWorker {
         route_id: Option<PacketRouteId>,
-        received: mpsc::Sender<(PacketRouteId, SocketAddr)>,
+        group_idx: usize,
+        received: mpsc::Sender<(PacketRouteId, SocketAddr, usize)>,
     }
 
     impl PacketWorker for RouteRecordingWorker {
@@ -882,7 +883,11 @@ mod tests {
             _packet: &mut [u8],
         ) {
             self.received
-                .send((self.route_id.expect("assigned route id"), peer))
+                .send((
+                    self.route_id.expect("assigned route id"),
+                    peer,
+                    self.group_idx,
+                ))
                 .expect("record packet route");
         }
 
@@ -921,8 +926,6 @@ mod tests {
         let local_addr = first_socket.local_addr().expect("listener address");
         let second_socket = bind(local_addr).expect("bind second reuseport socket");
         let client_a = UdpSocket::bind("127.0.0.1:0").expect("bind first client");
-        let client_b = UdpSocket::bind("127.0.0.1:0").expect("bind rebound client");
-
         let topology = RuntimeDataPlaneTopology {
             cpu_capacity: 4,
             listener_count: 0,
@@ -938,7 +941,7 @@ mod tests {
         };
         let (received_tx, received_rx) = mpsc::channel();
         let shutdown = ShutdownSignal::new();
-        let spawn_group = |socket, worker_slot_base| {
+        let spawn_group = |socket, worker_slot_base, group_idx| {
             spawn_packet_worker_group(
                 &ListenerWorkerGroupConfig {
                     worker_count: 1,
@@ -956,6 +959,7 @@ mod tests {
                     move |_| {
                         Ok(RouteRecordingWorker {
                             route_id: None,
+                            group_idx,
                             received: received.clone(),
                         })
                     }
@@ -964,17 +968,36 @@ mod tests {
                 shutdown.clone(),
             )
         };
-        let mut handles = spawn_group(first_socket, 0).expect("spawn first reuseport group");
-        handles.extend(spawn_group(second_socket, 4).expect("spawn replacement reuseport group"));
+        let mut handles = spawn_group(first_socket, 0, 0).expect("spawn first reuseport group");
+        handles
+            .extend(spawn_group(second_socket, 4, 1).expect("spawn replacement reuseport group"));
 
         let mut initial = vec![0xc0, 0, 0, 0, 1, 8];
         initial.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         client_a
             .send_to(&initial, local_addr)
             .expect("send Initial packet");
-        let (route_id, original_peer) = received_rx
+        let (route_id, original_peer, original_group) = received_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("Initial packet reached a worker");
+
+        let mut client_b = None;
+        for probe_id in 0..64u8 {
+            let candidate = UdpSocket::bind("127.0.0.1:0").expect("bind rebound client");
+            let mut probe = vec![0xc0, 0, 0, 0, 1, 8];
+            probe.extend_from_slice(&[2, 3, 4, 5, 6, 7, 8, probe_id]);
+            candidate
+                .send_to(&probe, local_addr)
+                .expect("probe reuseport socket selection");
+            let (_, _, group_idx) = received_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("probe Initial packet reached a worker");
+            if group_idx != original_group {
+                client_b = Some(candidate);
+                break;
+            }
+        }
+        let client_b = client_b.expect("find a peer assigned to another reuseport group");
 
         let mut dcid = [0; 16];
         assert!(route_id.encode_into_cid(&mut dcid));
@@ -983,11 +1006,12 @@ mod tests {
         client_b
             .send_to(&migrated, local_addr)
             .expect("send packet after peer address change");
-        let (migrated_route_id, migrated_peer) = received_rx
+        let (migrated_route_id, migrated_peer, migrated_group) = received_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("migrated packet reached a worker");
 
         assert_eq!(migrated_route_id, route_id);
+        assert_eq!(migrated_group, original_group);
         assert_ne!(migrated_peer, original_peer);
         shutdown.store(true, Ordering::Relaxed);
         for handle in handles {
