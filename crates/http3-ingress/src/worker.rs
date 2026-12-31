@@ -4,7 +4,7 @@ use std::{
     net::{SocketAddr, UdpSocket},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, SyncSender, TryRecvError, TrySendError},
     },
     thread,
@@ -17,6 +17,8 @@ use log::error;
 use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
+const ROUTE_CID_MARKER: u8 = 0xf3;
+const ROUTE_CID_PREFIX_BYTES: usize = 9;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
 #[cfg(unix)]
@@ -69,6 +71,69 @@ pub trait PacketWorker: 'static {
     fn has_in_flight_requests(&self) -> bool {
         false
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PacketRouteId(u64);
+
+impl PacketRouteId {
+    fn next() -> Self {
+        static NEXT_ROUTE_ID: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_ROUTE_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn encode_into_cid(self, cid: &mut [u8]) -> bool {
+        if cid.len() < ROUTE_CID_PREFIX_BYTES {
+            return false;
+        }
+        cid[0] = ROUTE_CID_MARKER;
+        cid[1..ROUTE_CID_PREFIX_BYTES].copy_from_slice(&self.0.to_be_bytes());
+        true
+    }
+
+    pub fn from_cid(cid: &[u8]) -> Option<Self> {
+        if cid.len() < ROUTE_CID_PREFIX_BYTES || cid[0] != ROUTE_CID_MARKER {
+            return None;
+        }
+        let bytes: [u8; size_of::<u64>()] = cid[1..ROUTE_CID_PREFIX_BYTES].try_into().ok()?;
+        Some(Self(u64::from_be_bytes(bytes)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PacketRouteHint {
+    Encoded(PacketRouteId),
+    Unrouted,
+}
+
+pub fn packet_route_hint(packet: &[u8], short_header_dcid_len: usize) -> PacketRouteHint {
+    let Some(first_byte) = packet.first() else {
+        return PacketRouteHint::Unrouted;
+    };
+    let dcid = if first_byte & 0x80 != 0 {
+        let Some(dcid_len) = packet.get(5).copied().map(usize::from) else {
+            return PacketRouteHint::Unrouted;
+        };
+        let start = 6usize;
+        let Some(end) = start.checked_add(dcid_len) else {
+            return PacketRouteHint::Unrouted;
+        };
+        let Some(dcid) = packet.get(start..end) else {
+            return PacketRouteHint::Unrouted;
+        };
+        dcid
+    } else {
+        let Some(end) = 1usize.checked_add(short_header_dcid_len) else {
+            return PacketRouteHint::Unrouted;
+        };
+        let Some(dcid) = packet.get(1..end) else {
+            return PacketRouteHint::Unrouted;
+        };
+        dcid
+    };
+    PacketRouteId::from_cid(dcid)
+        .map(PacketRouteHint::Encoded)
+        .unwrap_or(PacketRouteHint::Unrouted)
 }
 
 pub trait PacketWorkerObserver: Send + Sync + 'static {
@@ -574,6 +639,49 @@ mod tests {
     use impulse_config::runtime::RuntimeDataPlaneTopology;
 
     use super::*;
+
+    #[test]
+    fn packet_route_id_round_trips_in_cid() {
+        let route_id = PacketRouteId::next();
+        let mut cid = [0; 16];
+        assert!(route_id.encode_into_cid(&mut cid));
+        assert_eq!(PacketRouteId::from_cid(&cid), Some(route_id));
+        assert!(!route_id.encode_into_cid(&mut cid[..8]));
+    }
+
+    #[test]
+    fn packet_route_hint_reads_long_and_short_header_cids() {
+        let route_id = PacketRouteId::next();
+        let mut cid = [0; 16];
+        assert!(route_id.encode_into_cid(&mut cid));
+
+        let mut long_header = vec![0xc0, 0, 0, 0, 1, cid.len() as u8];
+        long_header.extend_from_slice(&cid);
+        assert_eq!(
+            packet_route_hint(&long_header, cid.len()),
+            PacketRouteHint::Encoded(route_id)
+        );
+
+        let mut short_header = vec![0x40];
+        short_header.extend_from_slice(&cid);
+        assert_eq!(
+            packet_route_hint(&short_header, cid.len()),
+            PacketRouteHint::Encoded(route_id)
+        );
+    }
+
+    #[test]
+    fn packet_route_hint_leaves_initial_and_malformed_packets_unrouted() {
+        assert_eq!(packet_route_hint(&[], 16), PacketRouteHint::Unrouted);
+        assert_eq!(
+            packet_route_hint(&[0xc0, 0, 0, 0, 1], 16),
+            PacketRouteHint::Unrouted
+        );
+
+        let mut initial = vec![0xc0, 0, 0, 0, 1, 4];
+        initial.extend_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(packet_route_hint(&initial, 16), PacketRouteHint::Unrouted);
+    }
 
     #[test]
     fn poll_timeout_tracks_whether_requests_are_in_flight() {
