@@ -2348,12 +2348,8 @@ impl ProxyHttp for PingoraEdgeRequestService {
                 );
             }
             (None, None) => {
-                let proxy_error = error.map_or_else(
-                    || {
-                        ProxyError::RequestTransport(
-                            RequestFailure::RequestCompletedWithoutResponse,
-                        )
-                    },
+                let proxy_error = error.map_or(
+                    ProxyError::RequestTransport(RequestFailure::RequestCompletedWithoutResponse),
                     |error| ProxyError::Transport(error.to_string()),
                 );
                 let _ = observe_proxy_error_outcome(
