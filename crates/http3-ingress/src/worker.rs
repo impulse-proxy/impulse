@@ -115,10 +115,13 @@ pub fn packet_route_hint(packet: &[u8]) -> PacketRouteHint {
         return PacketRouteHint::Unrouted;
     };
     let dcid = if first_byte & 0x80 != 0 {
-        let Some(version_bytes) = packet.get(1..5) else {
+        let Some(version_bytes) = packet
+            .get(1..5)
+            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        else {
             return PacketRouteHint::Unrouted;
         };
-        let version = u32::from_be_bytes(version_bytes.try_into().expect("four-byte version"));
+        let version = u32::from_be_bytes(version_bytes);
         let handshake_type = match version {
             QUIC_VERSION_1 => 0x20,
             QUIC_VERSION_2 => 0x30,
