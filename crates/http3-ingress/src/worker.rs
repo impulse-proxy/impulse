@@ -19,6 +19,8 @@ use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
 const ROUTE_CID_MARKER: u8 = 0xf3;
 const ROUTE_CID_PREFIX_BYTES: usize = 9;
+const QUIC_VERSION_1: u32 = 1;
+const QUIC_VERSION_2: u32 = 0x6b33_43cf;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
 #[cfg(unix)]
@@ -113,6 +115,18 @@ pub fn packet_route_hint(packet: &[u8]) -> PacketRouteHint {
         return PacketRouteHint::Unrouted;
     };
     let dcid = if first_byte & 0x80 != 0 {
+        let Some(version_bytes) = packet.get(1..5) else {
+            return PacketRouteHint::Unrouted;
+        };
+        let version = u32::from_be_bytes(version_bytes.try_into().expect("four-byte version"));
+        let handshake_type = match version {
+            QUIC_VERSION_1 => 0x20,
+            QUIC_VERSION_2 => 0x30,
+            _ => return PacketRouteHint::Unrouted,
+        };
+        if first_byte & 0x30 != handshake_type {
+            return PacketRouteHint::Unrouted;
+        }
         let Some(dcid_len) = packet.get(5).copied().map(usize::from) else {
             return PacketRouteHint::Unrouted;
         };
@@ -550,7 +564,12 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .get(&route_id)
                         .filter(|target| target.local_addr == local_addr)
-                        .cloned(),
+                        .cloned()
+                        .or_else(|| {
+                            local_targets
+                                .get(shard_index_for_peer(&peer, local_targets.len()))
+                                .cloned()
+                        }),
                     PacketRouteHint::Unrouted => local_targets
                         .get(shard_index_for_peer(&peer, local_targets.len()))
                         .cloned(),
@@ -793,7 +812,7 @@ mod tests {
         let mut cid = [0; 16];
         assert!(route_id.encode_into_cid(&mut cid));
 
-        let mut long_header = vec![0xc0, 0, 0, 0, 1, cid.len() as u8];
+        let mut long_header = vec![0xe0, 0, 0, 0, 1, cid.len() as u8];
         long_header.extend_from_slice(&cid);
         assert_eq!(
             packet_route_hint(&long_header),
@@ -809,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn packet_route_hint_leaves_initial_and_malformed_packets_unrouted() {
+    fn packet_route_hint_leaves_initial_zero_rtt_and_malformed_packets_unrouted() {
         assert_eq!(packet_route_hint(&[]), PacketRouteHint::Unrouted);
         assert_eq!(
             packet_route_hint(&[0xc0, 0, 0, 0, 1]),
@@ -819,6 +838,41 @@ mod tests {
         let mut initial = vec![0xc0, 0, 0, 0, 1, 4];
         initial.extend_from_slice(&[1, 2, 3, 4]);
         assert_eq!(packet_route_hint(&initial), PacketRouteHint::Unrouted);
+
+        let mut tagged_initial = vec![0xc0, 0, 0, 0, 1, 16, ROUTE_CID_MARKER];
+        tagged_initial.extend_from_slice(&[0x55; 15]);
+        assert_eq!(
+            packet_route_hint(&tagged_initial),
+            PacketRouteHint::Unrouted
+        );
+
+        let mut tagged_zero_rtt = vec![0xd0, 0, 0, 0, 1, 16, ROUTE_CID_MARKER];
+        tagged_zero_rtt.extend_from_slice(&[0x55; 15]);
+        assert_eq!(
+            packet_route_hint(&tagged_zero_rtt),
+            PacketRouteHint::Unrouted
+        );
+    }
+
+    #[test]
+    fn packet_route_hint_routes_tagged_handshake_packets() {
+        let route_id = PacketRouteId::next();
+        let mut cid = [0x55; 16];
+        assert!(route_id.encode_into_cid(&mut cid));
+
+        let mut v1_handshake = vec![0xe0, 0, 0, 0, 1, cid.len() as u8];
+        v1_handshake.extend_from_slice(&cid);
+        assert_eq!(
+            packet_route_hint(&v1_handshake),
+            PacketRouteHint::Encoded(route_id)
+        );
+
+        let mut v2_handshake = vec![0xf0, 0x6b, 0x33, 0x43, 0xcf, cid.len() as u8];
+        v2_handshake.extend_from_slice(&cid);
+        assert_eq!(
+            packet_route_hint(&v2_handshake),
+            PacketRouteHint::Encoded(route_id)
+        );
     }
 
     #[test]
@@ -1028,6 +1082,22 @@ mod tests {
         assert_eq!(migrated_route_id, route_id);
         assert_eq!(migrated_group, original_group);
         assert_ne!(migrated_peer, original_peer);
+
+        let mut unknown_cid = [0; 16];
+        assert!(PacketRouteId::next().encode_into_cid(&mut unknown_cid));
+        let mut unknown_route = vec![0x40];
+        unknown_route.extend_from_slice(&unknown_cid);
+        client_b
+            .send_to(&unknown_route, local_addr)
+            .expect("send packet with unknown route ID");
+        let (_, fallback_peer, _) = received_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("unknown route packet falls back to peer hashing");
+        assert_eq!(
+            fallback_peer,
+            client_b.local_addr().expect("client address")
+        );
+
         shutdown.store(true, Ordering::Relaxed);
         for handle in handles {
             handle
