@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     net::{SocketAddr, UdpSocket},
     sync::{
-        Arc, OnceLock, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, SyncSender, TryRecvError, TrySendError},
     },
@@ -17,6 +17,8 @@ use impulse_config::runtime::{WorkerAffinity, http3_execution_units_per_worker};
 use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
+// ponytail: 8 buffers cap retained memory at 512 KiB per dispatcher.
+// Raise only if profiling shows pool misses matter.
 const PACKET_BUFFER_POOL_CAPACITY: usize = 8;
 const ROUTE_CID_MARKER: u8 = 0xf3;
 const ROUTE_CID_PREFIX_BYTES: usize = 9;
@@ -236,13 +238,53 @@ struct IngressPacket {
 
 struct PacketBuffer {
     bytes: Vec<u8>,
-    return_to: Option<SyncSender<Vec<u8>>>,
+    return_to: Option<Arc<PacketBufferPool>>,
+}
+
+struct PacketBufferPool {
+    buffers: Mutex<Vec<Vec<u8>>>,
+    capacity: usize,
+}
+
+impl PacketBufferPool {
+    fn new(capacity: usize) -> Self {
+        let mut buffers = Vec::with_capacity(capacity);
+        for _ in 0..capacity {
+            buffers.push(vec![0; MAX_DATAGRAM_SIZE_BYTES]);
+        }
+        Self {
+            buffers: Mutex::new(buffers),
+            capacity,
+        }
+    }
+
+    fn take(self: &Arc<Self>) -> Option<PacketBuffer> {
+        let bytes = self
+            .buffers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pop()?;
+        Some(PacketBuffer {
+            bytes,
+            return_to: Some(Arc::clone(self)),
+        })
+    }
+
+    fn put(&self, bytes: Vec<u8>) {
+        let mut buffers = self
+            .buffers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if buffers.len() < self.capacity {
+            buffers.push(bytes);
+        }
+    }
 }
 
 impl Drop for PacketBuffer {
     fn drop(&mut self) {
         if let Some(return_to) = &self.return_to {
-            let _ = return_to.try_send(std::mem::take(&mut self.bytes));
+            return_to.put(std::mem::take(&mut self.bytes));
         }
     }
 }
@@ -418,20 +460,12 @@ where
                 worker_affinity: worker_affinity.clone(),
             });
         }
-        let (packet_buffer_return, packet_buffer_pool) =
-            mpsc::sync_channel(PACKET_BUFFER_POOL_CAPACITY);
-        for _ in 0..PACKET_BUFFER_POOL_CAPACITY {
-            packet_buffer_return
-                .send(vec![0; MAX_DATAGRAM_SIZE_BYTES])
-                .expect("packet buffer pool receiver is alive");
-        }
         dispatchers.push((
             worker_idx,
             worker_slot_base,
             socket,
             local_addr,
-            packet_buffer_pool,
-            packet_buffer_return,
+            Arc::new(PacketBufferPool::new(PACKET_BUFFER_POOL_CAPACITY)),
         ));
     }
 
@@ -525,15 +559,7 @@ where
 
     let local_targets = Arc::new(targets);
     let pin_http3_workers = config.pin_http3_workers;
-    for (
-        worker_idx,
-        worker_slot_base,
-        socket,
-        local_addr,
-        packet_buffer_pool,
-        packet_buffer_return,
-    ) in dispatchers
-    {
+    for (worker_idx, worker_slot_base, socket, local_addr, packet_buffer_pool) in dispatchers {
         let observer = Arc::clone(&observer);
         let thread_shutdown = shutdown.clone();
         let spawn_failure_shutdown = shutdown.clone();
@@ -549,7 +575,6 @@ where
                     local_addr,
                     local_targets,
                     packet_buffer_pool,
-                    packet_buffer_return,
                     observer,
                     shutdown: thread_shutdown,
                     pin_http3_workers,
@@ -572,8 +597,7 @@ struct PacketDispatcher<O> {
     socket: UdpSocket,
     local_addr: SocketAddr,
     local_targets: Arc<Vec<PacketRouteTarget>>,
-    packet_buffer_pool: mpsc::Receiver<Vec<u8>>,
-    packet_buffer_return: SyncSender<Vec<u8>>,
+    packet_buffer_pool: Arc<PacketBufferPool>,
     observer: Arc<O>,
     shutdown: ShutdownSignal,
     pin_http3_workers: bool,
@@ -590,7 +614,6 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
         local_addr,
         local_targets,
         packet_buffer_pool,
-        packet_buffer_return,
         observer,
         shutdown,
         pin_http3_workers,
@@ -600,13 +623,7 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
     observer.bind_worker_slot(worker_slot_base);
     let mut scratch_buffer = [0; MAX_DATAGRAM_SIZE_BYTES];
     while !shutdown.load(Ordering::Relaxed) {
-        let mut buffer = packet_buffer_pool
-            .try_recv()
-            .ok()
-            .map(|bytes| PacketBuffer {
-                bytes,
-                return_to: Some(packet_buffer_return.clone()),
-            });
+        let mut buffer = packet_buffer_pool.take();
         let received = match buffer.as_mut() {
             Some(buffer) => socket.recv_from(&mut buffer.bytes),
             None => socket.recv_from(&mut scratch_buffer),
@@ -1006,20 +1023,19 @@ mod tests {
 
     #[test]
     fn packet_buffer_drop_returns_its_allocation_to_the_bounded_pool() {
-        let (return_to, pool) = mpsc::sync_channel(1);
-        return_to
-            .send(vec![0; MAX_DATAGRAM_SIZE_BYTES])
-            .expect("pool receiver");
-        let bytes = pool.try_recv().expect("take pooled buffer");
-
-        drop(PacketBuffer {
-            bytes,
-            return_to: Some(return_to),
-        });
+        let pool = Arc::new(PacketBufferPool::new(1));
+        let buffer = pool.take().expect("take pooled buffer");
+        assert!(pool.take().is_none());
+        drop(buffer);
 
         assert_eq!(
-            pool.try_recv().expect("recycled pooled buffer").len(),
-            MAX_DATAGRAM_SIZE_BYTES
+            pool.buffers
+                .lock()
+                .expect("buffer pool lock")
+                .last()
+                .expect("recycled buffer")
+                .len(),
+            MAX_DATAGRAM_SIZE_BYTES,
         );
     }
 
