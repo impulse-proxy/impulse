@@ -110,6 +110,10 @@ name = "hot_path_allocations"
 harness = false
 required-features = ["bench-support"]
 
+[[bench]]
+name = "http3_packet_dispatch"
+harness = false
+
 [dev-dependencies]
 criterion = "0.5"
 hmac = "0.12"
