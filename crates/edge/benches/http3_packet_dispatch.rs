@@ -16,6 +16,7 @@ use impulse_http3_ingress::{
 };
 
 const QUEUE_BYTES: usize = 32 * 1024 * 1024;
+// Match the dispatcher pool capacity to keep these samples on the reuse path.
 const BATCH_SIZE: usize = 8;
 
 struct NoopWorker(Arc<AtomicUsize>);
