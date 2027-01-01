@@ -6,7 +6,7 @@ use impulse_config::runtime::RuntimeConfig;
 use impulse_edge::RuntimeSupervisor;
 
 #[test]
-fn quic_connection_survives_client_source_migration_with_reuseport_shards() {
+fn quic_connection_with_tagged_initial_dcid_survives_migration_with_reuseport_shards() {
     if !local_listener_bind_available() {
         return;
     }
@@ -97,17 +97,7 @@ fn migrate_quic_client(server_addr: SocketAddr) -> Result<(), String> {
     config.set_initial_max_streams_bidi(QUIC_INITIAL_MAX_STREAMS_BIDI);
     config.set_initial_max_streams_uni(QUIC_INITIAL_MAX_STREAMS_UNI);
 
-    let mut client_scid = [0u8; quiche::MAX_CONN_ID_LEN];
-    rand::thread_rng().fill_bytes(&mut client_scid);
-    let client_scid = quiche::ConnectionId::from_ref(&client_scid);
-    let mut connection = quiche::connect(
-        Some("localhost"),
-        &client_scid,
-        local_a,
-        server_addr,
-        &mut config,
-    )
-    .map_err(|error| format!("connect: {error:?}"))?;
+    let mut connection = connect_with_tagged_initial_dcid(local_a, server_addr, &mut config)?;
 
     let mut out = [0; MAX_UDP_PAYLOAD_BYTES];
     let mut input = [0; MAX_DATAGRAM_SIZE_BYTES];
@@ -203,6 +193,30 @@ fn migrate_quic_client(server_addr: SocketAddr) -> Result<(), String> {
         return Err("QUIC connection did not survive migration".to_string());
     }
     Ok(())
+}
+
+fn connect_with_tagged_initial_dcid(
+    local_addr: SocketAddr,
+    server_addr: SocketAddr,
+    config: &mut quiche::Config,
+) -> Result<quiche::Connection, String> {
+    for _ in 0..4096 {
+        let mut client_scid = [0u8; quiche::MAX_CONN_ID_LEN];
+        rand::thread_rng().fill_bytes(&mut client_scid);
+        let client_scid = quiche::ConnectionId::from_ref(&client_scid);
+        let connection = quiche::connect(
+            Some("localhost"),
+            &client_scid,
+            local_addr,
+            server_addr,
+            config,
+        )
+        .map_err(|error| format!("connect: {error:?}"))?;
+        if connection.destination_id().as_ref().first() == Some(&0xf3) {
+            return Ok(connection);
+        }
+    }
+    Err("could not generate a client Initial DCID beginning with 0xf3".to_string())
 }
 
 fn packets_received_on(connection: &quiche::Connection, local: SocketAddr) -> usize {
