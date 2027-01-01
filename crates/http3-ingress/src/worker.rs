@@ -17,6 +17,7 @@ use impulse_config::runtime::{WorkerAffinity, http3_execution_units_per_worker};
 use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
+const PACKET_BUFFER_POOL_CAPACITY: usize = 8;
 const ROUTE_CID_MARKER: u8 = 0xf3;
 const ROUTE_CID_PREFIX_BYTES: usize = 9;
 const QUIC_VERSION_1: u32 = 1;
@@ -229,7 +230,21 @@ fn should_poll_idle(
 struct IngressPacket {
     peer: SocketAddr,
     local_addr: SocketAddr,
+    buffer: PacketBuffer,
+    length: usize,
+}
+
+struct PacketBuffer {
     bytes: Vec<u8>,
+    return_to: Option<SyncSender<Vec<u8>>>,
+}
+
+impl Drop for PacketBuffer {
+    fn drop(&mut self) {
+        if let Some(return_to) = &self.return_to {
+            let _ = return_to.try_send(std::mem::take(&mut self.bytes));
+        }
+    }
 }
 
 struct WorkerThreadRuntime<F, O> {
@@ -403,7 +418,21 @@ where
                 worker_affinity: worker_affinity.clone(),
             });
         }
-        dispatchers.push((worker_idx, worker_slot_base, socket, local_addr));
+        let (packet_buffer_return, packet_buffer_pool) =
+            mpsc::sync_channel(PACKET_BUFFER_POOL_CAPACITY);
+        for _ in 0..PACKET_BUFFER_POOL_CAPACITY {
+            packet_buffer_return
+                .send(vec![0; MAX_DATAGRAM_SIZE_BYTES])
+                .expect("packet buffer pool receiver is alive");
+        }
+        dispatchers.push((
+            worker_idx,
+            worker_slot_base,
+            socket,
+            local_addr,
+            packet_buffer_pool,
+            packet_buffer_return,
+        ));
     }
 
     let route_ids = tasks.iter().map(|task| task.route_id).collect::<Vec<_>>();
@@ -451,11 +480,11 @@ where
                 while !thread_shutdown.load(Ordering::Relaxed) {
                     match task.receiver.try_recv() {
                         Ok(mut packet) => {
-                            let packet_bytes = packet.bytes.len();
+                            let packet_bytes = packet.length;
                             worker.process_datagram(
                                 packet.peer,
                                 packet.local_addr,
-                                &mut packet.bytes,
+                                &mut packet.buffer.bytes[..packet.length],
                             );
                             release_shard_queue_bytes(task.queue_bytes.as_ref(), packet_bytes);
                             release_shard_queue_bytes(
@@ -496,7 +525,15 @@ where
 
     let local_targets = Arc::new(targets);
     let pin_http3_workers = config.pin_http3_workers;
-    for (worker_idx, worker_slot_base, socket, local_addr) in dispatchers {
+    for (
+        worker_idx,
+        worker_slot_base,
+        socket,
+        local_addr,
+        packet_buffer_pool,
+        packet_buffer_return,
+    ) in dispatchers
+    {
         let observer = Arc::clone(&observer);
         let thread_shutdown = shutdown.clone();
         let spawn_failure_shutdown = shutdown.clone();
@@ -511,6 +548,8 @@ where
                     socket,
                     local_addr,
                     local_targets,
+                    packet_buffer_pool,
+                    packet_buffer_return,
                     observer,
                     shutdown: thread_shutdown,
                     pin_http3_workers,
@@ -533,6 +572,8 @@ struct PacketDispatcher<O> {
     socket: UdpSocket,
     local_addr: SocketAddr,
     local_targets: Arc<Vec<PacketRouteTarget>>,
+    packet_buffer_pool: mpsc::Receiver<Vec<u8>>,
+    packet_buffer_return: SyncSender<Vec<u8>>,
     observer: Arc<O>,
     shutdown: ShutdownSignal,
     pin_http3_workers: bool,
@@ -548,6 +589,8 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
         socket,
         local_addr,
         local_targets,
+        packet_buffer_pool,
+        packet_buffer_return,
         observer,
         shutdown,
         pin_http3_workers,
@@ -555,13 +598,27 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
     } = dispatcher;
     maybe_pin_worker(worker_slot_base, pin_http3_workers, &worker_affinity);
     observer.bind_worker_slot(worker_slot_base);
-    let mut receive_buffer = [0; MAX_DATAGRAM_SIZE_BYTES];
+    let mut scratch_buffer = [0; MAX_DATAGRAM_SIZE_BYTES];
     while !shutdown.load(Ordering::Relaxed) {
-        match socket.recv_from(&mut receive_buffer) {
+        let mut buffer = packet_buffer_pool
+            .try_recv()
+            .ok()
+            .map(|bytes| PacketBuffer {
+                bytes,
+                return_to: Some(packet_buffer_return.clone()),
+            });
+        let received = match buffer.as_mut() {
+            Some(buffer) => socket.recv_from(&mut buffer.bytes),
+            None => socket.recv_from(&mut scratch_buffer),
+        };
+        match received {
             Ok((0, _)) => {}
             Ok((length, peer)) => {
-                let bytes = &receive_buffer[..length];
-                let target = match packet_route_hint(bytes) {
+                let route_hint = match buffer.as_ref() {
+                    Some(buffer) => packet_route_hint(&buffer.bytes[..length]),
+                    None => packet_route_hint(&scratch_buffer[..length]),
+                };
+                let target = match route_hint {
                     PacketRouteHint::Encoded(route_id) => {
                         let targets = packet_route_targets()
                             .read()
@@ -593,10 +650,18 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
                 target
                     .group_queue_bytes
                     .fetch_add(length, Ordering::Relaxed);
+                let buffer = match buffer.take() {
+                    Some(buffer) => buffer,
+                    None => PacketBuffer {
+                        bytes: scratch_buffer[..length].to_vec(),
+                        return_to: None,
+                    },
+                };
                 let packet = IngressPacket {
                     peer,
                     local_addr,
-                    bytes: bytes.to_vec(),
+                    buffer,
+                    length,
                 };
                 match target.sender.try_send(packet) {
                     Ok(()) => {
@@ -605,12 +670,9 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
                         }
                     }
                     Err(TrySendError::Full(packet) | TrySendError::Disconnected(packet)) => {
-                        release_shard_queue_bytes(target.queue_bytes.as_ref(), packet.bytes.len());
-                        release_shard_queue_bytes(
-                            target.group_queue_bytes.as_ref(),
-                            packet.bytes.len(),
-                        );
-                        observer.record_queue_drop(packet.bytes.len());
+                        release_shard_queue_bytes(target.queue_bytes.as_ref(), packet.length);
+                        release_shard_queue_bytes(target.group_queue_bytes.as_ref(), packet.length);
+                        observer.record_queue_drop(packet.length);
                     }
                 }
                 target
@@ -940,6 +1002,25 @@ mod tests {
         fn bind_worker_slot(&self, _worker_slot: usize) {}
         fn record_queue_drop(&self, _packet_bytes: usize) {}
         fn set_queue_bytes(&self, _queued_bytes: usize) {}
+    }
+
+    #[test]
+    fn packet_buffer_drop_returns_its_allocation_to_the_bounded_pool() {
+        let (return_to, pool) = mpsc::sync_channel(1);
+        return_to
+            .send(vec![0; MAX_DATAGRAM_SIZE_BYTES])
+            .expect("pool receiver");
+        let bytes = pool.try_recv().expect("take pooled buffer");
+
+        drop(PacketBuffer {
+            bytes,
+            return_to: Some(return_to),
+        });
+
+        assert_eq!(
+            pool.try_recv().expect("recycled pooled buffer").len(),
+            MAX_DATAGRAM_SIZE_BYTES
+        );
     }
 
     struct RouteRecordingWorker {
