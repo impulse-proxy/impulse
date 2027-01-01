@@ -559,17 +559,18 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
             Ok((length, peer)) => {
                 let bytes = &receive_buffer[..length];
                 let target = match packet_route_hint(bytes) {
-                    PacketRouteHint::Encoded(route_id) => packet_route_targets()
-                        .read()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .get(&route_id)
-                        .filter(|target| target.local_addr == local_addr)
-                        .cloned()
-                        .or_else(|| {
-                            local_targets
+                    PacketRouteHint::Encoded(route_id) => {
+                        let targets = packet_route_targets()
+                            .read()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        match targets.get(&route_id) {
+                            Some(target) if target.local_addr == local_addr => Some(target.clone()),
+                            Some(_) => None,
+                            None => local_targets
                                 .get(shard_index_for_peer(&peer, local_targets.len()))
-                                .cloned()
-                        }),
+                                .cloned(),
+                        }
+                    }
                     PacketRouteHint::Unrouted => local_targets
                         .get(shard_index_for_peer(&peer, local_targets.len()))
                         .cloned(),
