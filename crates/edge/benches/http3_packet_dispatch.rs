@@ -16,6 +16,7 @@ use impulse_http3_ingress::{
 };
 
 const QUEUE_BYTES: usize = 32 * 1024 * 1024;
+const BATCH_SIZE: usize = 8;
 
 struct NoopWorker(Arc<AtomicUsize>);
 
@@ -89,21 +90,20 @@ fn benchmark_packet_dispatch(criterion: &mut Criterion) {
             shutdown.clone(),
         )
         .expect("spawn packet dispatcher and workers");
-        let batch_size = (64 * 1024 / packet_bytes).clamp(8, 64);
         let packet = vec![0x40; packet_bytes];
 
-        group.throughput(Throughput::Bytes((packet_bytes * batch_size) as u64));
+        group.throughput(Throughput::Bytes((packet_bytes * BATCH_SIZE) as u64));
         group.bench_function(
             BenchmarkId::new("loopback_batch", packet_bytes),
             |bencher| {
                 bencher.iter(|| {
                     let before = processed.load(Ordering::Relaxed);
-                    for _ in 0..batch_size {
+                    for _ in 0..BATCH_SIZE {
                         client
                             .send_to(black_box(&packet), server_addr)
                             .expect("send benchmark datagram");
                     }
-                    let target = before + batch_size;
+                    let target = before + BATCH_SIZE;
                     let deadline = Instant::now() + Duration::from_secs(2);
                     while processed.load(Ordering::Relaxed) < target {
                         assert!(
