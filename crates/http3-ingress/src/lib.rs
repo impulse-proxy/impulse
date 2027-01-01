@@ -47,7 +47,7 @@ pub use tunnel::{
     tunnel_response_established,
 };
 pub use worker::{
-    ListenerWorkerGroupConfig, PacketWorker, PacketWorkerObserver, ShardWakeSignal, ShutdownSignal,
-    release_shard_queue_bytes, shard_index_for_peer, spawn_packet_worker_group,
-    try_reserve_shard_queue_bytes,
+    ListenerWorkerGroupConfig, PacketRouteHint, PacketRouteId, PacketWorker, PacketWorkerObserver,
+    ShardWakeSignal, ShutdownSignal, packet_route_hint, release_shard_queue_bytes,
+    shard_index_for_peer, spawn_packet_worker_group, try_reserve_shard_queue_bytes,
 };

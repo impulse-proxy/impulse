@@ -231,6 +231,9 @@ impl Http3Service {
 
         let mut scid_bytes = [0u8; DEFAULT_SCID_LEN_BYTES];
         rand::thread_rng().fill_bytes(&mut scid_bytes);
+        if let Some(route_id) = self.packet_route_id {
+            route_id.encode_into_cid(&mut scid_bytes);
+        }
 
         let scid = quiche::ConnectionId::from_ref(&scid_bytes);
 

@@ -1,10 +1,11 @@
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::{
+    collections::HashMap,
     net::{SocketAddr, UdpSocket},
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, SyncSender, TryRecvError, TrySendError},
     },
     thread,
@@ -12,11 +13,12 @@ use std::{
 };
 
 use impulse_config::runtime::{WorkerAffinity, http3_execution_units_per_worker};
-use log::error;
 #[cfg(unix)]
 use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
+const ROUTE_CID_MARKER: u8 = 0xf3;
+const ROUTE_CID_PREFIX_BYTES: usize = 9;
 const FNV_OFFSET_BASIS_64: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
 #[cfg(unix)]
@@ -53,6 +55,7 @@ impl ShutdownSignal {
 pub struct ListenerWorkerGroupConfig {
     pub worker_count: usize,
     pub shard_count: usize,
+    pub reuseport: bool,
     pub shard_queue_capacity: usize,
     pub shard_queue_max_bytes: usize,
     pub pin_http3_workers: bool,
@@ -65,10 +68,74 @@ pub trait PacketWorker: 'static {
     fn poll_idle(&mut self);
     fn drain_with_active_polls(&mut self);
     fn drain_with_idle_polls(&mut self);
+    fn set_packet_route_id(&mut self, _route_id: PacketRouteId) {}
     fn set_shard_wake_signal(&mut self, _signal: ShardWakeSignal) {}
     fn has_in_flight_requests(&self) -> bool {
         false
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PacketRouteId(u64);
+
+impl PacketRouteId {
+    fn next() -> Self {
+        static NEXT_ROUTE_ID: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_ROUTE_ID.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn encode_into_cid(self, cid: &mut [u8]) -> bool {
+        if cid.len() < ROUTE_CID_PREFIX_BYTES {
+            return false;
+        }
+        cid[0] = ROUTE_CID_MARKER;
+        cid[1..ROUTE_CID_PREFIX_BYTES].copy_from_slice(&self.0.to_be_bytes());
+        true
+    }
+
+    pub fn from_cid(cid: &[u8]) -> Option<Self> {
+        if cid.len() < ROUTE_CID_PREFIX_BYTES || cid[0] != ROUTE_CID_MARKER {
+            return None;
+        }
+        let bytes: [u8; size_of::<u64>()] = cid[1..ROUTE_CID_PREFIX_BYTES].try_into().ok()?;
+        Some(Self(u64::from_be_bytes(bytes)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PacketRouteHint {
+    Encoded(PacketRouteId),
+    Unrouted,
+}
+
+pub fn packet_route_hint(packet: &[u8]) -> PacketRouteHint {
+    let Some(first_byte) = packet.first() else {
+        return PacketRouteHint::Unrouted;
+    };
+    let dcid = if first_byte & 0x80 != 0 {
+        let Some(dcid_len) = packet.get(5).copied().map(usize::from) else {
+            return PacketRouteHint::Unrouted;
+        };
+        let start = 6usize;
+        let Some(end) = start.checked_add(dcid_len) else {
+            return PacketRouteHint::Unrouted;
+        };
+        let Some(dcid) = packet.get(start..end) else {
+            return PacketRouteHint::Unrouted;
+        };
+        dcid
+    } else {
+        let Some(end) = 1usize.checked_add(ROUTE_CID_PREFIX_BYTES) else {
+            return PacketRouteHint::Unrouted;
+        };
+        let Some(dcid) = packet.get(1..end) else {
+            return PacketRouteHint::Unrouted;
+        };
+        dcid
+    };
+    PacketRouteId::from_cid(dcid)
+        .map(PacketRouteHint::Encoded)
+        .unwrap_or(PacketRouteHint::Unrouted)
 }
 
 pub trait PacketWorkerObserver: Send + Sync + 'static {
@@ -159,10 +226,32 @@ struct WorkerThreadRuntime<F, O> {
     shutdown: ShutdownSignal,
 }
 
-struct ShardedWorkerConfig {
-    shard_count: usize,
-    shard_queue_capacity: usize,
-    shard_queue_max_bytes: usize,
+#[derive(Clone)]
+struct PacketRouteTarget {
+    sender: SyncSender<IngressPacket>,
+    queue_bytes: Arc<AtomicUsize>,
+    group_queue_bytes: Arc<AtomicUsize>,
+    queue_max_bytes: usize,
+    local_addr: SocketAddr,
+    thread: Arc<OnceLock<thread::Thread>>,
+    observer: Arc<dyn PacketWorkerObserver>,
+}
+
+fn packet_route_targets() -> &'static RwLock<HashMap<PacketRouteId, PacketRouteTarget>> {
+    // Process-wide routing keeps CIDs valid across reuseport sockets and overlapping reloads.
+    static TARGETS: OnceLock<RwLock<HashMap<PacketRouteId, PacketRouteTarget>>> = OnceLock::new();
+    TARGETS.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+struct RouteRegistration(PacketRouteId);
+
+impl Drop for RouteRegistration {
+    fn drop(&mut self) {
+        packet_route_targets()
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.0);
+    }
 }
 
 pub fn spawn_packet_worker_group<F, W, O>(
@@ -178,20 +267,27 @@ where
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
+    let shard_count = config.shard_count.max(1);
+    if config.reuseport || sockets.len() > 1 || shard_count > 1 {
+        return spawn_routed_packet_worker_group(
+            config,
+            sockets,
+            worker_affinity,
+            factory,
+            observer,
+            shutdown,
+        );
+    }
+
     let factory = Arc::new(factory);
     let mut worker_handles = Vec::with_capacity(sockets.len());
-    let shard_count = config.shard_count.max(1);
     let execution_units_per_worker = http3_execution_units_per_worker(shard_count);
     for (socket_idx, socket) in sockets.into_iter().enumerate() {
         let worker_slot_base = config
             .worker_slot_base
             .saturating_add(socket_idx.saturating_mul(execution_units_per_worker));
         let worker_idx = worker_slot_base / execution_units_per_worker;
-        let thread_name = if shard_count > 1 {
-            format!("impulse-data-plane-{worker_idx}-dispatcher")
-        } else {
-            format!("impulse-data-plane-{worker_idx}")
-        };
+        let thread_name = format!("impulse-data-plane-{worker_idx}");
         let worker_runtime = WorkerThreadRuntime {
             worker_idx,
             worker_slot_base,
@@ -202,86 +298,141 @@ where
             observer: Arc::clone(&observer),
             shutdown: shutdown.clone(),
         };
-        let sharded_config = ShardedWorkerConfig {
-            shard_count: config.shard_count,
-            shard_queue_capacity: config.shard_queue_capacity,
-            shard_queue_max_bytes: config.shard_queue_max_bytes,
-        };
         let handle = thread::Builder::new()
             .name(thread_name)
-            .spawn(move || {
-                if sharded_config.shard_count <= 1 {
-                    run_single_packet_worker(worker_runtime)
-                } else {
-                    run_sharded_packet_worker(worker_runtime, sharded_config)
-                }
-            })
+            .spawn(move || run_single_packet_worker(worker_runtime))
             .map_err(|error| format!("failed to spawn worker {worker_idx}: {error}"))?;
         worker_handles.push(handle);
     }
     Ok(worker_handles)
 }
 
-fn run_sharded_packet_worker<F, W, O>(
-    runtime: WorkerThreadRuntime<F, O>,
-    config: ShardedWorkerConfig,
-) -> Result<(), String>
+struct RoutedWorkerTask {
+    worker_idx: usize,
+    shard_idx: usize,
+    worker_slot: usize,
+    route_id: PacketRouteId,
+    socket: UdpSocket,
+    receiver: mpsc::Receiver<IngressPacket>,
+    queue_bytes: Arc<AtomicUsize>,
+    group_queue_bytes: Arc<AtomicUsize>,
+    route_thread: Arc<OnceLock<thread::Thread>>,
+    observer: Arc<dyn PacketWorkerObserver>,
+    shutdown: ShutdownSignal,
+    pin_http3_workers: bool,
+    worker_affinity: WorkerAffinity,
+}
+
+fn spawn_routed_packet_worker_group<F, W, O>(
+    config: &ListenerWorkerGroupConfig,
+    sockets: Vec<UdpSocket>,
+    worker_affinity: WorkerAffinity,
+    factory: F,
+    observer: Arc<O>,
+    shutdown: ShutdownSignal,
+) -> Result<Vec<thread::JoinHandle<Result<(), String>>>, String>
 where
     F: Fn(UdpSocket) -> Result<W, String> + Send + Sync + 'static,
     W: PacketWorker,
     O: PacketWorkerObserver,
 {
-    maybe_pin_worker(
-        runtime.worker_slot_base,
-        runtime.pin_http3_workers,
-        &runtime.worker_affinity,
-    );
-    runtime.observer.bind_worker_slot(runtime.worker_slot_base);
-    let local_addr = runtime
-        .socket
-        .local_addr()
-        .map_err(|error| format!("worker {} local_addr failed: {error}", runtime.worker_idx))?;
+    let factory = Arc::new(factory);
+    let shard_count = config.shard_count.max(1);
+    let execution_units_per_worker = http3_execution_units_per_worker(shard_count);
+    let mut tasks = Vec::with_capacity(sockets.len().saturating_mul(shard_count));
+    let mut targets = Vec::with_capacity(sockets.len().saturating_mul(shard_count));
+    let mut dispatchers = Vec::with_capacity(sockets.len());
+    let group_queue_bytes = Arc::new(AtomicUsize::new(0));
 
-    let mut shard_handles = Vec::with_capacity(config.shard_count);
-    let mut shard_senders: Vec<SyncSender<IngressPacket>> = Vec::with_capacity(config.shard_count);
-    let mut shard_queue_bytes = Vec::with_capacity(config.shard_count);
-
-    for shard_idx in 0..config.shard_count {
-        let shard_socket = runtime.socket.try_clone().map_err(|error| {
-            format!(
-                "worker {} shard {} socket clone failed: {error}",
-                runtime.worker_idx, shard_idx
-            )
-        })?;
-        let factory = Arc::clone(&runtime.factory);
-        let observer = Arc::clone(&runtime.observer);
-        let shutdown = runtime.shutdown.clone();
-        let worker_slot = runtime
+    for (worker_idx, socket) in sockets.into_iter().enumerate() {
+        let worker_slot_base = config
             .worker_slot_base
-            .saturating_add(1)
-            .saturating_add(shard_idx);
-        let queue_bytes = Arc::new(AtomicUsize::new(0));
-        shard_queue_bytes.push(Arc::clone(&queue_bytes));
-        let (sender, receiver) = mpsc::sync_channel(config.shard_queue_capacity);
-        shard_senders.push(sender);
-        let worker_idx = runtime.worker_idx;
-        let pin_http3_workers = runtime.pin_http3_workers;
-        let worker_affinity = runtime.worker_affinity.clone();
+            .saturating_add(worker_idx.saturating_mul(execution_units_per_worker));
+        let local_addr = socket
+            .local_addr()
+            .map_err(|error| format!("worker {worker_idx} local_addr failed: {error}"))?;
+        for shard_idx in 0..shard_count {
+            let worker_slot = worker_slot_base.saturating_add(1).saturating_add(shard_idx);
+            let shard_socket = socket.try_clone().map_err(|error| {
+                format!("worker {worker_idx} shard {shard_idx} socket clone failed: {error}")
+            })?;
+            let route_id = PacketRouteId::next();
+            let queue_bytes = Arc::new(AtomicUsize::new(0));
+            let (sender, receiver) = mpsc::sync_channel(config.shard_queue_capacity.max(1));
+            let thread = Arc::new(OnceLock::new());
+            let target = PacketRouteTarget {
+                sender,
+                queue_bytes: Arc::clone(&queue_bytes),
+                group_queue_bytes: Arc::clone(&group_queue_bytes),
+                queue_max_bytes: config.shard_queue_max_bytes.max(1),
+                local_addr,
+                thread: Arc::clone(&thread),
+                observer: Arc::clone(&observer) as Arc<dyn PacketWorkerObserver>,
+            };
+            targets.push(target);
+            tasks.push(RoutedWorkerTask {
+                worker_idx,
+                shard_idx,
+                worker_slot,
+                route_id,
+                socket: shard_socket,
+                receiver,
+                queue_bytes,
+                group_queue_bytes: Arc::clone(&group_queue_bytes),
+                route_thread: thread,
+                observer: Arc::clone(&observer) as Arc<dyn PacketWorkerObserver>,
+                shutdown: shutdown.clone(),
+                pin_http3_workers: config.pin_http3_workers,
+                worker_affinity: worker_affinity.clone(),
+            });
+        }
+        dispatchers.push((worker_idx, worker_slot_base, socket, local_addr));
+    }
 
+    let route_ids = tasks.iter().map(|task| task.route_id).collect::<Vec<_>>();
+    {
+        let mut registered = packet_route_targets()
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (task, target) in tasks.iter().zip(&targets) {
+            registered.insert(task.route_id, target.clone());
+        }
+    }
+
+    let mut handles = Vec::with_capacity(tasks.len().saturating_add(dispatchers.len()));
+    for task in tasks {
+        let factory = Arc::clone(&factory);
+        let observer = Arc::clone(&task.observer);
+        let thread_shutdown = task.shutdown.clone();
+        let spawn_failure_shutdown = task.shutdown.clone();
+        let thread_slot = Arc::clone(&task.route_thread);
         let handle = thread::Builder::new()
-            .name(format!("impulse-data-plane-{worker_idx}-shard-{shard_idx}"))
+            .name(format!(
+                "impulse-data-plane-{}-shard-{}",
+                task.worker_idx, task.shard_idx
+            ))
             .spawn(move || -> Result<(), String> {
-                maybe_pin_worker(worker_slot, pin_http3_workers, &worker_affinity);
-                observer.bind_worker_slot(worker_slot);
+                let _registration = RouteRegistration(task.route_id);
+                let _ = thread_slot.set(thread::current());
+                maybe_pin_worker(
+                    task.worker_slot,
+                    task.pin_http3_workers,
+                    &task.worker_affinity,
+                );
+                observer.bind_worker_slot(task.worker_slot);
                 let wake_signal = ShardWakeSignal::current();
-                let mut worker = factory(shard_socket).map_err(|error| {
-                    format!("worker {worker_idx} shard {shard_idx} init failed: {error}")
+                let mut worker = factory(task.socket).map_err(|error| {
+                    format!(
+                        "worker {} shard {} init failed: {error}",
+                        task.worker_idx, task.shard_idx
+                    )
                 })?;
+                worker.set_packet_route_id(task.route_id);
                 worker.set_shard_wake_signal(wake_signal.clone());
                 let idle_timeout = Duration::from_millis(10);
                 let mut observed_wake_generation = wake_signal.generation();
-                while !shutdown.load(Ordering::Relaxed) {
-                    match receiver.try_recv() {
+                while !thread_shutdown.load(Ordering::Relaxed) {
+                    match task.receiver.try_recv() {
                         Ok(mut packet) => {
                             let packet_bytes = packet.bytes.len();
                             worker.process_datagram(
@@ -289,7 +440,13 @@ where
                                 packet.local_addr,
                                 &mut packet.bytes,
                             );
-                            release_shard_queue_bytes(queue_bytes.as_ref(), packet_bytes);
+                            release_shard_queue_bytes(task.queue_bytes.as_ref(), packet_bytes);
+                            release_shard_queue_bytes(
+                                task.group_queue_bytes.as_ref(),
+                                packet_bytes,
+                            );
+                            observer
+                                .set_queue_bytes(task.group_queue_bytes.load(Ordering::Relaxed));
                             if has_new_wake(&wake_signal, &mut observed_wake_generation) {
                                 worker.poll_idle();
                             }
@@ -310,61 +467,132 @@ where
                 Ok(())
             })
             .map_err(|error| {
-                format!("failed to spawn worker {worker_idx} shard {shard_idx}: {error}")
+                spawn_failure_shutdown.store(true, Ordering::Relaxed);
+                unregister_packet_route_targets(&route_ids);
+                format!(
+                    "failed to spawn worker {} shard {}: {error}",
+                    task.worker_idx, task.shard_idx
+                )
             })?;
-        shard_handles.push(handle);
+        handles.push(handle);
     }
 
+    let local_targets = Arc::new(targets);
+    let pin_http3_workers = config.pin_http3_workers;
+    for (worker_idx, worker_slot_base, socket, local_addr) in dispatchers {
+        let observer = Arc::clone(&observer);
+        let thread_shutdown = shutdown.clone();
+        let spawn_failure_shutdown = shutdown.clone();
+        let local_targets = Arc::clone(&local_targets);
+        let worker_affinity = worker_affinity.clone();
+        let handle = thread::Builder::new()
+            .name(format!("impulse-data-plane-{worker_idx}-dispatcher"))
+            .spawn(move || {
+                run_packet_dispatcher(PacketDispatcher {
+                    worker_idx,
+                    worker_slot_base,
+                    socket,
+                    local_addr,
+                    local_targets,
+                    observer,
+                    shutdown: thread_shutdown,
+                    pin_http3_workers,
+                    worker_affinity,
+                })
+            })
+            .map_err(|error| {
+                spawn_failure_shutdown.store(true, Ordering::Relaxed);
+                unregister_packet_route_targets(&route_ids);
+                format!("failed to spawn dispatcher {worker_idx}: {error}")
+            })?;
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
+struct PacketDispatcher<O> {
+    worker_idx: usize,
+    worker_slot_base: usize,
+    socket: UdpSocket,
+    local_addr: SocketAddr,
+    local_targets: Arc<Vec<PacketRouteTarget>>,
+    observer: Arc<O>,
+    shutdown: ShutdownSignal,
+    pin_http3_workers: bool,
+    worker_affinity: WorkerAffinity,
+}
+
+fn run_packet_dispatcher<O: PacketWorkerObserver>(
+    dispatcher: PacketDispatcher<O>,
+) -> Result<(), String> {
+    let PacketDispatcher {
+        worker_idx,
+        worker_slot_base,
+        socket,
+        local_addr,
+        local_targets,
+        observer,
+        shutdown,
+        pin_http3_workers,
+        worker_affinity,
+    } = dispatcher;
+    maybe_pin_worker(worker_slot_base, pin_http3_workers, &worker_affinity);
+    observer.bind_worker_slot(worker_slot_base);
     let mut receive_buffer = [0; MAX_DATAGRAM_SIZE_BYTES];
-    while !runtime.shutdown.load(Ordering::Relaxed) {
-        match runtime.socket.recv_from(&mut receive_buffer) {
+    while !shutdown.load(Ordering::Relaxed) {
+        match socket.recv_from(&mut receive_buffer) {
             Ok((0, _)) => {}
             Ok((length, peer)) => {
-                let shard_idx = shard_index_for_peer(&peer, config.shard_count);
+                let bytes = &receive_buffer[..length];
+                let target = match packet_route_hint(bytes) {
+                    PacketRouteHint::Encoded(route_id) => packet_route_targets()
+                        .read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .get(&route_id)
+                        .filter(|target| target.local_addr == local_addr)
+                        .cloned(),
+                    PacketRouteHint::Unrouted => local_targets
+                        .get(shard_index_for_peer(&peer, local_targets.len()))
+                        .cloned(),
+                };
+                let Some(target) = target else {
+                    observer.record_queue_drop(length);
+                    continue;
+                };
                 if !try_reserve_shard_queue_bytes(
-                    shard_queue_bytes[shard_idx].as_ref(),
+                    target.queue_bytes.as_ref(),
                     length,
-                    config.shard_queue_max_bytes,
+                    target.queue_max_bytes,
                 ) {
-                    runtime.observer.record_queue_drop(length);
-                    runtime
-                        .observer
-                        .set_queue_bytes(total_queue_bytes(&shard_queue_bytes));
+                    observer.record_queue_drop(length);
                     continue;
                 }
+                target
+                    .group_queue_bytes
+                    .fetch_add(length, Ordering::Relaxed);
                 let packet = IngressPacket {
                     peer,
                     local_addr,
-                    bytes: receive_buffer[..length].to_vec(),
+                    bytes: bytes.to_vec(),
                 };
-                match shard_senders[shard_idx].try_send(packet) {
+                match target.sender.try_send(packet) {
                     Ok(()) => {
-                        shard_handles[shard_idx].thread().unpark();
-                        runtime
-                            .observer
-                            .set_queue_bytes(total_queue_bytes(&shard_queue_bytes));
+                        if let Some(thread) = target.thread.get() {
+                            thread.unpark();
+                        }
                     }
-                    Err(TrySendError::Full(packet)) => {
+                    Err(TrySendError::Full(packet) | TrySendError::Disconnected(packet)) => {
+                        release_shard_queue_bytes(target.queue_bytes.as_ref(), packet.bytes.len());
                         release_shard_queue_bytes(
-                            shard_queue_bytes[shard_idx].as_ref(),
+                            target.group_queue_bytes.as_ref(),
                             packet.bytes.len(),
                         );
-                        runtime.observer.record_queue_drop(packet.bytes.len());
-                        runtime
-                            .observer
-                            .set_queue_bytes(total_queue_bytes(&shard_queue_bytes));
-                    }
-                    Err(TrySendError::Disconnected(packet)) => {
-                        release_shard_queue_bytes(
-                            shard_queue_bytes[shard_idx].as_ref(),
-                            packet.bytes.len(),
-                        );
-                        return Err(format!(
-                            "worker {} shard {} dispatch channel disconnected",
-                            runtime.worker_idx, shard_idx
-                        ));
+                        observer.record_queue_drop(packet.bytes.len());
                     }
                 }
+                target
+                    .observer
+                    .set_queue_bytes(target.group_queue_bytes.load(Ordering::Relaxed));
             }
             Err(error)
                 if matches!(
@@ -372,39 +600,19 @@ where
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) => {}
             Err(error) => {
-                return Err(format!(
-                    "worker {} ingress recv failed: {error}",
-                    runtime.worker_idx
-                ));
+                return Err(format!("worker {worker_idx} ingress recv failed: {error}"));
             }
         }
     }
-    drop(shard_senders);
+    Ok(())
+}
 
-    let mut shard_failed = false;
-    for handle in shard_handles {
-        match handle.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                shard_failed = true;
-                error!(
-                    "Worker {} shard exited with error: {error}",
-                    runtime.worker_idx
-                );
-            }
-            Err(_) => {
-                shard_failed = true;
-                error!("Worker {} shard thread panicked", runtime.worker_idx);
-            }
-        }
-    }
-    if shard_failed {
-        Err(format!(
-            "worker {} had failing shard(s)",
-            runtime.worker_idx
-        ))
-    } else {
-        Ok(())
+fn unregister_packet_route_targets(route_ids: &[PacketRouteId]) {
+    let mut targets = packet_route_targets()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for route_id in route_ids {
+        targets.remove(route_id);
     }
 }
 
@@ -445,6 +653,7 @@ where
         let wake_signal = ShardWakeSignal::with_poll_waker(&poll)
             .map_err(|error| format!("worker {} wake setup failed: {error}", runtime.worker_idx))?;
         let mut worker = (runtime.factory)(runtime.socket)?;
+        worker.set_packet_route_id(PacketRouteId::next());
         worker.set_shard_wake_signal(wake_signal);
         while !runtime.shutdown.load(Ordering::Relaxed) {
             let timeout = poll_timeout(worker.has_in_flight_requests());
@@ -478,6 +687,7 @@ where
     #[cfg(not(unix))]
     let mut worker = {
         let mut worker = (runtime.factory)(runtime.socket)?;
+        worker.set_packet_route_id(PacketRouteId::next());
         worker.set_shard_wake_signal(ShardWakeSignal::current());
         while !runtime.shutdown.load(Ordering::Relaxed) {
             worker.poll();
@@ -486,13 +696,6 @@ where
     };
     worker.drain_with_active_polls();
     Ok(())
-}
-
-fn total_queue_bytes(counters: &[Arc<AtomicUsize>]) -> usize {
-    counters
-        .iter()
-        .map(|counter| counter.load(Ordering::Relaxed))
-        .sum()
 }
 
 pub fn shard_index_for_peer(peer: &SocketAddr, shard_count: usize) -> usize {
@@ -576,6 +779,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packet_route_id_round_trips_in_cid() {
+        let route_id = PacketRouteId::next();
+        let mut cid = [0; 16];
+        assert!(route_id.encode_into_cid(&mut cid));
+        assert_eq!(PacketRouteId::from_cid(&cid), Some(route_id));
+        assert!(!route_id.encode_into_cid(&mut cid[..8]));
+    }
+
+    #[test]
+    fn packet_route_hint_reads_long_and_short_header_cids() {
+        let route_id = PacketRouteId::next();
+        let mut cid = [0; 16];
+        assert!(route_id.encode_into_cid(&mut cid));
+
+        let mut long_header = vec![0xc0, 0, 0, 0, 1, cid.len() as u8];
+        long_header.extend_from_slice(&cid);
+        assert_eq!(
+            packet_route_hint(&long_header),
+            PacketRouteHint::Encoded(route_id)
+        );
+
+        let mut short_header = vec![0x40];
+        short_header.extend_from_slice(&cid);
+        assert_eq!(
+            packet_route_hint(&short_header),
+            PacketRouteHint::Encoded(route_id)
+        );
+    }
+
+    #[test]
+    fn packet_route_hint_leaves_initial_and_malformed_packets_unrouted() {
+        assert_eq!(packet_route_hint(&[]), PacketRouteHint::Unrouted);
+        assert_eq!(
+            packet_route_hint(&[0xc0, 0, 0, 0, 1]),
+            PacketRouteHint::Unrouted
+        );
+
+        let mut initial = vec![0xc0, 0, 0, 0, 1, 4];
+        initial.extend_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(packet_route_hint(&initial), PacketRouteHint::Unrouted);
+    }
+
+    #[test]
     fn poll_timeout_tracks_whether_requests_are_in_flight() {
         assert_eq!(poll_timeout(true), Duration::from_millis(1));
         assert_eq!(poll_timeout(false), Duration::from_millis(50));
@@ -636,6 +882,159 @@ mod tests {
         fn bind_worker_slot(&self, _worker_slot: usize) {}
         fn record_queue_drop(&self, _packet_bytes: usize) {}
         fn set_queue_bytes(&self, _queued_bytes: usize) {}
+    }
+
+    struct RouteRecordingWorker {
+        route_id: Option<PacketRouteId>,
+        group_idx: usize,
+        received: mpsc::Sender<(PacketRouteId, SocketAddr, usize)>,
+    }
+
+    impl PacketWorker for RouteRecordingWorker {
+        fn process_datagram(
+            &mut self,
+            peer: SocketAddr,
+            _local_addr: SocketAddr,
+            _packet: &mut [u8],
+        ) {
+            self.received
+                .send((
+                    self.route_id.expect("assigned route id"),
+                    peer,
+                    self.group_idx,
+                ))
+                .expect("record packet route");
+        }
+
+        fn poll(&mut self) {}
+        fn poll_idle(&mut self) {}
+        fn drain_with_active_polls(&mut self) {}
+        fn drain_with_idle_polls(&mut self) {}
+
+        fn set_packet_route_id(&mut self, route_id: PacketRouteId) {
+            self.route_id = Some(route_id);
+        }
+    }
+
+    #[cfg(all(
+        unix,
+        not(target_os = "solaris"),
+        not(target_os = "illumos"),
+        not(target_os = "cygwin")
+    ))]
+    #[test]
+    fn reuseport_dispatch_routes_rebound_peer_across_groups_and_shards() {
+        let bind = |address| {
+            crate::bind_udp_socket(crate::UdpSocketConfig {
+                bind_address: address,
+                reuse_port: true,
+                receive_buffer_bytes: 1024 * 1024,
+                send_buffer_bytes: 1024 * 1024,
+                read_timeout: Duration::from_millis(20),
+            })
+        };
+        let first_socket = match bind("127.0.0.1:0".parse().expect("bind address")) {
+            Ok(socket) => socket,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
+            Err(error) => panic!("bind first reuseport socket: {error}"),
+        };
+        let local_addr = first_socket.local_addr().expect("listener address");
+        let second_socket = bind(local_addr).expect("bind second reuseport socket");
+        let client_a = UdpSocket::bind("127.0.0.1:0").expect("bind first client");
+        let topology = RuntimeDataPlaneTopology {
+            cpu_capacity: 4,
+            listener_count: 0,
+            pingora_listener_groups: 0,
+            http3_listener_groups: 0,
+            configured_worker_threads: 8,
+            worker_threads_explicit: true,
+            automatic_worker_budget: 8,
+            worker_budget: 8,
+            file_descriptor_worker_capacity: None,
+            effective_worker_budget: 8,
+            listener_workers: Vec::new(),
+        };
+        let (received_tx, received_rx) = mpsc::channel();
+        let shutdown = ShutdownSignal::new();
+        let spawn_group = |socket, worker_slot_base, group_idx| {
+            spawn_packet_worker_group(
+                &ListenerWorkerGroupConfig {
+                    worker_count: 1,
+                    shard_count: 2,
+                    reuseport: true,
+                    shard_queue_capacity: 16,
+                    shard_queue_max_bytes: 4096,
+                    pin_http3_workers: false,
+                    worker_slot_base,
+                },
+                vec![socket],
+                WorkerAffinity::from_topology(&topology, 8),
+                {
+                    let received = received_tx.clone();
+                    move |_| {
+                        Ok(RouteRecordingWorker {
+                            route_id: None,
+                            group_idx,
+                            received: received.clone(),
+                        })
+                    }
+                },
+                Arc::new(NoopObserver),
+                shutdown.clone(),
+            )
+        };
+        let mut handles = spawn_group(first_socket, 0, 0).expect("spawn first reuseport group");
+        handles
+            .extend(spawn_group(second_socket, 4, 1).expect("spawn replacement reuseport group"));
+
+        let mut initial = vec![0xc0, 0, 0, 0, 1, 8];
+        initial.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        client_a
+            .send_to(&initial, local_addr)
+            .expect("send Initial packet");
+        let (route_id, original_peer, original_group) = received_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("Initial packet reached a worker");
+
+        let mut client_b = None;
+        for probe_id in 0..64u8 {
+            let candidate = UdpSocket::bind("127.0.0.1:0").expect("bind rebound client");
+            let mut probe = vec![0xc0, 0, 0, 0, 1, 8];
+            probe.extend_from_slice(&[2, 3, 4, 5, 6, 7, 8, probe_id]);
+            candidate
+                .send_to(&probe, local_addr)
+                .expect("probe reuseport socket selection");
+            let (_, _, group_idx) = received_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("probe Initial packet reached a worker");
+            if group_idx != original_group {
+                client_b = Some(candidate);
+                break;
+            }
+        }
+        let client_b = client_b.expect("find a peer assigned to another reuseport group");
+
+        let mut dcid = [0; 16];
+        assert!(route_id.encode_into_cid(&mut dcid));
+        let mut migrated = vec![0x40];
+        migrated.extend_from_slice(&dcid);
+        client_b
+            .send_to(&migrated, local_addr)
+            .expect("send packet after peer address change");
+        let (migrated_route_id, migrated_peer, migrated_group) = received_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("migrated packet reached a worker");
+
+        assert_eq!(migrated_route_id, route_id);
+        assert_eq!(migrated_group, original_group);
+        assert_ne!(migrated_peer, original_peer);
+        shutdown.store(true, Ordering::Relaxed);
+        for handle in handles {
+            handle
+                .join()
+                .expect("worker thread")
+                .expect("worker result");
+        }
     }
 
     struct WakeResponseWorker {
@@ -864,13 +1263,19 @@ mod tests {
             listener_workers: Vec::new(),
         };
         let shutdown = ShutdownSignal::new();
-        let runtime = WorkerThreadRuntime {
-            worker_idx: 0,
-            worker_slot_base: 0,
-            pin_http3_workers: false,
-            worker_affinity: WorkerAffinity::from_topology(&topology, 2),
-            socket: listener,
-            factory: Arc::new({
+        let worker_handles = spawn_packet_worker_group(
+            &ListenerWorkerGroupConfig {
+                worker_count: 1,
+                shard_count: 2,
+                reuseport: false,
+                shard_queue_capacity: 8,
+                shard_queue_max_bytes: 4096,
+                pin_http3_workers: false,
+                worker_slot_base: 0,
+            },
+            vec![listener],
+            WorkerAffinity::from_topology(&topology, 2),
+            {
                 let response_ready = Arc::clone(&response_ready);
                 move |socket| {
                     Ok(WakeResponseWorker {
@@ -881,20 +1286,11 @@ mod tests {
                         backend_completed: completed_tx.clone(),
                     })
                 }
-            }),
+            },
             observer,
-            shutdown: shutdown.clone(),
-        };
-        let worker = thread::spawn(move || {
-            run_sharded_packet_worker(
-                runtime,
-                ShardedWorkerConfig {
-                    shard_count: 2,
-                    shard_queue_capacity: 8,
-                    shard_queue_max_bytes: 4096,
-                },
-            )
-        });
+            shutdown.clone(),
+        )
+        .expect("spawn routed packet workers");
         client
             .send_to(b"request", listener_addr)
             .expect("send request datagram");
@@ -905,10 +1301,12 @@ mod tests {
         let result = client.recv_from(&mut response);
         let response_delay = Instant::now().saturating_duration_since(completed_at);
         shutdown.store(true, Ordering::Relaxed);
-        worker
-            .join()
-            .expect("worker thread")
-            .expect("worker result");
+        for worker in worker_handles {
+            worker
+                .join()
+                .expect("worker thread")
+                .expect("worker result");
+        }
 
         let (length, _) = result.expect("response datagram");
         assert_eq!(&response[..length], b"response");

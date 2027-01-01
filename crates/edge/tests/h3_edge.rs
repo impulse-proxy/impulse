@@ -525,6 +525,9 @@ fn assert_no_active_connections(listener: &Http3Service) {
 #[path = "h3_edge/malformed.rs"]
 mod malformed;
 
+#[path = "h3_edge/migration.rs"]
+mod migration;
+
 // ---------------------------------------------------------------------------
 // Connection flood / rate-limit tests (task 1.2)
 // ---------------------------------------------------------------------------
