@@ -1607,7 +1607,6 @@ dependencies = [
  "http",
  "impulse-config",
  "impulse-contracts",
- "log",
  "mio",
  "quiche",
  "socket2 0.5.10",
