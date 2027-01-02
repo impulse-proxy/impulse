@@ -76,6 +76,13 @@ impl SharedRuntimeState {
             .inc_ingress_queue_drop_bytes(bytes);
     }
 
+    pub fn inc_ingress_packet_buffer_pool_miss(&self) {
+        self.shared_services
+            .metrics
+            .ingress_observations()
+            .inc_packet_buffer_pool_miss();
+    }
+
     pub fn set_ingress_queue_bytes(&self, bytes: usize) {
         self.shared_services
             .metrics

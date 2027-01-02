@@ -462,6 +462,10 @@ impl IngressObservationRecorder<'_> {
         self.metrics.inc_ingress_queue_drop_bytes(bytes);
     }
 
+    pub fn inc_packet_buffer_pool_miss(self) {
+        self.metrics.inc_ingress_packet_buffer_pool_miss();
+    }
+
     pub fn set_ingress_queue_bytes(self, bytes: usize) {
         self.metrics.set_ingress_queue_bytes(bytes);
     }

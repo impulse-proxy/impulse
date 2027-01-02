@@ -253,6 +253,7 @@ impl Metrics {
             ingress_packets_total: AtomicU64::new(0),
             ingress_queue_drops: AtomicU64::new(0),
             ingress_queue_drop_bytes: AtomicU64::new(0),
+            ingress_packet_buffer_pool_misses: AtomicU64::new(0),
             ingress_queue_bytes: AtomicU64::new(0),
             ingress_bad_header_total: AtomicU64::new(0),
             ingress_rate_limited_total: AtomicU64::new(0),
@@ -650,6 +651,11 @@ impl Metrics {
         self.ingress_queue_drop_bytes
             .fetch_add(bytes as u64, Ordering::Relaxed);
         self.inc_worker_ingress_queue_drop_bytes(bytes as u64);
+    }
+
+    pub fn inc_ingress_packet_buffer_pool_miss(&self) {
+        self.ingress_packet_buffer_pool_misses
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn set_ingress_queue_bytes(&self, bytes: usize) {

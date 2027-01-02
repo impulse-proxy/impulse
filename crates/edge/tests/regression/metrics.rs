@@ -350,6 +350,7 @@ fn metrics_render_includes_worker_labels() {
     metrics.inc_ingress_packet();
     metrics.inc_ingress_queue_drop();
     metrics.inc_ingress_queue_drop_bytes(128);
+    metrics.inc_ingress_packet_buffer_pool_miss();
 
     let output = metrics.render_prometheus();
     assert!(output.contains("impulse_worker_requests_total{worker=\""));
@@ -358,6 +359,7 @@ fn metrics_render_includes_worker_labels() {
     assert!(output.contains("impulse_worker_ingress_packets_total{worker=\""));
     assert!(output.contains("impulse_worker_ingress_queue_drops{worker=\""));
     assert!(output.contains("impulse_worker_ingress_queue_drop_bytes{worker=\""));
+    assert!(output.contains("impulse_ingress_packet_buffer_pool_misses_total 1\n"));
     assert!(output.contains("impulse_worker_requests_total{worker=\"") && output.contains("} 1"));
     assert!(
         output.contains("impulse_worker_ingress_queue_drop_bytes{worker=\"")

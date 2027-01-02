@@ -188,6 +188,7 @@ pub struct Metrics {
     pub ingress_packets_total: AtomicU64,
     pub ingress_queue_drops: AtomicU64,
     pub ingress_queue_drop_bytes: AtomicU64,
+    pub ingress_packet_buffer_pool_misses: AtomicU64,
     pub ingress_queue_bytes: AtomicU64,
     pub ingress_bad_header_total: AtomicU64,
     pub ingress_rate_limited_total: AtomicU64,

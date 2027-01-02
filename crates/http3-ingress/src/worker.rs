@@ -17,9 +17,8 @@ use impulse_config::runtime::{WorkerAffinity, http3_execution_units_per_worker};
 use mio::{Events, Interest, Poll, Token, Waker, unix::SourceFd};
 
 const MAX_DATAGRAM_SIZE_BYTES: usize = 65_535;
-// ponytail: 8 buffers cap retained memory at 512 KiB per dispatcher.
-// Raise only if profiling shows pool misses matter.
-const PACKET_BUFFER_POOL_CAPACITY: usize = 8;
+// ponytail: 32 buffers cap retained memory at about 2 MiB per dispatcher.
+const PACKET_BUFFER_POOL_CAPACITY: usize = 32;
 const ROUTE_CID_MARKER: u8 = 0xf3;
 const ROUTE_CID_PREFIX_BYTES: usize = 9;
 const QUIC_VERSION_1: u32 = 1;
@@ -161,6 +160,7 @@ pub fn packet_route_hint(packet: &[u8]) -> PacketRouteHint {
 pub trait PacketWorkerObserver: Send + Sync + 'static {
     fn bind_worker_slot(&self, worker_slot: usize);
     fn record_queue_drop(&self, packet_bytes: usize);
+    fn record_packet_buffer_pool_miss(&self) {}
     fn set_queue_bytes(&self, queued_bytes: usize);
 }
 
@@ -631,6 +631,9 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
         match received {
             Ok((0, _)) => {}
             Ok((length, peer)) => {
+                if buffer.is_none() {
+                    observer.record_packet_buffer_pool_miss();
+                }
                 let route_hint = match buffer.as_ref() {
                     Some(buffer) => packet_route_hint(&buffer.bytes[..length]),
                     None => packet_route_hint(&scratch_buffer[..length]),

@@ -60,6 +60,10 @@ impl PacketWorkerObserver for SharedRuntimeState {
         self.inc_ingress_queue_drop_bytes(packet_bytes);
     }
 
+    fn record_packet_buffer_pool_miss(&self) {
+        self.inc_ingress_packet_buffer_pool_miss();
+    }
+
     fn set_queue_bytes(&self, queued_bytes: usize) {
         self.set_ingress_queue_bytes(queued_bytes);
     }
