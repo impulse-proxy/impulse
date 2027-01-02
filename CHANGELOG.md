@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.5] - 2027-01-02
+
+### Fixed
+
+- HTTP/3 connections survive a change of client address. The server now puts a packet-thread route identifier in every connection ID it issues, and the dispatcher routes short-header and Handshake packets by that identifier instead of hashing the peer address, so a client that migrates to a new address keeps reaching the thread that holds its connection state. Packets without a known route identifier still fall back to the peer-address hash.
+- Client Initial and 0-RTT packets are never routed by connection ID tag. A client that picked a destination connection ID starting with the route marker byte could previously have its handshake sent to the wrong packet thread and dropped.
+- After a reload with `reuseport`, traffic that arrives on a rebound listener is routed by connection ID, so established connections are not split from their owning thread.
+
+### Added
+
+- `impulse_ingress_packet_buffer_pool_misses_total` counts UDP receives that found the HTTP/3 dispatcher packet buffer pool empty.
+- `scripts/bench/http3-scaling.sh` takes `WORKER_THREADS` and `PACKET_SHARDS_PER_WORKER`, and `MIXED_PROTOCOLS=1` drives HTTP/2 and HTTP/1.1 over TCP alongside the HTTP/3 clients (needs `h2load`), so a worker or packet-thread change is checked against all three protocols. The `http3_packet_dispatch` bench gained a burst profile that reports pool misses, queue drops and memory.
+
+### Changed
+
+- The HTTP/3 dispatcher reuses a bounded pool of packet buffers instead of allocating a new `Vec` for every datagram. The pool holds 32 buffers, about 2 MiB, per dispatcher; when it is empty the datagram is copied as before.
+
+### Compatibility
+
+- Server connection IDs now start with a 9-byte route tag. Clients treat connection IDs as opaque, so nothing changes for them.
+- Each HTTP/3 dispatcher retains about 1.5 MiB more memory for the packet buffer pool.
+
 ## [0.8.4] - 2026-12-30
 
 ### Fixed
