@@ -161,6 +161,7 @@ pub fn packet_route_hint(packet: &[u8]) -> PacketRouteHint {
 pub trait PacketWorkerObserver: Send + Sync + 'static {
     fn bind_worker_slot(&self, worker_slot: usize);
     fn record_queue_drop(&self, packet_bytes: usize);
+    fn record_packet_buffer_pool_miss(&self) {}
     fn set_queue_bytes(&self, queued_bytes: usize);
 }
 
@@ -631,6 +632,9 @@ fn run_packet_dispatcher<O: PacketWorkerObserver>(
         match received {
             Ok((0, _)) => {}
             Ok((length, peer)) => {
+                if buffer.is_none() {
+                    observer.record_packet_buffer_pool_miss();
+                }
                 let route_hint = match buffer.as_ref() {
                     Some(buffer) => packet_route_hint(&buffer.bytes[..length]),
                     None => packet_route_hint(&scratch_buffer[..length]),

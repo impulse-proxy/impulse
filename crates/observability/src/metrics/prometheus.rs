@@ -1164,6 +1164,16 @@ impl Metrics {
         ));
 
         out.push_str(
+            "# HELP impulse_ingress_packet_buffer_pool_misses_total UDP receives that found the HTTP/3 dispatcher packet buffer pool empty.\n",
+        );
+        out.push_str("# TYPE impulse_ingress_packet_buffer_pool_misses_total counter\n");
+        out.push_str(&format!(
+            "impulse_ingress_packet_buffer_pool_misses_total {}\n",
+            self.ingress_packet_buffer_pool_misses
+                .load(Ordering::Relaxed)
+        ));
+
+        out.push_str(
             "# HELP impulse_ingress_queue_bytes Current bytes buffered in ingress shard queues.\n",
         );
         out.push_str("# TYPE impulse_ingress_queue_bytes gauge\n");
